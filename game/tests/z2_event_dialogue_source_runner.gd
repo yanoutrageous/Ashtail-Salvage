@@ -24,6 +24,7 @@ func _run() -> void:
 		return
 	_test_all_openings()
 	_test_source_branches()
+	_test_first_aid_requote()
 	await _test_real_dialogue_receipts()
 	_test_revisit_and_preparation()
 	_test_settled_loss()
@@ -135,7 +136,7 @@ func _test_source_branches() -> void:
 		["seal", {}, {"seal_discount": true}, 67, "老客户路线"],
 		["mechanism", {"variant": "electric"}, {}, 82, "已断电"],
 		["mechanism", {"variant": "mechanical", "threshold": 137}, {}, 85, "137"],
-		["first_aid", {"quote": {"options": [{"id": "buy", "reward": {"base_pressure": 5}}]}}, {}, 135, "应急价4黑币"],
+		["first_aid", {"quote": {"options": [{"id": "buy", "fee_black": 4, "reward": {"base_pressure": 5}}]}}, {}, 135, "应急价4黑币"],
 		["coil", {"room_key": "2,2", "pending": {"room_id": "2,2"}}, {}, 247, "灯还亮着"],
 		["clock_in", {"contract": {"new_rooms": {"2,2": true}}}, {}, 279, "还差2间"],
 		["rps", {"rounds": [{}], "wins": 1, "losses": 0}, {}, 315, "1比0"],
@@ -179,6 +180,19 @@ func _test_source_branches() -> void:
 	_check(_copy({"dialogue": Dialogue.response("recon", "recon_5", {"scan_size": 5}, {})}).contains("5×5"), "recon reply uses actual scan size")
 	_check(_copy({"dialogue": Dialogue.response("rps", "rock", {"match_win": true, "black_income_gross": 37}, {})}).contains("37黑币"), "rps reply uses actual prize")
 	_check(not _has_row({"dialogue": Dialogue.response("dice", "roll", {"win": false, "face": 2, "round": 3}, {})}, 350), "final loss does not invite impossible fourth round")
+
+func _test_first_aid_requote() -> void:
+	var r := _runtime()
+	_enter(r, Vector2i(2, 2), "first_aid")
+	r.context.pressure = 40
+	_choose(r, "prepare")
+	_check(_copy(_state(r)).contains("应急价4黑币"), "first aid speaks the current emergency quote")
+	r.context.pressure = 39
+	var stale := _state(r)
+	_check(stale.get("requires_prepare", false) and not _copy(stale).contains("4黑币"), "first aid never speaks a stale emergency price")
+	_choose(r, "prepare")
+	_check(_copy(_state(r)).contains("9黑币"), "first aid speaks the refreshed standard price")
+	_release(r)
 
 func _test_real_dialogue_receipts() -> void:
 	var r := _runtime()

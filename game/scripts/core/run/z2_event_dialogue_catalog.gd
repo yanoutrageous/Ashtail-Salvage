@@ -11,13 +11,13 @@ const OPTION_LABELS := {
 	"savings": {"deposit": "存入黑币。", "withdraw": "取出此前的存款。", "leave": "先存着。"},
 	"seal": {"use": "领一张。", "leave": "先不领。"},
 	"mechanism": {"assist": "用【物品】帮一下忙。", "attempt": "暴力拆卸", "leave": "走为上计"},
-	"recycle": {"take": "拿走【物品】。", "deliver": "看看这件【物品】值不值。", "leave": "先留着。"},
+	"recycle": {"take": "拿走【物品】。", "deliver": "出售现场的【物品】。", "deliver_inventory": "交付背包里的【物品】。", "leave": "先留着。"},
 	"relief": {"flat": "耳边太吵了，先做个消音。", "ten_percent": "舒舒服服泡个脚。", "thirty_percent": "来次彻彻底底的全身按摩。", "leave": "下次一定，先赶路。"},
 	"first_aid": {"buy": "领一张急救贴。", "leave": "先不领。"},
 	"consign": {"consign": "把【物品】寄回去。", "leave": "算了，我自己背。"},
 	"expand": {"expand": "行，帮我改改。", "leave": "先凑合背着吧。"},
 	"compress": {"compress": "把这两件塞进去。", "leave": "还是拿出来吧。"},
-	"trader": {"sell": "这件【物品】，你给个价。", "leave": "算了，我再留留。"},
+	"trader": {"sell": "出售【物品】。", "leave": "算了，我再留留。"},
 	"pawn": {"pawn": "押上【物品】。", "leave": "算了，东西自己留着。"},
 	"shortcut": {"travel": "往【方向】钻过去。", "leave": "算了，我还是走正门吧。"},
 	"coil": {"calibrate": "调一下试试。", "leave": "算了，我自己找。"},
@@ -63,8 +63,9 @@ const FRAGMENTS := {
 	"relief.ten_percent": [{"text": "（热水漫过脚背，差点舒服得不想走了。）", "source_row": 120}, {"text": "慢点起，地滑。", "source_row": 120, "speaker": "店主"}],
 	"relief.thirty_percent": [{"text": "这里有点——嘶！你这是按摩还是正骨啊？", "source_row": 121, "speaker": "玩家"}, {"text": "别憋气，对，就这样……松开了。", "source_row": 121, "speaker": "店主"}],
 	"relief.revisit": [{"text": "又转回来啦？这趟的服务做完了，想白蹭会儿板凳倒也行。", "source_row": 122, "speaker": "店主"}],
-	"first_aid.normal": [{"text": "欢迎使用自助急救柜。急救贴，9黑币。", "source_row": 134, "speaker": "播报"}, {"text": "有优惠吗？", "source_row": 134, "speaker": "玩家"}, {"text": "检测到您还挺精神的。祝您身体健康。", "source_row": 134, "speaker": "播报"}],
-	"first_aid.emergency": [{"text": "（红灯突然亮起，警报尖响。）", "source_row": 135}, {"text": "检测到高压力！应急价4黑币，领用增加5点压力，请保持冷静！", "source_row": 135, "speaker": "播报"}, {"text": "你把警报关了我立刻冷静。", "source_row": 135, "speaker": "玩家"}],
+	"first_aid.open": [{"text": "欢迎使用自助急救柜。", "source_row": 134, "speaker": "播报"}],
+	"first_aid.normal": [{"text": "欢迎使用自助急救柜。急救贴，【当前价格】黑币。", "source_row": 134, "speaker": "播报"}, {"text": "有优惠吗？", "source_row": 134, "speaker": "玩家"}, {"text": "检测到您还挺精神的。祝您身体健康。", "source_row": 134, "speaker": "播报"}],
+	"first_aid.emergency": [{"text": "（红灯突然亮起，警报尖响。）", "source_row": 135}, {"text": "检测到高压力！应急价【当前价格】黑币，领用增加【增压】点基础压力，请保持冷静！", "source_row": 135, "speaker": "播报"}, {"text": "你把警报关了我立刻冷静。", "source_row": 135, "speaker": "玩家"}],
 	"first_aid.done": [{"text": "（急救贴落进托盘。）", "source_row": 137}, {"text": "发放完成。祝您早日康复。", "source_row": 137, "speaker": "播报"}],
 	"first_aid.revisit": [{"text": "本次已领用，请勿拍打机身。", "source_row": 138, "speaker": "播报"}, {"text": "（取物口缓缓合上了。）", "source_row": 138}],
 	"consign.open": [{"text": "喂？寄东西吗？8黑币起，20重以内！", "source_row": 150, "speaker": "接线员"}, {"text": "这管子真通地上？", "source_row": 150, "speaker": "玩家"}, {"text": "包的！名字写清、东西放稳，别把手伸进去啊！", "source_row": 150, "speaker": "接线员"}],
@@ -134,6 +135,7 @@ static func project(event: String, state: Dictionary, hints: Dictionary = {}) ->
 	if not SPEAKERS.has(event):
 		return {}
 	var keys: Array = [event + ".open"]
+	var values := _view_values(state, hints)
 	var complete := bool(state.get("completed", false))
 	if complete:
 		keys = [event + ".revisit"]
@@ -155,8 +157,13 @@ static func project(event: String, state: Dictionary, hints: Dictionary = {}) ->
 			if not complete and hints.get("seal_discount", false):
 				keys.append("seal.discount")
 		"first_aid":
-			if not complete:
-				keys = ["first_aid.emergency" if _reward(state, "buy").get("base_pressure", 0) > 0 else "first_aid.normal"]
+			if not complete and not state.get("requires_prepare", false):
+				var quote := _quoted_option(state, "buy")
+				if quote.has("fee_black"):
+					var pressure := int(quote.get("reward", {}).get("base_pressure", 0))
+					keys = ["first_aid.emergency" if pressure > 0 else "first_aid.normal"]
+					values["当前价格"] = str(quote.fee_black)
+					values["增压"] = str(pressure)
 		"mechanism":
 			if not complete:
 				keys = ["mechanism.electric" if state.get("variant", "") == "electric" else "mechanism.mechanical"]
@@ -185,7 +192,7 @@ static func project(event: String, state: Dictionary, hints: Dictionary = {}) ->
 				keys = ["altar.next" if int(state.get("offer_count", 0)) > 0 else "altar.open"]
 				if not state.get("requires_prepare", false):
 					keys.append("altar.offer")
-	return {"speaker": SPEAKERS[event], "dialogue": _render(keys, _view_values(state, hints)),
+	return {"speaker": SPEAKERS[event], "dialogue": _render(keys, values),
 		"dialogue_source": {"id": "S3", "sheet": SOURCE_SHEET, "sha256": SOURCE_SHA256, "fragments": keys}}
 
 
@@ -254,10 +261,10 @@ static func _view_values(state: Dictionary, hints: Dictionary) -> Dictionary:
 	return values
 
 
-static func _reward(state: Dictionary, action: String) -> Dictionary:
+static func _quoted_option(state: Dictionary, action: String) -> Dictionary:
 	for option: Dictionary in state.get("quote", {}).get("options", []):
 		if str(option.get("id", option.get("option_id", ""))) == action:
-			return option.get("reward", {})
+			return option
 	return {}
 
 

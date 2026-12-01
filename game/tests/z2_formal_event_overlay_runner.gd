@@ -225,7 +225,7 @@ func _test_dialogue(main: Node, scene) -> void:
 	var fresh_request: Dictionary = requests.back() if requests.size() == request_count + 1 else {}
 	var accepted := _check(not fresh_request.is_empty() and bool(result.get("ok", false)) and str(action.get("option_id", "")) == "flat", "actual updated button dispatches one successful relief selection: %s" % _reason(result))
 	_check(not receipt_id.is_empty() and str(fresh_request.get("action_id", "")) == receipt_id and int(fresh_request.get("attempt_id", 0)) > int(stale_request.get("attempt_id", 0)), "new dialogue attempt owns the committed action identity")
-	_check(context.asset_ledger.get_currency(&"black_coin") == coins_before - RELIEF_FEE and int(facts.get("fee_black", -1)) == RELIEF_FEE, "authoritative receipt and ledger record exactly 5 black coins spent")
+	_check(context.asset_ledger.get_currency(&"black_coin") == coins_before - RELIEF_FEE and int(facts.get("fee_black", -1)) == RELIEF_FEE, "authoritative receipt and ledger record exactly 6 black coins spent")
 	_check(context.pressure == pressure_before - RELIEF_AMOUNT and int(facts.get("pressure", {}).get("actual_pressure_delta", 0)) == -RELIEF_AMOUNT, "authoritative receipt records exactly 5 pressure reduced")
 	var committed: bool = runtime.action_receipts.size() == receipts_before + 1 and not receipt.is_empty() \
 		and receipt.get("action_result", {}) == action and not fresh_hash.is_empty() and FileAccess.get_sha256(checkpoint_path) != fresh_hash

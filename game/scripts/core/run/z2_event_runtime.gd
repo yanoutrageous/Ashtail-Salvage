@@ -336,9 +336,12 @@ static func public_state(context: RunContext, pos: Vector2i, event_id: String) -
 			item = context.asset_ledger.item_instances.get(str(payload.instance_id), {})
 		if item.is_empty() and event == "recycle" and not state.get("rewards", []).is_empty():
 			item = state.rewards[0]
-		var title := str(labels.get(id, option.player_title))
-		if id == "roll" and not state.get("rounds", []).is_empty():
-			title = str(labels.get("roll_again", title))
+		var label_id := id
+		if event == "recycle" and id == "deliver" and payload.has("instance_id"):
+			label_id = "deliver_inventory"
+		elif id == "roll" and not state.get("rounds", []).is_empty():
+			label_id = "roll_again"
+		var title := str(labels.get(label_id, option.player_title))
 		if title.contains("【物品】"):
 			title = title.replace("【物品】", _item_name(item))
 		if title.contains("【方向】") and payload.get("target_pos") is Vector2i:
@@ -583,7 +586,10 @@ static func _finish(context: RunContext, pos: Vector2i, event: String, option: S
 		message = str(result.response_lines[0].get("text", "")) if not result.response_lines.is_empty() else str(dialogue_state.get("player_summary", ""))
 		result["message"] = message
 	elif actual_action and not duplicate:
-		result.response_lines.append_array(Dialogue.response(event, option, facts, dialogue_state))
+		var lines := Dialogue.response(event, option, facts, dialogue_state)
+		result.response_lines.append_array(lines)
+		if event == "shortcut" and option == "travel" and not lines.is_empty():
+			result["player_result_text"] = "%s %s" % [message, str(lines[0].text)]
 	if actual_action and not duplicate:
 		var room: Dictionary = context.z1_event_rooms.get(room_key, {}).duplicate(true)
 		room["z2_event_last_result"] = {"event_type": event, "option_id": option, "stage_facts": stage_facts.duplicate(true),

@@ -8,6 +8,7 @@ const Eligibility = preload("res://scripts/core/content/z2_content_eligibility.g
 const Process = preload("res://scripts/core/run/z2_process_events.gd")
 const Loot = preload("res://scripts/core/content/z2_loot_catalog.gd")
 const Hooks = preload("res://scripts/core/run/z2_run_hooks.gd")
+const EventPresentation = preload("res://scripts/ui/run_surface/z1_event_room_presentation.gd")
 const DialogueScene = preload("res://scenes/components/z2_overlays/z2_event_dialogue.tscn")
 const Snapshot = preload("res://scripts/core/run/run_state_snapshot.gd")
 const EXPECTED := ["shop", "savings", "seal", "relief", "first_aid", "consign", "expand", "compress", "trader", "pawn", "information", "shortcut", "demine", "recon", "mechanism", "recycle", "coil", "clock_in", "rps", "cage", "dice", "altar"]
@@ -529,6 +530,9 @@ func _test_economy_routes() -> void:
 		var item: Dictionary = r.context.asset_ledger.create_item_instance(Items.definition("col_22"), &"inventory")
 		if _prepare(r):
 			var params := {"instance_id": item.instance_id} if row[0] in ["consign", "trader", "pawn"] else {}
+			if row[0] == "trader":
+				var sale: Array = _state(r).options.filter(func(option: Dictionary) -> bool: return str(option.id) == "sell")
+				_check(sale.size() == 1 and str(sale[0].player_title).begins_with("出售"), "trader sale tells the player the click commits a sale")
 			var result := _choose(r, row[1], params)
 			_check(result.get("ok", false), row[0] + " actual action: " + str(result.get("reason", "")))
 			_check(_black(r) == 300 - row[2] and r.context.run_stats.get("integration_stage_calls", 0) == 1, row[0] + " exact fee/one delivery stage")
@@ -565,6 +569,9 @@ func _test_information_choices() -> void:
 				_check(preview.get("ok", false) and _black(r) == 300 and r.context.run_stats.get("integration_stage_calls", 0) == 0, "shortcut preview does not deliver/pay")
 				result = _choose(r, "travel", {"target_pos": target, "preview_id": preview.get("preview", {}).get("preview_id", "")})
 				_check(r.context.get_current_pos() == target and r.context.run_stats.get("integration_entry_calls", 0) == 1, "shortcut uses actual entry once")
+				var arrival_copy := EventPresentation.result_text(&"shortcut", result)
+				var direction := str(result.get("facts", {}).get("direction_label", ""))
+				_check(not direction.is_empty() and arrival_copy.contains("猫着腰钻出窄道") and arrival_copy.contains(direction) and arrival_copy.contains("6黑币"), "shortcut world feedback includes the arrival narration, actual direction, and charge")
 				_check(result.get("facts", {}).get("origin") == Vector2i(2, 2) and result.get("position") == Vector2i(2, 2), "shortcut preserves original origin and source fact")
 			else:
 				result = _choose(r, "detonate" if event == "demine" else "recon_3", {"target_pos": target})
@@ -581,7 +588,15 @@ func _test_process_choices() -> void:
 			var result: Dictionary
 			match event:
 				"mechanism": result = _choose(r, "attempt")
-				"recycle": result = _choose(r, "deliver")
+				"recycle":
+					var copy: Dictionary = r.context.asset_ledger.create_item_instance(_state(r).rewards[0], &"inventory")
+					var labels := {}
+					for option: Dictionary in _state(r).options:
+						if str(option.id) == "deliver":
+							labels[str(option.payload.get("instance_id", ""))] = str(option.player_title)
+					_check(str(labels.get("", "")).contains("现场") and str(labels.get(str(copy.instance_id), "")).contains("背包"), "recycle separates two equal-name choices by item origin")
+					result = _choose(r, "deliver")
+					_check(r.context.asset_ledger.item_instances[copy.instance_id].location_state == &"inventory", "delivering the room material leaves the same item in the backpack")
 				"altar": result = _choose(r, "offer")
 				"rps":
 					for round_index in range(30):
