@@ -8,7 +8,7 @@ const Dialogue = preload("res://scripts/core/run/z2_event_dialogue_catalog.gd")
 const Service = preload("res://scripts/core/run/event_service.gd")
 const Snapshot = preload("res://scripts/core/run/run_state_snapshot.gd")
 const Adapter = preload("res://scripts/ui/event/event_interaction_model.gd")
-const SOURCE_SHA := "515F69FF5463A87AA427B669C5D987CF959B652A726294864E4FEC1E808035A2"
+const SOURCE_SHA := "6430EB2FAA0A250303E1BCF01F40E4EFC17A2773837C5C1705DBEE35C0792664"
 var checks := 0
 var failures: Array[String] = []
 var sequence := 0
@@ -24,6 +24,7 @@ func _run() -> void:
 		return
 	_test_all_openings()
 	_test_source_branches()
+	_test_first_aid_requote()
 	await _test_real_dialogue_receipts()
 	_test_revisit_and_preparation()
 	_test_settled_loss()
@@ -130,12 +131,12 @@ func _test_source_branches() -> void:
 		_check(not _copy(view).contains("【"), "completed branch has no unbound tokens " + event)
 	var cases := [
 		["information", {}, {"information_discount": true}, 14, "同行都是朋友"],
-		["shop", {"offers": [], "options": [{"id": "refresh", "player_cost": {"amount": 15}}]}, {"returning": true}, 39, "再添15枚"],
+		["shop", {"offers": [], "options": [{"id": "refresh", "player_cost": {"amount": 15}}]}, {"returning": true}, 39, "再添15黑币"],
 		["savings", {"room_key": "2,2"}, {"savings_pending": {"room_key": "1,1", "principal": 37}}, 54, "上次存了37"],
 		["seal", {}, {"seal_discount": true}, 67, "老客户路线"],
 		["mechanism", {"variant": "electric"}, {}, 82, "已断电"],
 		["mechanism", {"variant": "mechanical", "threshold": 137}, {}, 85, "137"],
-		["first_aid", {"quote": {"options": [{"id": "buy", "reward": {"base_pressure": 5}}]}}, {}, 135, "应急供应"],
+		["first_aid", {"quote": {"options": [{"id": "buy", "fee_black": 4, "reward": {"base_pressure": 5}}]}}, {}, 135, "应急价4黑币"],
 		["coil", {"room_key": "2,2", "pending": {"room_id": "2,2"}}, {}, 247, "灯还亮着"],
 		["clock_in", {"contract": {"new_rooms": {"2,2": true}}}, {}, 279, "还差2间"],
 		["rps", {"rounds": [{}], "wins": 1, "losses": 0}, {}, 315, "1比0"],
@@ -155,7 +156,7 @@ func _test_source_branches() -> void:
 		["seal", "use", {}, 69], ["relief", "flat", {}, 119], ["relief", "ten_percent", {}, 120], ["relief", "thirty_percent", {}, 121],
 		["first_aid", "buy", {}, 137], ["consign", "consign", {}, 152], ["expand", "expand", {}, 167],
 		["compress", "compress", {"output": {"display_name": "真实压缩产物"}}, 182],
-		["trader", "sell", {}, 201], ["pawn", "pawn", {}, 216], ["shortcut", "travel", {}, 0],
+		["trader", "sell", {}, 201], ["pawn", "pawn", {}, 216], ["shortcut", "travel", {"direction_label": "东南"}, 231],
 		["mechanism", "attempt", {"success": true, "mechanism_variant": "mechanical"}, 87],
 		["mechanism", "attempt", {"success": true, "mechanism_variant": "electric"}, 84],
 		["mechanism", "attempt", {"success": false}, 88],
@@ -169,7 +170,7 @@ func _test_source_branches() -> void:
 		["cage", "combat_completed", {"win": true}, 332], ["cage", "combat_completed", {"win": false}, 333],
 		["dice", "roll", {"win": false, "face": 2, "round": 1}, 349],
 		["dice", "roll", {"win": true, "face": 5}, 351], ["dice", "roll", {"win": true, "face": 6}, 352],
-		["altar", "offer", {}, 370], ["altar", "assist", {}, 0],
+		["altar", "offer", {"items": [{"display_name": "本次供品"}]}, 370], ["altar", "assist", {}, 0],
 	]
 	for test: Array in replies:
 		var view := {"dialogue": Dialogue.response(test[0], test[1], test[2], {})}
@@ -177,8 +178,21 @@ func _test_source_branches() -> void:
 		_check(not _copy(view).contains("【"), "response binds available actual facts %s/%s" % [test[0], test[1]])
 	_check(_copy({"dialogue": Dialogue.response("compress", "compress", {"output": {"display_name": "真实压缩产物"}}, {})}).contains("吐出真实压缩产物"), "compression reply uses delivered item name")
 	_check(_copy({"dialogue": Dialogue.response("recon", "recon_5", {"scan_size": 5}, {})}).contains("5×5"), "recon reply uses actual scan size")
-	_check(_copy({"dialogue": Dialogue.response("rps", "rock", {"match_win": true, "black_income_gross": 37}, {})}).contains("37枚"), "rps reply uses actual prize")
+	_check(_copy({"dialogue": Dialogue.response("rps", "rock", {"match_win": true, "black_income_gross": 37}, {})}).contains("37黑币"), "rps reply uses actual prize")
 	_check(not _has_row({"dialogue": Dialogue.response("dice", "roll", {"win": false, "face": 2, "round": 3}, {})}, 350), "final loss does not invite impossible fourth round")
+
+func _test_first_aid_requote() -> void:
+	var r := _runtime()
+	_enter(r, Vector2i(2, 2), "first_aid")
+	r.context.pressure = 40
+	_choose(r, "prepare")
+	_check(_copy(_state(r)).contains("应急价4黑币"), "first aid speaks the current emergency quote")
+	r.context.pressure = 39
+	var stale := _state(r)
+	_check(stale.get("requires_prepare", false) and not _copy(stale).contains("4黑币"), "first aid never speaks a stale emergency price")
+	_choose(r, "prepare")
+	_check(_copy(_state(r)).contains("9黑币"), "first aid speaks the refreshed standard price")
+	_release(r)
 
 func _test_real_dialogue_receipts() -> void:
 	var r := _runtime()
@@ -186,7 +200,7 @@ func _test_real_dialogue_receipts() -> void:
 	r.context.pressure = 40
 	_choose(r, "prepare")
 	var view := _state(r)
-	_check(str(view.get("speaker", "")) == "老板" and _copy(view).contains("坐坐坐"), "source relief identity and opening")
+	_check(str(view.get("speaker", "")) == "店主" and _copy(view).contains("脚步飘的"), "source relief identity and opening")
 	var adapter := Adapter.new()
 	root.add_child(adapter)
 	await process_frame
@@ -198,9 +212,11 @@ func _test_real_dialogue_receipts() -> void:
 		if adapter.dialogue._choosing:
 			break
 		adapter.dialogue._advance()
+	var coins_before: int = r.context.asset_ledger.get_currency(&"black_coin")
 	var index := 0
 	for row: Dictionary in view.options:
 		if row.id == "flat":
+			_check(row.player_title == "耳边太吵了，先做个消音。" and row.player_cost.amount == 6, "v3 relief label and 6-coin quote reach the dialogue")
 			break
 		index += 1
 	adapter.dialogue._request_option(index)
@@ -211,11 +227,12 @@ func _test_real_dialogue_receipts() -> void:
 		var result: Dictionary = envelope.get("action_result", envelope).duplicate(true)
 		result.committed = bool(envelope.get("ok", false)) and r.action_receipts.has(str(payload.action_id))
 		_check(result.get("ok", false) and result.committed and r.context.pressure == 35, "real committed relief applies actual pressure change")
+		_check(r.context.asset_ledger.get_currency(&"black_coin") == coins_before - 6, "committed relief charges the displayed v3 quote")
 		_check(str(result.get("message", "")).contains("5") and not result.get("response_lines", []).is_empty() and str(result.response_lines[0].text) == str(result.message), "actual result feedback stays first and intact")
-		_check(_copy(result, "response_lines").contains("这下清静了"), "sourced relief reply appended after actual result")
+		_check(_copy(result, "response_lines").contains("这下能听见人说话了"), "sourced relief reply appended after actual result")
 		_check(adapter.apply_committed_result(captured[0].request, result, _state(r), {"run_id": str(r.context.run_id)}), "real component accepts committed receipt")
 		_check(adapter.dialogue.get_node("%DialogueText").text == str(result.message), "component prioritizes actual payment/effect response")
-		_check(adapter.dialogue.get_node("%SpeakerName").text == "老板", "result inherits source NPC identity")
+		_check(adapter.dialogue.get_node("%SpeakerName").text == "店主", "result inherits source NPC identity")
 	# Real pending component request with a stale quote in an unfinished room.
 	_enter(r, Vector2i(3, 2), "relief")
 	view = _state(r)
@@ -261,7 +278,7 @@ func _test_revisit_and_preparation() -> void:
 	r.context.pressure = 30
 	_choose(r, "prepare")
 	_choose(r, "flat")
-	_check(_copy(_state(r)).contains("你这回都做完了"), "completed relief uses S3 B122")
+	_check(_copy(_state(r)).contains("这趟的服务做完了"), "completed relief uses S3 B122")
 	_release(r)
 
 func _test_settled_loss() -> void:

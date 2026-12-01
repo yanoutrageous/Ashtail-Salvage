@@ -5,6 +5,7 @@ const Items = preload("res://scripts/core/content/z2_item_catalog.gd")
 const Eligibility = preload("res://scripts/core/content/z2_content_eligibility.gd")
 const Snapshot = preload("res://scripts/core/run/run_state_snapshot.gd")
 const Effects = preload("res://scripts/core/run/run_effect_applier.gd")
+const FLAT_RELIEF_FEE := 6
 const SEAL_USED_FLAG := "z2_salvage_seal_used"
 const EVACUATION_SERVICE_FLAG := "z2_evacuation_service_done"
 const EVENTS := ["shop", "savings", "seal", "relief", "first_aid", "consign", "expand", "compress", "trader", "pawn"]
@@ -271,7 +272,7 @@ static func _conditions(context: RunContext, pos: Vector2i, event: String, state
 		var item: Dictionary = context.asset_ledger.item_instances[id]
 		if str(item.get("location_state", "")) in ["inventory", "equipped"]:
 			inventory.append(item.duplicate(true))
-	return {"run_id": str(context.run_id), "room": context.cell_key(pos), "event": event,
+	var conditions := {"run_id": str(context.run_id), "room": context.cell_key(pos), "event": event,
 		"frozen": context.run_start_config.profile_fields.content_eligibility,
 		"map": context.run_start_config.get("map_config_id", ""),
 		"black": context.asset_ledger.get_currency(&"black_coin"), "safe": context.asset_ledger.get_currency(&"gold_coin"),
@@ -282,6 +283,9 @@ static func _conditions(context: RunContext, pos: Vector2i, event: String, state
 		"completed": state.get("completed", false), "stage_awarded": state.get("stage_awarded", false),
 		"refresh_count": state.get("refresh_count", 0), "offers": state.get("offers", []),
 		"reward": state.get("reward", {}), "selection": state.get("selection", {})}
+	if event == "relief":
+		conditions["flat_relief_fee"] = FLAT_RELIEF_FEE
+	return conditions
 
 
 static func _write_quote(context: RunContext, pos: Vector2i, event: String, state: Dictionary) -> void:
@@ -315,7 +319,7 @@ static func _options(context: RunContext, pos: Vector2i, event: String, state: D
 			options.append(_option("use", 10 if context.z1_event_flags.get(EVACUATION_SERVICE_FLAG, false) else 20, {},
 				{"salvage_capacity": 20, "weight_reduction": 10, "min_weight": 1, "item": state.get("reward", {})}, "seal_already_used" if context.z1_event_flags.get(SEAL_USED_FLAG, false) else ""))
 		"relief":
-			for row in [["flat", 5, mini(5, context.pressure)], ["ten_percent", 10, floori(context.pressure * 0.1)], ["thirty_percent", 30, floori(context.pressure * 0.3)]]:
+			for row in [["flat", FLAT_RELIEF_FEE, mini(5, context.pressure)], ["ten_percent", 10, floori(context.pressure * 0.1)], ["thirty_percent", 30, floori(context.pressure * 0.3)]]:
 				options.append(_option(row[0], row[1], {}, {"pressure_reduction": row[2]}, "no_effect" if int(row[2]) <= 0 else ""))
 		"first_aid":
 			options.append(_option("buy", 9 if context.pressure < 40 else 4, {}, {"item": state.get("reward", {}), "base_pressure": 0 if context.pressure < 40 else 5}))

@@ -252,7 +252,7 @@ func _test_catalog_context() -> void:
 	var before := meta.duplicate(true)
 	var model := _claim_model(meta)
 	var row := _row(model, "m7_shop_eq_old_vest")
-	_check(row.get("detail", "") == item.short_description, "shop details use current Z2 item definition")
+	_check(row.get("detail", "") == item.short_description + "\n\n" + item.flavor, "shop details show the current Z2 effect and v3 flavor")
 	_check(row.get("weight", -1) == item.weight and str(row.get("facts", [])).contains("重量 %d" % item.weight), "shop displays current Z2 weight")
 	_check(row.get("unit_price", -1) == item.purchase_price, "shop retains authoritative summary price")
 	var adjusted := Config.adjust_purchase_quantity(model.config, "eq_old_vest", 1)
