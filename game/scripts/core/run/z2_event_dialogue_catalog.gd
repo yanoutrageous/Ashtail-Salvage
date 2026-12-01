@@ -1,19 +1,42 @@
 extends RefCounted
 
-# S3-only verbatim fragments. Numeric/rule examples are intentionally omitted.
+# S3 v3 dialogue; prices and outcomes still come from the live event rules.
 # Runtime binds source placeholders from actual quotes/facts; unknown branches stay empty.
-const SOURCE_SHA256 := "515F69FF5463A87AA427B669C5D987CF959B652A726294864E4FEC1E808035A2"
+const SOURCE_SHA256 := "6430EB2FAA0A250303E1BCF01F40E4EFC17A2773837C5C1705DBEE35C0792664"
 const SOURCE_SHEET := "事件确认"
-const SPEAKERS := {"information": "线报员", "shop": "店主", "savings": "储蓄机", "seal": "档案员", "mechanism": "机关", "recycle": "回收员", "relief": "老板", "first_aid": "播报", "consign": "接线员", "expand": "师傅", "compress": "屏幕", "trader": "旅商", "pawn": "放贷人", "shortcut": "检修工", "coil": "技师", "demine": "爆破手", "clock_in": "值班员", "recon": "侦察员", "rps": "闲客", "cage": "广播", "dice": "庄家", "altar": "祭坛"}
+const SPEAKERS := {"information": "线报员", "shop": "店主", "savings": "储蓄机", "seal": "档案员", "mechanism": "机关", "recycle": "回收员", "relief": "店主", "first_aid": "播报", "consign": "接线员", "expand": "师傅", "compress": "机器", "trader": "旅商", "pawn": "放贷人", "shortcut": "检修工", "coil": "技师", "demine": "爆破手", "clock_in": "值班员", "recon": "侦察员", "rps": "闲客", "cage": "广播", "dice": "庄家", "altar": "祭坛"}
+const OPTION_LABELS := {
+	"information": {"mine_count": "听免费的消息。", "mine_locations": "标记相邻3×3的所有雷房。", "chest_locations": "标记周围5×5的宝箱房。", "exit_direction": "问最近一个出口的方向。", "leave": "先不问。"},
+	"shop": {"buy": "买下【物品】。", "refresh": "换一批货。", "leave": "先不买。"},
+	"savings": {"deposit": "存入黑币。", "withdraw": "取出此前的存款。", "leave": "先存着。"},
+	"seal": {"use": "领一张。", "leave": "先不领。"},
+	"mechanism": {"assist": "用【物品】帮一下忙。", "attempt": "暴力拆卸", "leave": "走为上计"},
+	"recycle": {"take": "拿走【物品】。", "deliver": "看看这件【物品】值不值。", "leave": "先留着。"},
+	"relief": {"flat": "耳边太吵了，先做个消音。", "ten_percent": "舒舒服服泡个脚。", "thirty_percent": "来次彻彻底底的全身按摩。", "leave": "下次一定，先赶路。"},
+	"first_aid": {"buy": "领一张急救贴。", "leave": "先不领。"},
+	"consign": {"consign": "把【物品】寄回去。", "leave": "算了，我自己背。"},
+	"expand": {"expand": "行，帮我改改。", "leave": "先凑合背着吧。"},
+	"compress": {"compress": "把这两件塞进去。", "leave": "还是拿出来吧。"},
+	"trader": {"sell": "这件【物品】，你给个价。", "leave": "算了，我再留留。"},
+	"pawn": {"pawn": "押上【物品】。", "leave": "算了，东西自己留着。"},
+	"shortcut": {"travel": "往【方向】钻过去。", "leave": "算了，我还是走正门吧。"},
+	"coil": {"calibrate": "调一下试试。", "leave": "算了，我自己找。"},
+	"demine": {"detonate": "就炸【方向】那面旗。", "leave": "等等，我再算算。"},
+	"clock_in": {"register": "行，开工。", "claim": "领这趟的工钱。", "leave": "我再找找别的活。"},
+	"recon": {"recon_3": "先看近处。", "recon_5": "周围多扫一点。", "recon_7": "直接开到最远。", "leave": "先不用。"},
+	"rps": {"rock": "石头！", "paper": "布！", "scissors": "剪刀！", "leave": "等会儿再来。"},
+	"dice": {"roll": "押20黑币，试一把。", "roll_again": "再押20黑币，就最后一把。", "leave": "我就看看。", "leave_after_roll": "不玩了，走人。"},
+	"altar": {"offer": "献祭，拿走供品。", "assist": "先交【物品】。", "leave": "手收回来，先不献。"},
+}
 const FRAGMENTS := {
-	"information.open": [{"text": "你是卖啥的？", "source_row": 13, "speaker": "玩家"}, {"text": "问那么难听干嘛，这叫提供情报！来，我可以免费给你一点点情报，你也可以稍微加点价，来搞点更加狠的价格！", "source_row": 13, "speaker": "线报员"}],
+	"information.open": [{"text": "你是卖啥的？", "source_row": 13, "speaker": "玩家"}, {"text": "问那么难听干嘛，这叫提供情报！来，我可以免费给你一点点情报，你也可以稍微加点价，来搞点更加狠的情报！", "source_row": 13, "speaker": "线报员"}],
 	"information.discount": [{"text": "哦？你以前也是这行的？同行都是朋友，这次给你便宜点！", "source_row": 14, "speaker": "线报员"}],
 	"information.free": [{"text": "就这么点东西了，别把我话套完了。", "source_row": 16, "speaker": "线报员"}],
 	"information.paid": [{"text": "感谢老板，老板大气！", "source_row": 20, "speaker": "线报员"}],
 	"information.revisit": [{"text": "我这真没东西了，你去问问别人吧，别逮着我一个人薅了！", "source_row": 22, "speaker": "线报员"}],
 	"shop.open": [{"text": "你这是地下商铺吗？", "source_row": 35, "speaker": "玩家"}, {"text": "包的！你别看这地下偏，我这的东西都是正品！童叟无欺如假包换！", "source_row": 35, "speaker": "店主"}, {"text": "看看有些啥？", "source_row": 35, "speaker": "玩家"}, {"text": "好嘞老板！自己挑！我这存货够，但你搬空了我可要收点跑腿费的哦！", "source_row": 35, "speaker": "店主"}],
 	"shop.stock": [{"text": "上次的货还没人买呢，你看看当不当回头客？", "source_row": 39, "speaker": "店主"}],
-	"shop.empty": [{"text": "这回真搬空啦？再添【本次刷新费用】枚跑腿费，我给你换一批！", "source_row": 39, "speaker": "店主"}],
+	"shop.empty": [{"text": "这回真搬空啦？再添【本次刷新费用】黑币跑腿费，我给你换一批！", "source_row": 39, "speaker": "店主"}],
 	"shop.refresh": [{"text": "好嘞好嘞，新东西来咯，你看看合不合你口味？", "source_row": 38, "speaker": "店主"}],
 	"savings.open": [{"text": "你是？", "source_row": 51, "speaker": "玩家"}, {"text": "窝…似…银行喵！翻…因…存款…喵！qnq", "source_row": 51, "speaker": "储蓄机"}, {"text": "？", "source_row": 51, "speaker": "玩家"}, {"text": "保证…不骗泥！Qwq泥…再碰到窝...可以…取出来的！", "source_row": 51, "speaker": "储蓄机"}],
 	"savings.deposit": [{"text": "蟹蟹喵！蟹蟹喵！蟹蟹喵！蟹蟹喵！…", "source_row": 53, "speaker": "储蓄机"}, {"text": "（好像只会一直重复了）", "source_row": 53, "speaker": "玩家"}],
@@ -35,74 +58,76 @@ const FRAGMENTS := {
 	"recycle.take": [{"text": "好吧，那你自己拿稳咯，小心这垃圾边上有毛刺。", "source_row": 103, "speaker": "回收员"}],
 	"recycle.deliver": [{"text": "（老人翻看了一下材料，在账本上记了一笔。）", "source_row": 104}, {"text": "好嘞！【报价】，记上了，剩下的路你自己小心！", "source_row": 104, "speaker": "回收员"}],
 	"recycle.revisit": [{"text": "还没走远啊。你那一单结好了，放心。", "source_row": 105, "speaker": "回收员"}],
-	"relief.open": [{"text": "（盆沿贴着一张泡得发白的纸，上面写着「请自行保管双脚」，老板把凳子推到你膝盖后面.）", "source_row": 117}, {"text": "坐坐坐，你这两条腿抖得都快把凳子晃热了，想泡脚还是松松筋骨？", "source_row": 117, "speaker": "老板"}, {"text": "我还有路要赶呢！", "source_row": 117, "speaker": "玩家"}, {"text": "知道，进来的都这么说，你先让腿歇着，嘴想赶路就让它赶.", "source_row": 117, "speaker": "老板"}],
-	"relief.flat": [{"text": "（老板沿着管道摸到漏气的地方，垫上布片，把阀门拧了回去.尖响停了，他又贴近听了一会儿.）", "source_row": 119}, {"text": "这下清静了，你也不用跟着它一块儿绷着了.", "source_row": 119, "speaker": "老板"}],
-	"relief.ten_percent": [{"text": "（热水没过脚背，你往凳子里面挪了挪，钱袋还抱在怀里.）", "source_row": 120}, {"text": "水温还行吧？烫了你就说，靴子我给你放旁边，起来时当心地滑.", "source_row": 120, "speaker": "老板"}],
-	"relief.thirty_percent": [{"text": "是这儿难受？", "source_row": 121, "speaker": "老板"}, {"text": "哎哎哎轻点，疼！", "source_row": 121, "speaker": "玩家"}, {"text": "好好好，我换个地方.你手松一点，都快把凳子抠出印子了.", "source_row": 121, "speaker": "老板"}, {"text": "（老板放轻了手，顺着肩背慢慢按下去，你攥着凳沿的手也松开了.）", "source_row": 121}],
-	"relief.revisit": [{"text": "怎么又转回来了，路不好走？你这回都做完了，坐会儿倒还行，凳子空着呢.", "source_row": 122, "speaker": "老板"}],
-	"first_aid.normal": [{"text": "（屏幕坏了一角，笑脸只剩半张，报价还在下面滚动.）", "source_row": 134}, {"text": "欢迎使用自助急救柜", "source_row": 134, "speaker": "播报"}, {"text": "请按需取用.", "source_row": 134, "speaker": "播报"}],
-	"first_aid.emergency": [{"text": "（红灯亮起，喇叭声突然盖过了你的说话声.）", "source_row": 135}, {"text": "已转入应急供应！", "source_row": 135, "speaker": "播报"}, {"text": "请保持冷静！", "source_row": 135, "speaker": "播报"}, {"text": "我听得见，你别这么大声啊！", "source_row": 135, "speaker": "玩家"}],
-	"first_aid.done": [{"text": "（急救贴卡在出口晃了两下，机器里面又响了一声，才落进托盘.）", "source_row": 137}, {"text": "发放完成，请取走您的急救贴，祝您早日康复.", "source_row": 137, "speaker": "播报"}],
-	"first_aid.revisit": [{"text": "（你又碰了碰领取键，屏幕上的笑脸还在闪，下面换了一行字.）", "source_row": 138}, {"text": "本柜物资已领取.", "source_row": 138, "speaker": "屏幕"}],
-	"consign.open": [{"text": "单子写好，手别跟着伸进去！", "source_row": 150, "speaker": "接线员"}, {"text": "（管口贴着「人不可寄」，下面有人补了一行「装箱也不行」.）", "source_row": 150}, {"text": "你这管子真能送回仓库？", "source_row": 150, "speaker": "玩家"}, {"text": "能，你把名字写清楚，我们照单子送.", "source_row": 150, "speaker": "接线员"}],
-	"consign.done": [{"text": "（包裹被吸走，管道里紧接着砰砰响了几声.）", "source_row": 152}, {"text": "喂轻点啊，里面装着东西呢！", "source_row": 152, "speaker": "玩家"}, {"text": "知道，是管子拐弯的动静！单子收到了，你这件给送回仓库.", "source_row": 152, "speaker": "接线员"}],
-	"consign.revisit": [{"text": "你那件已经发走了，这个口子也封单了，别老伸手试！", "source_row": 153, "speaker": "接线员"}],
-	"expand.open": [{"text": "（师傅扯开背包的裂缝，把顶在里面的东西往下压了压.）", "source_row": 165}, {"text": "都塞成这样了，你还打算往里装？", "source_row": 165, "speaker": "师傅"}, {"text": "装不下才来找你嘛，还能改不？", "source_row": 165, "speaker": "玩家"}, {"text": "要改就把包摘下来.", "source_row": 165, "speaker": "师傅"}],
-	"expand.done": [{"text": "（师傅缝好肩带，让你背上试了试，又拉住扣子用力扯了两下.）", "source_row": 167}, {"text": "行了，这回能装下了，线头别乱剪啊.", "source_row": 167, "speaker": "师傅"}],
-	"expand.revisit": [{"text": "这包我认得，刚在我这儿改过.同一个地方不能老这么加，你要还嫌小，往别处问问吧.", "source_row": 168, "speaker": "师傅"}],
-	"compress.open": [{"text": "（进料口上贴着「请勿用手协助压实」，下面的小字已经磨掉一半，还能认出「协助者计入原料」.）", "source_row": 180}, {"text": "（清单翻到下一页，机器里面传来一声响.）", "source_row": 180}],
-	"compress.done": [{"text": "（压板落下，出料口吐出【产物】，机器里面接着咳了一声.）", "source_row": 182}, {"text": "……里面有人吗？", "source_row": 182, "speaker": "玩家"}, {"text": "加工完成，请从出料口取物.", "source_row": 182, "speaker": "屏幕"}],
-	"compress.revisit": [{"text": "（机器已经停了，进料口也合了起来，屏幕上留下本次加工的记录.）", "source_row": 183}, {"text": "本次加工已完成.", "source_row": 183, "speaker": "屏幕"}],
-	"trader.open": [{"text": "背这么满，拿一件给我看看？吃的药的也收，留着用不上的不如换点钱.", "source_row": 196, "speaker": "旅商"}, {"text": "（他腾出桌边的一块地方，等你放东西.）", "source_row": 196}, {"text": "你肯出多少？", "source_row": 196, "speaker": "玩家"}, {"text": "那得看你拿什么呀，东西还在包里呢，我也看不见.", "source_row": 196, "speaker": "旅商"}],
-	"trader.done": [{"text": "（旅商对完账，把收来的东西挪到脚边.）", "source_row": 201}, {"text": "好嘞，收到了！你也看看账，数对了就行.", "source_row": 201, "speaker": "旅商"}],
-	"trader.revisit": [{"text": "你那单结过了，怎么又回来了？我这儿还没收拾开呢，等我把这些挪挪.", "source_row": 202, "speaker": "旅商"}],
-	"pawn.open": [{"text": "（柜子里的押票码得整齐，放贷人把笔推到了你手边.）", "source_row": 214}, {"text": "人要是回不来了呢？", "source_row": 214, "speaker": "玩家"}, {"text": "您放心，东西放在我这里丢不了.", "source_row": 214, "speaker": "放贷人"}],
-	"pawn.done": [{"text": "押票请收好", "source_row": 216, "speaker": "放贷人"}],
-	"pawn.revisit": [{"text": "您的押品保管好了，这笔也已经办完，您还有事就去忙吧.", "source_row": 217, "speaker": "放贷人"}, {"text": "（他说完把柜门上的锁又转了一下.）", "source_row": 217}],
-	"shortcut.open": [{"text": "要走哪边自己挑.", "source_row": 229, "speaker": "检修工"}, {"text": "我得知道通哪儿吧？", "source_row": 229, "speaker": "玩家"}, {"text": "开着的【可用口数】个都画在这儿了，你看看.", "source_row": 229, "speaker": "检修工"}],
-	"shortcut.revisit": [{"text": "（检修工正在拧紧盖板，刚才亮着的灯已经灭了.）", "source_row": 232}, {"text": "走过了就别拽那个把手，我刚合上的.", "source_row": 232, "speaker": "检修工"}],
-	"coil.open": [{"text": "包拿近一点，我刚把这儿调好，你试试……", "source_row": 244, "speaker": "技师"}, {"text": "（啪的一声，桌上的扳手吸了过去.）", "source_row": 244}, {"text": "哎哎扳手是我的！", "source_row": 244, "speaker": "技师"}, {"text": "这也算多找了一件？", "source_row": 244, "speaker": "玩家"}, {"text": "你别给我拿走啊，我昨天找了半天呢！", "source_row": 244, "speaker": "技师"}],
-	"coil.calibrate": [{"text": "（技师把扳手塞进抽屉，重新合上开关，这回桌上的零件没再乱动.）", "source_row": 246}, {"text": "好了，你下次把普通房搜仔细点", "source_row": 246, "speaker": "技师"}],
-	"coil.pending": [{"text": "灯还亮着呢，你还没用掉.找间普通房搜完整了，回来跟我说说多了个什么.", "source_row": 247, "speaker": "技师"}],
-	"coil.revisit": [{"text": "多出来的是啥？跟我说说，我往本子上记一下.", "source_row": 248, "speaker": "技师"}, {"text": "（他翻了几页，在一行旧记录下面挤出一点空白.）", "source_row": 248}, {"text": "这台你用过了，我也没法给你再调一回，碰见另一台倒可以试试.", "source_row": 248, "speaker": "技师"}],
-	"demine.open": [{"text": "正对着这间的邻房里，挑个插了旗的给我", "source_row": 260, "speaker": "爆破手"}, {"text": "万一没雷呢，钱能退吗？", "source_row": 260, "speaker": "玩家"}, {"text": "药都用了，退不了，你看准了再定.", "source_row": 260, "speaker": "爆破手"}],
-	"demine.hit": [{"text": "（爆破手示意你捂住耳朵，按下起爆器，墙上的灰随着闷响落了一层.）", "source_row": 262}, {"text": "炸掉了，这颗我给你标上.", "source_row": 262, "speaker": "爆破手"}],
-	"demine.miss": [{"text": "（隔壁只响了一声，爆破手听了听，低头开始卷线.）", "source_row": 263}, {"text": "没雷，你这旗插错了.", "source_row": 263, "speaker": "爆破手"}, {"text": "嗯，刚跟你说过了.", "source_row": 263, "speaker": "爆破手"}],
-	"demine.revisit": [{"text": "我这儿那一发已经用掉了，下一面旗你拿图对一对，看准了再动手.", "source_row": 264, "speaker": "爆破手"}],
-	"clock_in.open": [{"text": "要接活就在这儿签", "source_row": 276, "speaker": "值班员"}, {"text": "给你干活还得我掏钱？", "source_row": 276, "speaker": "玩家"}, {"text": "唉我来的时候也问过，没人理，后来就照着办了.", "source_row": 276, "speaker": "值班员"}, {"text": "（他把登记簿推过来，纸上还留着趴出来的折印.）", "source_row": 276}],
-	"clock_in.register": [{"text": "（值班员盖上章，吹了吹没干的印泥，才把工单递过来.）", "source_row": 278}],
-	"clock_in.progress": [{"text": "还差【剩余房间数】间，你看，这里没记上呢.", "source_row": 279, "speaker": "值班员"}, {"text": "（他指着空格，把工单还给你.）", "source_row": 279}],
-	"clock_in.claim": [{"text": "数数吧，这单给你结了.", "source_row": 280, "speaker": "办事人"}],
-	"clock_in.revisit": [{"text": "钱拿到了吧？那我把这张收起来了.", "source_row": 281, "speaker": "值班员"}, {"text": "（他将工单放进抽屉，又趴回登记簿上.）", "source_row": 281}],
-	"recon.open": [{"text": "等一下，这个点怎么还在动？", "source_row": 293, "speaker": "侦察员"}, {"text": "（他敲了敲屏幕边缘，一只小虫爬到了桌上.）", "source_row": 293}, {"text": "哦，在这儿呢.", "source_row": 293, "speaker": "侦察员"}, {"text": "差点把它也当雷了？", "source_row": 293, "speaker": "玩家"}, {"text": "是啊，差点就标上去了.", "source_row": 293, "speaker": "侦察员"}],
-	"recon.done": [{"text": "（侦察员核对了一遍读数，把结果转到你面前.）", "source_row": 295}, {"text": "【范围】内的雷都标出来了，扫到地图边缘就停，你照着这张看吧.", "source_row": 295, "speaker": "侦察员"}, {"text": "（地图更新雷位，尚未实际到访的房间仍不能回传.）", "source_row": 295}],
-	"recon.revisit": [{"text": "刚才那张图你拿出来，哪儿没看懂我给你指.", "source_row": 296, "speaker": "侦察员"}, {"text": "（探头已经关上，他没有重新开机.）", "source_row": 296}],
-	"rps.open": [{"text": "来来来，坐这边，别把它挤倒了.", "source_row": 308, "speaker": "闲客"}, {"text": "（他扶正旁边的稻草人，给你挪出一把椅子.）", "source_row": 308}, {"text": "你跟它玩什么呢？", "source_row": 308, "speaker": "玩家"}, {"text": "猜拳啊，可它老不出！", "source_row": 308, "speaker": "闲客"}],
-	"rps.tie": [{"text": "哎怎么又一样了！这把不算，咱俩重来.", "source_row": 310, "speaker": "闲客"}],
-	"rps.win": [{"text": "啧又猜着了……行，这分你的，手收回去，咱俩一起出啊.", "source_row": 311, "speaker": "闲客"}, {"text": "（他在你的分数下面添了一笔，眼睛还盯着你的手.）", "source_row": 311}],
-	"rps.loss": [{"text": "哈哈这回抓着你了，这分归我！", "source_row": 312, "speaker": "闲客"}, {"text": "（他在自己那边画下一道，把记分纸往你面前推了推.）", "source_row": 312}],
-	"rps.match_win": [{"text": "（他数出【奖金】枚黑币递过来，嘴里还念叨着刚才那一拳.）", "source_row": 313}, {"text": "拿去吧，我刚才真不该换……唉，都想好了又换.", "source_row": 313, "speaker": "闲客"}],
-	"rps.match_loss": [{"text": "我去终于赢了！看见没这回可没赖你！", "source_row": 314, "speaker": "闲客"}, {"text": "（他把记分纸拍到稻草人面前，笑了半天才想起你还坐着.）", "source_row": 314}, {"text": "钱你揣着就行，说好了不要你的.下回路过再来找我啊！", "source_row": 314, "speaker": "闲客"}],
-	"rps.pending": [{"text": "哎你回来了！刚才【玩家比分】比【对手比分】，我都记着呢，椅子给你留着，接着来？", "source_row": 315, "speaker": "闲客"}],
-	"cage.open328": [{"text": "（你跨进房间，顶灯一盏盏亮起来，喇叭里突然响起一阵掌声.）", "source_row": 328}, {"text": "哪儿来的掌声？", "source_row": 328, "speaker": "玩家"}],
-	"cage.open329": [{"text": "（铁闸在你背后砸了下来，把回去的路封住了.）", "source_row": 329}, {"text": "欢迎本场选手，入场即报名，比赛即将开始！", "source_row": 329, "speaker": "广播"}, {"text": "我就路过，你把门打开！", "source_row": 329, "speaker": "玩家"}, {"text": "观众朋友们，请将目光转向场内！", "source_row": 329, "speaker": "广播"}],
-	"cage.open330": [{"text": "（对面的笼门才抬到一半，怪物已经挤了出来.）", "source_row": 330}, {"text": "本场对手已经就位，请双方保持距离，听到指令后再……", "source_row": 330, "speaker": "广播"}, {"text": "（怪物继续朝你走来.）", "source_row": 330}, {"text": "看来选手们都等不及了！", "source_row": 330, "speaker": "广播"}],
-	"cage.open331": [{"text": "你倒是让它等等啊！", "source_row": 331, "speaker": "玩家"}, {"text": "申诉请在赛后提出，现在比赛开始！", "source_row": 331, "speaker": "广播"}],
-	"cage.win": [{"text": "（掌声又响了起来，出口的铁闸缓缓升起.）", "source_row": 332}, {"text": "恭喜本场获胜选手，请从出口离场，为下一场比赛腾出场地！", "source_row": 332, "speaker": "广播"}],
-	"cage.loss": [{"text": "本场比赛结束，请工作人员清理场地，下一位选手准备入场.", "source_row": 333, "speaker": "广播"}],
-	"cage.revisit": [{"text": "（喇叭正在报下一场的幕，出口还开着，广播没有再叫住你.）", "source_row": 334}],
-	"dice.open": [{"text": "坐啊", "source_row": 347, "speaker": "庄家"}, {"text": "对呀，规矩写在这儿呢，骰子你也可以看看.", "source_row": 347, "speaker": "庄家"}, {"text": "（他挪开压着价目的手，把骰子放到桌边.）", "source_row": 347}],
-	"dice.loss": [{"text": "【点数】点啊，唉，这把差点运气.", "source_row": 349, "speaker": "庄家"}],
-	"dice.invite": [{"text": "才坐热怎么就要走了，再玩一把呗，万一下把把前头的都赢回来呢？", "source_row": 350, "speaker": "庄家"}],
-	"dice.win5": [{"text": "哟中了啊！", "source_row": 351, "speaker": "庄家"}],
-	"dice.win6": [{"text": "六点？拿来我看看……", "source_row": 352, "speaker": "庄家"}, {"text": "（他拎起骰盅看了一眼，又伸手拨了拨骰子，才低头数钱.）", "source_row": 352}, {"text": "你数数.", "source_row": 352, "speaker": "庄家"}],
-	"dice.pending": [{"text": "换个盅吧，这个沿口都毛了.", "source_row": 354, "speaker": "庄家"}, {"text": "（他收起骰盅，袖口挡住了骰子.等手移开，骰子已经换了个位置.）", "source_row": 354}],
-	"dice.revisit": [{"text": "三把都玩完了，今天这桌就到这儿吧，下回再来.", "source_row": 355, "speaker": "庄家"}, {"text": "（他将骰盅扣进抽屉，把椅子往回收了收.）", "source_row": 355}],
-	"altar.open": [{"text": "（石面亮起「奉血，取物」，槽口还卡着几片旧指甲，你的手在上面停了一下.）", "source_row": 367}],
-	"altar.offer": [{"text": "（【供品】浮到台沿，旁边落着【黑币数】枚黑币，凹槽边亮出「【耗血】生命」.）", "source_row": 368}],
-	"altar.done": [{"text": "（血顺着凹槽流进去，供品落了下来，黑币跟着滚向台边，你伸手拢住了它们.）", "source_row": 370}],
-	"altar.next": [{"text": "（上一份供品才拿走，石面又托出下一份，凹槽边的价码也变了.）", "source_row": 371}],
-	"altar.revisit": [{"text": "（石面凉了下去，你再碰它也没有反应.槽口的几片指甲还卡在那里.）", "source_row": 372}],
+	"relief.open": [{"text": "哟，看你这脚步飘的，走了很久吧？先坐。", "source_row": 117, "speaker": "店主"}, {"text": "我还赶着找出口呢。", "source_row": 117, "speaker": "玩家"}, {"text": "急啥，出口又跑不了。水都热着呢，想歇哪一种？", "source_row": 117, "speaker": "店主"}],
+	"relief.flat": [{"text": "（阀门拧紧，耳边那阵尖响终于停了。）", "source_row": 119}, {"text": "嗯，这下能听见人说话了。", "source_row": 119, "speaker": "店主"}, {"text": "……你顺手把背景音也关了吗？", "source_row": 119, "speaker": "玩家"}],
+	"relief.ten_percent": [{"text": "（热水漫过脚背，差点舒服得不想走了。）", "source_row": 120}, {"text": "慢点起，地滑。", "source_row": 120, "speaker": "店主"}],
+	"relief.thirty_percent": [{"text": "这里有点——嘶！你这是按摩还是正骨啊？", "source_row": 121, "speaker": "玩家"}, {"text": "别憋气，对，就这样……松开了。", "source_row": 121, "speaker": "店主"}],
+	"relief.revisit": [{"text": "又转回来啦？这趟的服务做完了，想白蹭会儿板凳倒也行。", "source_row": 122, "speaker": "店主"}],
+	"first_aid.normal": [{"text": "欢迎使用自助急救柜。急救贴，9黑币。", "source_row": 134, "speaker": "播报"}, {"text": "有优惠吗？", "source_row": 134, "speaker": "玩家"}, {"text": "检测到您还挺精神的。祝您身体健康。", "source_row": 134, "speaker": "播报"}],
+	"first_aid.emergency": [{"text": "（红灯突然亮起，警报尖响。）", "source_row": 135}, {"text": "检测到高压力！应急价4黑币，领用增加5点压力，请保持冷静！", "source_row": 135, "speaker": "播报"}, {"text": "你把警报关了我立刻冷静。", "source_row": 135, "speaker": "玩家"}],
+	"first_aid.done": [{"text": "（急救贴落进托盘。）", "source_row": 137}, {"text": "发放完成。祝您早日康复。", "source_row": 137, "speaker": "播报"}],
+	"first_aid.revisit": [{"text": "本次已领用，请勿拍打机身。", "source_row": 138, "speaker": "播报"}, {"text": "（取物口缓缓合上了。）", "source_row": 138}],
+	"consign.open": [{"text": "喂？寄东西吗？8黑币起，20重以内！", "source_row": 150, "speaker": "接线员"}, {"text": "这管子真通地上？", "source_row": 150, "speaker": "玩家"}, {"text": "包的！名字写清、东西放稳，别把手伸进去啊！", "source_row": 150, "speaker": "接线员"}],
+	"consign.done": [{"text": "（包裹“嗖”地被吸进管道。）", "source_row": 152}, {"text": "收到了！回头进你仓库！下一个——", "source_row": 152, "speaker": "接线员"}, {"text": "这儿就我一个。", "source_row": 152, "speaker": "玩家"}, {"text": "那我先摸会儿鱼！", "source_row": 152, "speaker": "接线员"}],
+	"consign.revisit": [{"text": "早送走了！别往里探头，管道里还有东西过呢！", "source_row": 153, "speaker": "接线员"}],
+	"expand.open": [{"text": "（师傅捏了捏背包扣，直皱眉。）", "source_row": 165}, {"text": "你再往里塞两件，扣子就先替你撤离了。", "source_row": 165, "speaker": "师傅"}, {"text": "那还能修不？", "source_row": 165, "speaker": "玩家"}, {"text": "8黑币。换套好扣具，多给你撑20点。", "source_row": 165, "speaker": "师傅"}],
+	"expand.done": [{"text": "拎起来试试。", "source_row": 167, "speaker": "师傅"}, {"text": "（你掂了掂背包，扣具咬得死紧。）", "source_row": 167}, {"text": "线头藏好了，别手欠自己乱剪。", "source_row": 167, "speaker": "师傅"}],
+	"expand.revisit": [{"text": "（师傅扫了一眼刚换的扣具。）", "source_row": 168}, {"text": "我认得自己的活，这包改过了。", "source_row": 168, "speaker": "师傅"}],
+	"compress.open": [{"text": "请投入两件一级藏品。可能产出的物品见右侧清单。", "source_row": 180, "speaker": "机器"}, {"text": "我能挑成品吗？", "source_row": 180, "speaker": "玩家"}, {"text": "不设自选，但可以挑原料。", "source_row": 180, "speaker": "机器"}, {"text": "……听着怎么有点耳熟。", "source_row": 180, "speaker": "玩家"}],
+	"compress.done": [{"text": "（压板落下，出料口吐出【产物】。）", "source_row": 182}, {"text": "操作成功完成。", "source_row": 182, "speaker": "机器"}, {"text": "好歹没压扁……", "source_row": 182, "speaker": "玩家"}],
+	"compress.revisit": [{"text": "今日任务已完成。", "source_row": 183, "speaker": "机器"}, {"text": "那明天呢？", "source_row": 183, "speaker": "玩家"}, {"text": "未安装日历组件。", "source_row": 183, "speaker": "机器"}],
+	"trader.open": [{"text": "包挺沉啊，挑一件让我看看？", "source_row": 196, "speaker": "旅商"}, {"text": "还没说卖呢，你就先笑上了。", "source_row": 196, "speaker": "玩家"}, {"text": "迎客嘛，你肯出货我才有得赚。用不上的补给也收。", "source_row": 196, "speaker": "旅商"}],
+	"trader.done": [{"text": "货收下，账记好。你轻装，我小赚，咱俩都有光明的未来。", "source_row": 201, "speaker": "旅商"}],
+	"trader.revisit": [{"text": "刚结完就回头，舍不得货啦？这单结清了，别惦记了。", "source_row": 202, "speaker": "旅商"}],
+	"pawn.open": [{"text": "手头紧？押一件估值21以上的东西，先拿12黑币。", "source_row": 214, "speaker": "放贷人"}, {"text": "回来还多少？", "source_row": 214, "speaker": "玩家"}, {"text": "16黑币。", "source_row": 214, "speaker": "放贷人"}, {"text": "借12还16，你可真敢开口啊。", "source_row": 214, "speaker": "玩家"}, {"text": "地下不走征信，急用钱嘛，讲究一个你情我愿。", "source_row": 214, "speaker": "放贷人"}],
+	"pawn.done": [{"text": "12黑币，点清。成功撤离且够16黑币，东西原样还你；不够的话，就算你慷慨捐赠了。", "source_row": 216, "speaker": "放贷人"}, {"text": "（他把押品轻手轻脚锁进了柜子。）", "source_row": 216}],
+	"pawn.revisit": [{"text": "放心，押品锁得好好的。祝你一路顺风，千万别忘带钱回来赎。", "source_row": 217, "speaker": "放贷人"}],
+	"shortcut.open": [{"text": "亮灯的口子能钻，6黑币。", "source_row": 229, "speaker": "检修工"}, {"text": "通哪儿啊？", "source_row": 229, "speaker": "玩家"}, {"text": "（他朝门边的方向牌努了努嘴。）", "source_row": 229}, {"text": "标那儿了。钻过去记得低头，前头磕哭两个了。", "source_row": 229, "speaker": "检修工"}],
+	"shortcut.arrive": [{"text": "（你猫着腰钻出窄道，头顶正好擦过一根横梁。这里已是【方向】的房间。）", "source_row": 231}],
+	"shortcut.revisit": [{"text": "（检修盖扣着，灯已经灭了。）", "source_row": 232}, {"text": "封口了，这趟近路走完了。", "source_row": 232, "speaker": "检修工"}],
+	"coil.open": [{"text": "别动，刚好调到这儿……成了！你来得正好。", "source_row": 244, "speaker": "技师"}, {"text": "这玩意干嘛的？", "source_row": 244, "speaker": "玩家"}, {"text": "拾料线圈！花5黑币校准一下，下次搜普通房能多勾出一件东西，真不是智商税！", "source_row": 244, "speaker": "技师"}],
+	"coil.calibrate": [{"text": "（线圈“嘀”地响了一声，居然没冒烟。）", "source_row": 246}, {"text": "好了！下次搜房多扫扫缝隙，看看能勾出啥。", "source_row": 246, "speaker": "技师"}],
+	"coil.pending": [{"text": "灯还亮着呢，上次调的还没用完。快去试一间，回来告诉我手感！", "source_row": 247, "speaker": "技师"}],
+	"coil.revisit": [{"text": "勾到什么了？", "source_row": 248, "speaker": "技师"}, {"text": "（你还没开口，他已经自顾自在记事本上写了个“大获成功”。）", "source_row": 248}, {"text": "这台用完了，碰见别台再试试。", "source_row": 248, "speaker": "技师"}],
+	"demine.open": [{"text": "7黑币一发，指个插旗的邻房，我给你远程点了。", "source_row": 260, "speaker": "爆破手"}, {"text": "打空了也收钱？", "source_row": 260, "speaker": "玩家"}, {"text": "炸药又退不了货。算准了再指，别盲猜。", "source_row": 260, "speaker": "爆破手"}],
+	"demine.hit": [{"text": "捂耳朵。", "source_row": 262, "speaker": "爆破手"}, {"text": "（远处传来闷爆。）", "source_row": 262}, {"text": "清了。", "source_row": 262, "speaker": "爆破手"}],
+	"demine.miss": [{"text": "（管道传回一声空响。）", "source_row": 263}, {"text": "没雷。花7黑币听了个响，下次插旗记清点。", "source_row": 263, "speaker": "爆破手"}],
+	"demine.revisit": [{"text": "这台就一发，打完收工了。", "source_row": 264, "speaker": "爆破手"}],
+	"clock_in.open": [{"text": "（值班员慢吞吞从登记簿上抬起脸。）", "source_row": 276}, {"text": "接活吗？走3间新房给12黑币，开工先交4黑币。", "source_row": 276, "speaker": "值班员"}, {"text": "干活还得先付费上班？", "source_row": 276, "speaker": "玩家"}, {"text": "我上岗那会儿也这么问过。", "source_row": 276, "speaker": "值班员"}],
+	"clock_in.register": [{"text": "章盖好了。走满3间新房，找个打卡处结账就行，别非得回来吵我。", "source_row": 278, "speaker": "值班员"}],
+	"clock_in.progress": [{"text": "还差【剩余房间数】间。", "source_row": 279, "speaker": "值班员"}, {"text": "（说完他又盯起了墙上的钟。）", "source_row": 279}],
+	"clock_in.claim": [{"text": "3间，齐活。12黑币工钱。", "source_row": 280, "speaker": "办事人"}, {"text": "（工单被盖上“已结清”。）", "source_row": 280}],
+	"clock_in.revisit": [{"text": "你下班了？", "source_row": 281, "speaker": "值班员"}, {"text": "算是吧。", "source_row": 281, "speaker": "玩家"}, {"text": "……真好啊。", "source_row": 281, "speaker": "值班员"}],
+	"recon.open": [{"text": "10黑币扫3×3，30黑币扫5×5，70黑币直接扫7×7，以这儿为中心。", "source_row": 293, "speaker": "侦察员"}, {"text": "扫出来的准吗？", "source_row": 293, "speaker": "玩家"}, {"text": "范围内包准。至于范围外有没有雷，那是另外的价钱。", "source_row": 293, "speaker": "侦察员"}],
+	"recon.done": [{"text": "【范围】扫完了，雷位都在图上。", "source_row": 295, "speaker": "侦察员"}, {"text": "（他又核对了一遍屏幕，才收起探头。）", "source_row": 295}],
+	"recon.revisit": [{"text": "这屋的扫描做完了，自己照着图走就行。", "source_row": 296, "speaker": "侦察员"}],
+	"rps.open": [{"text": "来猜拳不？三局两胜，你赢我给钱。", "source_row": 308, "speaker": "闲客"}, {"text": "那我输了呢？", "source_row": 308, "speaker": "玩家"}, {"text": "不要钱，陪我玩会儿就行。上一个路过的以为我搞诈骗，扭头就跑。", "source_row": 308, "speaker": "闲客"}],
+	"rps.tie": [{"text": "又一样？咱俩还挺有默契，再来。", "source_row": 310, "speaker": "闲客"}],
+	"rps.win": [{"text": "刚才手滑了……行吧，算你一分。", "source_row": 311, "speaker": "闲客"}],
+	"rps.loss": [{"text": "我就知道！看见没，这叫心理博弈！", "source_row": 312, "speaker": "闲客"}],
+	"rps.match_win": [{"text": "愿赌服输，【奖金】黑币拿走。", "source_row": 313, "speaker": "闲客"}, {"text": "（他掏钱很快，嘴上还在嘀咕。）", "source_row": 313}, {"text": "下回可没这么容易了。", "source_row": 313, "speaker": "闲客"}],
+	"rps.match_loss": [{"text": "我去终于赢了！哈哈，钱留着吧，陪我玩就够了。", "source_row": 314, "speaker": "闲客"}],
+	"rps.pending": [{"text": "回来啦！【玩家比分】比【对手比分】，我记着呢，接着来？", "source_row": 315, "speaker": "闲客"}],
+	"cage.ready": [{"text": "欢迎本场选手入场！请现场观众给予掌声！", "source_row": 329, "speaker": "广播"}],
+	"cage.open328": [{"text": "（你刚跨过门槛，身后的铁闸“哐当”落了下来。）", "source_row": 328}, {"text": "等会儿，我是不是走错门——", "source_row": 328, "speaker": "玩家"}],
+	"cage.open329": [{"text": "欢迎本场选手入场！请现场观众给予掌声！", "source_row": 329, "speaker": "广播"}, {"text": "哪儿来的观众？！而且我也没报名啊！", "source_row": 329, "speaker": "玩家"}, {"text": "您迈进左脚时已自动勾选同意参赛。感谢配合。", "source_row": 329, "speaker": "广播"}],
+	"cage.open330": [{"text": "（另一头的笼门缓缓抬起。）", "source_row": 330}, {"text": "对手已经准备好了。", "source_row": 330, "speaker": "广播"}, {"text": "你怎么也不问问我准没准备好？！", "source_row": 330, "speaker": "玩家"}],
+	"cage.open331": [{"text": "有意见请在赛后提交申诉。现在，比赛开始！", "source_row": 331, "speaker": "广播"}, {"text": "（怪物出笼。）", "source_row": 331}],
+	"cage.win": [{"text": "本场胜者产生！准予离场，欢迎下次光临！", "source_row": 332, "speaker": "广播"}, {"text": "（铁闸缓缓升起。）", "source_row": 332}, {"text": "下辈子都不来了……", "source_row": 332, "speaker": "玩家"}],
+	"cage.loss": [{"text": "本场结束，请保洁进场，下一位候场。", "source_row": 333, "speaker": "广播"}],
+	"cage.revisit": [{"text": "本场已结清。", "source_row": 334, "speaker": "广播"}, {"text": "求你别再欢迎我了。", "source_row": 334, "speaker": "玩家"}],
+	"dice.open": [{"text": "来一把不？20黑币起。5点净赢20，6点净赢60。", "source_row": 347, "speaker": "庄家"}, {"text": "1到4点就归你？", "source_row": 347, "speaker": "玩家"}, {"text": "那叫概率的魅力。规矩都在桌上写着呢，绝不坑人。", "source_row": 347, "speaker": "庄家"}],
+	"dice.loss": [{"text": "【点数】点。哎，就差一点运气。", "source_row": 349, "speaker": "庄家"}, {"text": "（他麻利地把黑币扒拉到自己这边。）", "source_row": 349}],
+	"dice.invite": [{"text": "手气刚起来怎么能走？垫一把刚好出大货，再来把回个本嘛！", "source_row": 350, "speaker": "庄家"}],
+	"dice.win5": [{"text": "5点！本钱退你，再添20黑币。我说什么来着，手气到了吧？", "source_row": 351, "speaker": "庄家"}],
+	"dice.win6": [{"text": "六……真6点啊。行，押的退你，再给60黑币。", "source_row": 352, "speaker": "庄家"}, {"text": "（他的笑明显僵了一下。）", "source_row": 352}],
+	"dice.pending": [{"text": "来来来，换个盅，换换运！", "source_row": 354, "speaker": "庄家"}, {"text": "（他低头收钱的工夫，袖口飞快从骰子上扫了过去。）", "source_row": 354}],
+	"dice.revisit": [{"text": "（庄家一把扣住骰盅，笑着把凳子往回一收。）", "source_row": 355}, {"text": "三把封顶。留点手气，下回使。", "source_row": 355, "speaker": "庄家"}],
+	"altar.open": [{"text": "（石面亮起“奉血，取物”四个字，刻痕下渗出一滴暗红。）", "source_row": 367}, {"text": "倒是直白。", "source_row": 367, "speaker": "玩家"}],
+	"altar.offer": [{"text": "（【供品】浮在台沿。血滴旁显出【耗血】生命，另一侧落着【黑币数】黑币。）", "source_row": 368}],
+	"altar.done": [{"text": "（血沿刻痕渗进石面，台沿的【供品】缓缓落下。）", "source_row": 370}, {"text": "嘶……东西倒是真给。", "source_row": 370, "speaker": "玩家"}],
+	"altar.next": [{"text": "（下一道刻痕亮起。新的供品从暗处浮现，要的血也涨价了。）", "source_row": 371}],
+	"altar.revisit": [{"text": "（最后一道光熄灭。不管再碰哪里，石面都冰冷如初。）", "source_row": 372}],
 }
 
 static func project(event: String, state: Dictionary, hints: Dictionary = {}) -> Dictionary:
@@ -149,7 +174,7 @@ static func project(event: String, state: Dictionary, hints: Dictionary = {}) ->
 				keys = ["rps.pending"]
 		"cage":
 			if state.get("challenge_available", false):
-				keys = ["cage.open328"]
+				keys = ["cage.ready"]
 			elif not complete:
 				keys = ["cage.open328", "cage.open329", "cage.open330", "cage.open331"]
 		"dice":
@@ -173,6 +198,7 @@ static func response(event: String, action: String, facts: Dictionary, state: Di
 		"seal": keys = ["seal.done"]
 		"relief": keys = ["relief." + action]
 		"first_aid", "consign", "expand", "compress", "trader", "pawn", "recon": keys = [event + ".done"]
+		"shortcut": keys = ["shortcut.arrive"] if action == "travel" else []
 		"mechanism":
 			if facts.has("success"):
 				keys = ["mechanism.loss" if not facts.success else ("mechanism.electric_done" if facts.get("mechanism_variant", state.get("variant", "")) == "electric" else "mechanism.win")]
@@ -194,6 +220,11 @@ static func response(event: String, action: String, facts: Dictionary, state: Di
 	var item: Dictionary = facts.get("delivery", facts.get("output", {}))
 	if item.has("display_name"):
 		values["产物"] = str(item.display_name)
+	if facts.has("direction_label"):
+		values["方向"] = str(facts.direction_label)
+	var altar_items: Array = facts.get("items", [])
+	if event == "altar" and not altar_items.is_empty():
+		values["供品"] = str(altar_items[0].get("display_name", "供品"))
 	if facts.has("scan_size"):
 		values["范围"] = "%d×%d" % [int(facts.scan_size), int(facts.scan_size)]
 	return _render(keys, values)

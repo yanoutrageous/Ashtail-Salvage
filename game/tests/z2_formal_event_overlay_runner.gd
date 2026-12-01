@@ -3,7 +3,7 @@ extends SceneTree
 const MAIN_PATH := "res://scenes/main/main.tscn"
 const DIALOGUE_SCRIPT := "res://scripts/ui/z2_overlays/z2_event_dialogue.gd"
 const WorldProjectionScript := preload("res://scripts/gameplay/runtime/g41_world_object_projection.gd")
-const RELIEF_FEE := 5
+const RELIEF_FEE := 6
 const RELIEF_AMOUNT := 5
 const STARTING_BLACK := 8
 const STARTING_PRESSURE := 40
@@ -167,15 +167,15 @@ func _test_dialogue(main: Node, scene) -> void:
 	var requests: Array[Dictionary] = []
 	dialogue.connect("choice_requested", func(request: Dictionary) -> void: requests.append(request.duplicate(true)))
 	var flat := await _relief_button(dialogue)
-	if not _check(flat != null and not flat.disabled, "relief quote exposes an actionable 简单休息 button"):
+	if not _check(flat != null and not flat.disabled, "relief quote exposes an actionable v3 noise relief button"):
 		return
 	var cost := flat.find_child("OptionCost", true, false) as Label
 	var effect := flat.find_child("OptionEffect", true, false) as Label
-	_check(cost != null and cost.is_visible_in_tree() and cost.text.replace(" ", "").contains("%d黑币" % RELIEF_FEE), "visible simple rest quote costs 5 black coins")
+	_check(cost != null and cost.is_visible_in_tree() and cost.text.replace(" ", "").contains("%d黑币" % RELIEF_FEE), "visible noise relief quote costs 6 black coins")
 	_check(effect != null and effect.is_visible_in_tree() and effect.text.contains("压") and effect.text.contains(str(RELIEF_AMOUNT)),
 		"visible simple rest quote describes the 5-point pressure reduction (shown %s)" % (effect.text if effect != null else "missing"))
 	await _capture("dialogue-open.png", scene, body)
-	var foot_bath := _option(dialogue, "泡脚")
+	var foot_bath := _option(dialogue, "舒舒服服泡个脚。")
 	if _check(foot_bath != null and foot_bath.disabled, "10-coin foot bath is disabled with 8 black coins"):
 		var hint := foot_bath.find_child("OptionReason", true, false) as Label
 		_check(hint != null and hint.is_visible_in_tree() and hint.text.contains("不足"), "unaffordable option explains its availability")
@@ -256,7 +256,7 @@ func _test_dialogue(main: Node, scene) -> void:
 			break
 		_key(KEY_SPACE)
 		await process_frame
-	flat = _option(dialogue, "简单休息")
+	flat = _option(dialogue, "耳边太吵了，先做个消音。")
 	_check(bool(action.get("completed", false)) and (flat == null or flat.disabled) and requests.size() == request_count \
 		and context.asset_ledger.get_currency(&"black_coin") == recorded_black and context.pressure == recorded_pressure, "reopening the completed event offers no repeat payment")
 
@@ -306,7 +306,7 @@ func _relief_button(dialogue: Control) -> Button:
 	for phase in range(2):
 		var line_count: int = (dialogue.get("_lines") as Array).size()
 		for _step in range(2 * line_count + 3):
-			var flat := _option(dialogue, "简单休息")
+			var flat := _option(dialogue, "耳边太吵了，先做个消音。")
 			if flat != null and flat.is_visible_in_tree() and not flat.disabled:
 				await _scroll_option_into_view(flat)
 				return flat

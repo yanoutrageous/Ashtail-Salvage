@@ -33,7 +33,7 @@ const ALIASES := {
 	"z1_event_e15": "pawn", "z1_event_e16": "shortcut", "z1_event_e18": "coil", "z1_event_e19": "demine",
 	"z1_event_e20": "clock_in", "z1_event_e21": "recon", "z1_event_e22": "rps", "z1_event_e24": "cage", "z1_event_e25": "shop",
 }
-const TITLES := {"shop": "补给商店", "savings": "储蓄兑付", "seal": "封条柜", "relief": "减压", "first_aid": "急救柜", "consign": "托运", "expand": "扩容", "compress": "压缩", "trader": "旅商", "pawn": "预支", "information": "线报", "shortcut": "捷径", "demine": "排雷", "recon": "侦察", "mechanism": "机关", "recycle": "回收", "coil": "拾料线圈", "clock_in": "打卡", "rps": "博弈", "cage": "围笼", "dice": "骰局", "altar": "祭坛"}
+const TITLES := {"shop": "商店", "savings": "储蓄", "seal": "封条柜", "relief": "减压", "first_aid": "急救柜", "consign": "托运", "expand": "扩容", "compress": "压缩", "trader": "旅商", "pawn": "预支", "information": "情报", "shortcut": "捷径", "demine": "排雷", "recon": "侦察", "mechanism": "机关", "recycle": "回收", "coil": "拾料线圈", "clock_in": "打卡", "rps": "博弈", "cage": "围笼", "dice": "骰局", "altar": "祭坛"}
 const ACTION_TITLES := {"challenge": "接受围笼挑战", "prepare": "查看服务", "leave": "返回探索", "buy": "购买", "refresh": "刷新三格货架", "deposit": "存入黑币", "withdraw": "取回本息", "use": "使用抢救封条", "flat": "简单休息", "ten_percent": "泡脚", "thirty_percent": "按摩", "consign": "托运", "expand": "扩充战利品背包", "compress": "压缩两件一档藏品", "sell": "出售", "pawn": "抵押预支", "mine_count": "查看5×5雷数", "mine_locations": "查看3×3雷位", "chest_locations": "查看5×5宝箱", "exit_direction": "询问最近出口方向", "preview_target": "查看捷径出口", "travel": "通过捷径", "detonate": "远程起爆", "recon_3": "侦察3×3", "recon_5": "侦察5×5", "recon_7": "侦察7×7", "assist": "交付辅助材料", "attempt": "尝试处理机关", "take": "带走材料", "deliver": "交付材料", "calibrate": "校准线圈", "register": "登记开工", "claim": "签退领款", "rock": "石头", "paper": "布", "scissors": "剪刀", "roll": "掷骰", "offer": "献祭"}
 
 # This is the production routing/consumer boundary. It never starts a transaction
@@ -306,6 +306,7 @@ static func public_state(context: RunContext, pos: Vector2i, event_id: String) -
 	if owner == "process":
 		raw_options = _process_options(context, pos, event, state)
 	var options: Array[Dictionary] = []
+	var labels: Dictionary = Dialogue.OPTION_LABELS.get(event, {})
 	var edit_principal: bool = event == "savings" and not state.get("completed", false) and context.z1_event_flags.get("z2_economy", {}).get("savings_pending", {}).is_empty()
 	if (bool(state.requires_prepare) or edit_principal) and event != "cage":
 		var prepare := _ui_option("prepare", 0, {}, true, "", "输入本金后，更新存款保底与异房取款报价。" if edit_principal else "确认当前报价与服务内容。")
@@ -333,9 +334,17 @@ static func public_state(context: RunContext, pos: Vector2i, event_id: String) -
 		var item: Dictionary = raw.get("reward", {}).get("item", {})
 		if item.is_empty() and payload.has("instance_id"):
 			item = context.asset_ledger.item_instances.get(str(payload.instance_id), {})
-		if not item.is_empty() and id in ["buy", "sell", "consign", "pawn", "assist", "deliver"]:
-			option.player_title += " " + str(item.get("display_name", item.get("item_id", "")))
-			option.label = option.player_title
+		if item.is_empty() and event == "recycle" and not state.get("rewards", []).is_empty():
+			item = state.rewards[0]
+		var title := str(labels.get(id, option.player_title))
+		if id == "roll" and not state.get("rounds", []).is_empty():
+			title = str(labels.get("roll_again", title))
+		if title.contains("【物品】"):
+			title = title.replace("【物品】", _item_name(item))
+		if title.contains("【方向】") and payload.get("target_pos") is Vector2i:
+			title = title.replace("【方向】", Information.direction_label(pos, payload.target_pos))
+		option.player_title = title
+		option.label = title
 		if id == "assist":
 			option.player_cost = {"kind": &"item", "amount": 1, "display_text": "消耗1件" + _item_name(item)}
 		elif id == "compress":
@@ -346,7 +355,11 @@ static func public_state(context: RunContext, pos: Vector2i, event_id: String) -
 	if challenge_available:
 		options.append(_ui_option("challenge", 0, {"revision": int(state.revision)}, true, "", "接战后封门，胜利时获得挑战战力奖励。"))
 	if event != "cage" or challenge_available or bool(state.get("completed", false)):
-		options.append(_ui_option("leave", 0, {}, true))
+		var leave := _ui_option("leave")
+		var leave_key := "leave_after_roll" if event == "dice" and not state.get("rounds", []).is_empty() else "leave"
+		leave.player_title = str(labels.get(leave_key, leave.player_title))
+		leave.label = leave.player_title
+		options.append(leave)
 	state["options"] = options
 	state["input_fields"] = ["amount"] if event == "savings" else (["instance_ids"] if event == "compress" else [])
 	var room: Dictionary = context.z1_event_rooms.get(context.cell_key(pos), {})
@@ -688,7 +701,7 @@ static func _summary(context: RunContext, event: String, state: Dictionary) -> S
 		"clock_in": "付费登记，实际进入3间登记时尚未到访的新房后，回到任一打卡处领款；原登记房也可领款。",
 		"rps": "石头、布、剪刀先得两胜者结束。平局继续；胜局领取本房已确定的奖金，败局不领取奖金。",
 		"cage": "接受围笼挑战后开始战斗，封门期间不能撤退。胜利后增加对手基础战力的两倍。",
-		"dice": "每押20黑币，每房最多3押。1至4点返还0，5点返还40，6点返还80黑币；后两押使用后续权重。",
+		"dice": "每把押20黑币，每房最多3把。1至4点净亏20，5点净赚20，6点净赚60。",
 		"altar": "按全局祭坛阶段支付生命，领取本阶段黑币及已生成物品。生命支付后必须至少保留1点；辅助材料可降低本次生命费用。",
 	}
 	var text := str(descriptions.get(event, ""))
@@ -755,7 +768,7 @@ static func _option_effect(context: RunContext, pos: Vector2i, event: String, ac
 		"rps":
 			var prize := int(room.get("z2_process", {}).get("rps", {}).get("prize", 0))
 			return "出%s，先得两胜者结束；胜局奖金%d黑币。" % [str(ACTION_TITLES.get(action, action)), prize]
-		"dice": return "掷第%d押：1至4点返还0、5点返还40、6点返还80黑币。" % (state.get("rounds", []).size() + 1)
+		"dice": return "第%d把。1至4点净亏20，5点净赚20，6点净赚60黑币。" % (state.get("rounds", []).size() + 1)
 		"altar": return "消耗该材料，本阶段生命费用降低5。" if action == "assist" else "支付%d生命，获得%d黑币及%s；支付后至少保留1生命。" % [int(state.get("hp_cost", 0)), int(state.get("black_reward", 0)), _item_names(state.get("rewards", []))]
 	return str(row.get("effect", "查看当前服务内容。"))
 

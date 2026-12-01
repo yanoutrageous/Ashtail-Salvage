@@ -12,48 +12,49 @@ const DialogueScene = preload("res://scenes/components/z2_overlays/z2_event_dial
 const Snapshot = preload("res://scripts/core/run/run_state_snapshot.gd")
 const EXPECTED := ["shop", "savings", "seal", "relief", "first_aid", "consign", "expand", "compress", "trader", "pawn", "information", "shortcut", "demine", "recon", "mechanism", "recycle", "coil", "clock_in", "rps", "cage", "dice", "altar"]
 
-# Frozen S3 sheet 事件确认, SHA256 515F69FF5463A87AA427B669C5D987CF959B652A726294864E4FEC1E808035A2.
+# S3 v3 sheet 事件确认, SHA256 6430EB2FAA0A250303E1BCF01F40E4EFC17A2773837C5C1705DBEE35C0792664.
 # Independent expected identities; anchors are verbatim literal spans, not generated values.
-const EXPECTED_EVENT_SPEAKERS := {"information": "线报员", "shop": "店主", "savings": "储蓄机", "seal": "档案员", "mechanism": "机关", "recycle": "回收员", "relief": "老板", "first_aid": "播报", "consign": "接线员", "expand": "师傅", "compress": "屏幕", "trader": "旅商", "pawn": "放贷人", "shortcut": "检修工", "coil": "技师", "demine": "爆破手", "clock_in": "值班员", "recon": "侦察员", "rps": "闲客", "cage": "广播", "dice": "庄家", "altar": "祭坛"}
+const EXPECTED_EVENT_SPEAKERS := {"information": "线报员", "shop": "店主", "savings": "储蓄机", "seal": "档案员", "mechanism": "机关", "recycle": "回收员", "relief": "店主", "first_aid": "播报", "consign": "接线员", "expand": "师傅", "compress": "机器", "trader": "旅商", "pawn": "放贷人", "shortcut": "检修工", "coil": "技师", "demine": "爆破手", "clock_in": "值班员", "recon": "侦察员", "rps": "闲客", "cage": "广播", "dice": "庄家", "altar": "祭坛"}
 const EXPECTED_S3_RESPONSE_IDENTITIES := {
 	16: ["information", [["就这么点东西了，别把我话", "线报员"]]],
 	20: ["information", [["感谢老板，老板大气！", "线报员"]]],
 	38: ["shop", [["好嘞好嘞，新东西来咯，你", "店主"]]],
 	53: ["savings", [["蟹蟹喵！蟹蟹喵！蟹蟹喵！", "储蓄机"], ["（好像只会一直重复了）", "玩家"]]],
-	54: ["savings", [["这储蓄机魔了。", "玩家"]]],
+	54: ["savings", [["（重复交互）", ""], ["（怎么还在重复...）", "玩家"], ["（再次进入同类房间，有尚未取出", ""], ["啊！主银泥…上次存了", "储蓄机"], ["（进行选择）", ""], ["黑币，同时取消", "取出此前的存款。"], ["（可取金额为本金的120%，向", ""], ["（取款后，黑币回到本局。）", ""], ["这储蓄机魔了。", "玩家"]]],
 	69: ["seal", [["感谢您的到来，欢迎下次光", "档案员"], ["（就这一张，他还是等我点", "玩家"]]],
 	84: ["mechanism", [["那张安全告示掉了下来。", ""]]],
 	87: ["mechanism", [["啊哈，就是这个！", "玩家"]]],
 	88: ["mechanism", [["（拉杆猛地弹回，夹住了手", ""], ["嘶——", "玩家"]]],
 	103: ["recycle", [["好吧，那你自己拿稳咯，小", "回收员"]]],
 	104: ["recycle", [["（老人翻看了一下材料，在", ""], ["，记上了，剩下的路你自己", "回收员"]]],
-	119: ["relief", [["（老板沿着管道摸到漏气的", ""], ["这下清静了，你也不用跟着", "老板"]]],
-	120: ["relief", [["（热水没过脚背，你往凳子", ""], ["水温还行吧？烫了你就说，", "老板"]]],
-	121: ["relief", [["是这儿难受？", "老板"], ["哎哎哎轻点，疼！", "玩家"], ["好好好，我换个地方.你手", "老板"], ["（老板放轻了手，顺着肩背", ""]]],
-	137: ["first_aid", [["（急救贴卡在出口晃了两下", ""], ["发放完成，请取走您的急救", "播报"]]],
-	152: ["consign", [["（包裹被吸走，管道里紧接", ""], ["喂轻点啊，里面装着东西呢", "玩家"], ["知道，是管子拐弯的动静！", "接线员"]]],
-	167: ["expand", [["（师傅缝好肩带，让你背上", ""], ["行了，这回能装下了，线头", "师傅"]]],
-	182: ["compress", [["，机器里面接着咳了一声.", ""], ["……里面有人吗？", "玩家"], ["加工完成，请从出料口取物", "屏幕"]]],
-	201: ["trader", [["（旅商对完账，把收来的东", ""], ["好嘞，收到了！你也看看账", "旅商"]]],
-	216: ["pawn", [["押票请收好", "放贷人"]]],
-	246: ["coil", [["（技师把扳手塞进抽屉，重", ""], ["好了，你下次把普通房搜仔", "技师"]]],
-	262: ["demine", [["（爆破手示意你捂住耳朵，", ""], ["炸掉了，这颗我给你标上.", "爆破手"]]],
-	263: ["demine", [["（隔壁只响了一声，爆破手", ""], ["没雷，你这旗插错了.", "爆破手"], ["嗯，刚跟你说过了.", "爆破手"]]],
-	278: ["clock_in", [["（值班员盖上章，吹了吹没", ""]]],
-	280: ["clock_in", [["数数吧，这单给你结了.", "办事人"]]],
-	295: ["recon", [["（侦察员核对了一遍读数，", ""], ["内的雷都标出来了，扫到地", "侦察员"], ["（地图更新雷位，尚未实际", ""]]],
-	310: ["rps", [["哎怎么又一样了！这把不算", "闲客"]]],
-	311: ["rps", [["啧又猜着了……行，这分你", "闲客"], ["（他在你的分数下面添了一", ""]]],
-	312: ["rps", [["哈哈这回抓着你了，这分归", "闲客"], ["（他在自己那边画下一道，", ""]]],
-	313: ["rps", [["枚黑币递过来，嘴里还念叨", ""], ["拿去吧，我刚才真不该换…", "闲客"]]],
-	314: ["rps", [["我去终于赢了！看见没这回", "闲客"], ["（他把记分纸拍到稻草人面", ""], ["钱你揣着就行，说好了不要", "闲客"]]],
-	332: ["cage", [["（掌声又响了起来，出口的", ""], ["恭喜本场获胜选手，请从出", "广播"]]],
-	333: ["cage", [["本场比赛结束，请工作人员", "广播"]]],
-	349: ["dice", [["点啊，唉，这把差点运气.", "庄家"]]],
-	350: ["dice", [["才坐热怎么就要走了，再玩", "庄家"]]],
-	351: ["dice", [["哟中了啊！", "庄家"]]],
-	352: ["dice", [["六点？拿来我看看……", "庄家"], ["（他拎起骰盅看了一眼，又", ""], ["你数数.", "庄家"]]],
-	370: ["altar", [["（血顺着凹槽流进去，供品", ""]]],
+	119: ["relief", [["（阀门拧紧，耳边那阵尖响终于停", ""], ["嗯，这下能听见人说话了。", "店主"], ["……你顺手把背景音也关了吗？", "玩家"]]],
+	120: ["relief", [["（热水漫过脚背，差点舒服得不想", ""], ["慢点起，地滑。", "店主"]]],
+	121: ["relief", [["这里有点——嘶！你这是按摩还是", "玩家"], ["别憋气，对，就这样……松开了。", "店主"]]],
+	137: ["first_aid", [["（急救贴落进托盘。）", ""], ["发放完成。祝您早日康复。", "播报"]]],
+	152: ["consign", [["（包裹“嗖”地被吸进管道。）", ""], ["收到了！回头进你仓库！下一个—", "接线员"], ["这儿就我一个。", "玩家"], ["那我先摸会儿鱼！", "接线员"]]],
+	167: ["expand", [["拎起来试试。", "师傅"], ["（你掂了掂背包，扣具咬得死紧。", ""], ["线头藏好了，别手欠自己乱剪。", "师傅"]]],
+	182: ["compress", [["（压板落下，出料口吐出", ""], ["操作成功完成。", "机器"], ["好歹没压扁……", "玩家"]]],
+	201: ["trader", [["货收下，账记好。你轻装，我小赚", "旅商"]]],
+	216: ["pawn", [["12黑币，点清。成功撤离且够1", "放贷人"], ["（他把押品轻手轻脚锁进了柜子。", ""]]],
+	231: ["shortcut", [["你猫着腰钻出窄道", ""]]],
+	246: ["coil", [["（线圈“嘀”地响了一声，居然没", ""], ["好了！下次搜房多扫扫缝隙，看看", "技师"]]],
+	262: ["demine", [["捂耳朵。", "爆破手"], ["（远处传来闷爆。）", ""], ["清了。", "爆破手"]]],
+	263: ["demine", [["（管道传回一声空响。）", ""], ["没雷。花7黑币听了个响，下次插", "爆破手"]]],
+	278: ["clock_in", [["章盖好了。走满3间新房", "值班员"]]],
+	280: ["clock_in", [["3间，齐活。12黑币工钱。", "办事人"], ["（工单被盖上“已结清”。）", ""]]],
+	295: ["recon", [["扫完了，雷位都在图上。", "侦察员"], ["（他又核对了一遍屏幕，才收起探", ""]]],
+	310: ["rps", [["又一样？咱俩还挺有默契，再来。", "闲客"]]],
+	311: ["rps", [["刚才手滑了……行吧，算你一分。", "闲客"]]],
+	312: ["rps", [["我就知道！看见没，这叫心理博弈", "闲客"]]],
+	313: ["rps", [["愿赌服输，", "闲客"], ["（他掏钱很快，嘴上还在嘀咕。）", ""], ["下回可没这么容易了。", "闲客"]]],
+	314: ["rps", [["我去终于赢了！哈哈，钱留着吧，", "闲客"]]],
+	332: ["cage", [["本场胜者产生！准予离场，欢迎下", "广播"], ["（铁闸缓缓升起。）", ""], ["下辈子都不来了……", "玩家"]]],
+	333: ["cage", [["本场结束，请保洁进场，下一位候", "广播"]]],
+	349: ["dice", [["点。哎，就差一点运气。", "庄家"], ["（他麻利地把黑币扒拉到自己这边", ""]]],
+	350: ["dice", [["手气刚起来怎么能走？垫一把刚好", "庄家"]]],
+	351: ["dice", [["5点！本钱退你，再添20黑币。", "庄家"]]],
+	352: ["dice", [["六……真6点啊。行，押的退你，", "庄家"], ["（他的笑明显僵了一下。）", ""]]],
+	370: ["altar", [["（血沿刻痕渗进石面，台沿的", ""], ["嘶……东西倒是真给。", "玩家"]]],
 }
 
 var failures: Array[String] = []
@@ -521,7 +522,7 @@ func _test_compression_facts() -> void:
 	_dispose(r)
 
 func _test_economy_routes() -> void:
-	for row in [["seal", "use", 20], ["relief", "flat", 5], ["first_aid", "buy", 4], ["consign", "consign", 8], ["expand", "expand", 8], ["trader", "sell", 0], ["pawn", "pawn", -12]]:
+	for row in [["seal", "use", 20], ["relief", "flat", 6], ["first_aid", "buy", 4], ["consign", "consign", 8], ["expand", "expand", 8], ["trader", "sell", 0], ["pawn", "pawn", -12]]:
 		var r := _runtime()
 		r.pools.clear()
 		_room(r, Vector2i(2, 2), row[0])
@@ -648,7 +649,7 @@ func _test_all_player_projections() -> void:
 		"pawn": ["pawn", "16"], "information": ["mine_count", "5×5"], "shortcut": ["preview_target", "6黑币"],
 		"demine": ["detonate", "10"], "recon": ["recon_3", "3×3"], "mechanism": ["attempt", "25黑币"],
 		"recycle": ["take", "带走"], "coil": ["calibrate", "下一次"], "clock_in": ["register", "3间"],
-		"rps": ["rock", "两胜"], "dice": ["roll", "80"], "altar": ["offer", "生命"]}
+		"rps": ["rock", "两胜"], "dice": ["roll", "净赚60"], "altar": ["offer", "生命"]}
 	for event in EXPECTED:
 		var r := _runtime()
 		r.pools.clear()
@@ -690,9 +691,9 @@ func _test_settled_player_responses() -> void:
 	if _prepare(r):
 		var old := _request(r, "flat")
 		var result := _choose(r, "flat")
-		_check(result.get("ok", false) and _black(r) == 4 and r.context.pressure == 35, "reported Main relief9to4/40to35 reproduced")
+		_check(result.get("ok", false) and _black(r) == 3 and r.context.pressure == 35, "v3 Main relief charges 6 and reduces pressure by 5")
 		var text := str(result.get("message", ""))
-		_check(text.contains("5黑币") and text.contains("降低5压力") and text.contains("35"), "relief reply explains actual fee and effect")
+		_check(text.contains("6黑币") and text.contains("降低5压力") and text.contains("35"), "relief reply explains actual fee and effect")
 		_check(not result.get("response_lines", []).is_empty() and not result.response_lines[0].has("speaker"), "success response retains existing speaker without inventing identity")
 		_test_response_nameplate(result, str(_state(r).get("speaker", "")))
 		result = _result(r.command_bus.dispatch(&"select_event_option", old))

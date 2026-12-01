@@ -27,6 +27,7 @@ const Z2_COMPATIBLE_CHECKPOINT_HASHES := [
 	"776a7d6badc69d0955e88d0c3e1fe8e688458e81bc5ffc5f6d864ebebc21617d", # Boss and weapon playtest
 	"27d51a3cd84fd84c3f412d299ac99dcb68a5f2b6cb535cb41a466b90e2bcc6f6", # M1 (05cc370)
 	"0ca4ce2a700db0f94082fc0b00445d242c34afbbd69a0e9555cddb2234238446", # A2 input hotfix (2026-11-17)
+	"4705770b1baa07f9eab712d5bae5f05447c40514060c59a7178ab2885c6ed2da", # Main f950077 before v3 worksheets
 ]
 const StateSnapshotScript := preload("res://scripts/core/run/run_state_snapshot.gd")
 const ActionTransactionScript := preload("res://scripts/core/run/run_action_transaction.gd")

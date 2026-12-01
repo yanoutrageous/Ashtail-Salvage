@@ -331,7 +331,7 @@ func _play_teaching_route() -> bool:
 		return false
 	if not await _test_failed_learning_and_retry() or not await _test_meta_backup_learning_recovery():
 		return false
-	if not _walk(Vector2i(2, 4)) or not await _use_teaching_event("relief", "flat", 5):
+	if not _walk(Vector2i(2, 4)) or not await _use_teaching_event("relief", "flat", 6):
 		return false
 	if not _walk(Vector2i(3, 4)) or not await _use_teaching_event("recycle", "deliver", 0):
 		return false

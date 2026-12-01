@@ -207,7 +207,7 @@ func _test_seal() -> void:
 	_dispose(r)
 
 func _test_relief() -> void:
-	for row in [["flat", 3, 5, 0], ["ten_percent", 39, 10, 36], ["thirty_percent", 39, 30, 28]]:
+	for row in [["flat", 3, 6, 0], ["ten_percent", 39, 10, 36], ["thirty_percent", 39, 30, 28]]:
 		var r = _runtime()
 		r.context.pressure = row[1]
 		if _prepare(r, "relief"):

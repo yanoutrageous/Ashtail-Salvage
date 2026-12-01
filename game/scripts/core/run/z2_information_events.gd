@@ -371,7 +371,8 @@ static func _travel(context: RunContext, pos: Vector2i, state: Dictionary, paylo
 	var receipt: Dictionary = returned.get("room_entry_result", {})
 	if context.get_current_pos() != target or context.player_pos != target or not context.visited_cells.has(context.cell_key(target)) or not bool(context.truth_map.get_cell(target).get("explored", false)) or receipt.get("position") != target:
 		return _fail("entry_not_completed")
-	return {"ok": true, "room_entry_result": receipt.duplicate(true), "facts": {"origin": pos, "target_pos": target, "rooms_entered": 1, "intel_revealed_count": 0}}
+	return {"ok": true, "room_entry_result": receipt.duplicate(true), "facts": {"origin": pos, "target_pos": target, "direction_label": direction_label(pos, target),
+		"rooms_entered": 1, "intel_revealed_count": 0}}
 
 
 static func _complete(context: RunContext, pos: Vector2i, event: String, option: String, fee: int, state: Dictionary, result: Dictionary) -> Dictionary:
@@ -394,6 +395,11 @@ static func _complete(context: RunContext, pos: Vector2i, event: String, option:
 	context.interacted_cells[room_key] = true
 	_store(context, pos, event, state)
 	return result
+
+
+static func direction_label(origin: Vector2i, target: Vector2i) -> String:
+	return {"N": "北", "NE": "东北", "E": "东", "SE": "东南", "S": "南", "SW": "西南",
+		"W": "西", "NW": "西北"}.get(_direction(origin, target), "本房")
 
 
 static func _direction(origin: Vector2i, target: Vector2i) -> String:
