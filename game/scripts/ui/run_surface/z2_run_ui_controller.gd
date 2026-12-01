@@ -284,6 +284,12 @@ func _on_z2_event_choice_requested(request: Dictionary, option: Dictionary) -> v
 	_scene.z2_event_adapter.call_deferred("apply_committed_result", request, action_result, next_state, _scene._z2_event_presentation())
 	if committed:
 		_scene._show_world_reward_feedback(result, action_result, &"event")
+		var arrival_copy := str(action_result.get("player_result_text", ""))
+		if not same_room and str(action_result.get("option_id", "")) == "travel" and not arrival_copy.is_empty():
+			_scene.enqueue_z2_committed_notifications(
+				{"ok": true, "committed": true, "receipt_id": action_id},
+				[{"goal_id": "shortcut_arrival", "tier": 0, "title": "抵达捷径出口", "body": arrival_copy}]
+			)
 		_scene._publish_z2_notifications(result)
 		if str(option.get("id", "")) == "leave" or not same_room or not _scene.run_context.run_active or (_scene.in_run_runtime != null and _scene.in_run_runtime.has_active_combat()):
 			_scene._cancel_event_modal()

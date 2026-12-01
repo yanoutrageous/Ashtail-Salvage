@@ -307,6 +307,12 @@ func _test_shortcut_cleanup(combat: bool) -> void:
 		return
 	_check(scene.run_context.get_current_pos() == target and scene.run_context.get_current_pos() != origin, tag + " performs real command-driven room entry")
 	_check(scene.in_run_runtime.has_active_combat() == combat, tag + " has the expected actual combat state")
+	if not combat:
+		var queue := root.get_node("Z2PersistentOverlays/NotificationQueue")
+		var body := queue.get_node("%NotificationBody") as Label
+		await _until(func() -> bool:
+			return body.is_visible_in_tree() and body.get_global_rect().position.y >= 0.0 and body.text.contains("你猫着腰钻出窄道") and body.text.contains("6黑币"),
+			tag + " displays the committed arrival narration after the dialogue closes", 6000)
 	await _assert_recovered(tag)
 
 
