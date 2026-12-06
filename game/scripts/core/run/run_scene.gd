@@ -170,6 +170,15 @@ var screen_state: StringName = SCREEN_MAIN_MENU
 var current_layout_profile_id: StringName = &"desktop"
 var last_command_result: Dictionary = {}
 var m1_debug_panel_enabled: bool = false
+# Escape must also reach the menu while gameplay nodes are suspended.
+class PausedMenuInput extends Node:
+	signal cancel_requested
+	func _input(event: InputEvent) -> void:
+		if RunSceneInputRouterScript.cancel_action(event) == RunSceneInputRouterScript.ACTION_CANCEL:
+			get_viewport().set_input_as_handled()
+			cancel_requested.emit()
+
+var owns_menu_pause := false
 var pause_exit_confirm_pending: bool = false
 var modal_controller
 var debug_panel_controller
@@ -263,6 +272,7 @@ func _ready() -> void:
 
 
 func _exit_tree() -> void:
+	_release_menu_pause()
 	# Release the scene's existing runtime bindings without advancing or saving it.
 	if runtime_controller != null:
 		runtime_controller.finish_pending_combat_save(true, false)
@@ -310,6 +320,8 @@ func _on_app_shell_ui_scale_changed(value: float) -> void:
 
 
 func _process(delta: float) -> void:
+	if owns_menu_pause:
+		return
 	if player_controller == null or command_bus == null or run_context == null:
 		return
 	_update_room_camera(delta)
@@ -565,7 +577,7 @@ func _handle_run_action_input(event: InputEvent) -> bool:
 			_show_inventory_panel()
 			return true
 		RunSceneInputRouterScript.ACTION_OPEN_GROUND_LOOT:
-			_activate_world_context_primary()
+			_pickup_nearby_from_ui()
 			return true
 		RunSceneInputRouterScript.ACTION_REQUEST_EXTRACT:
 			_request_extract_from_ui()
@@ -727,11 +739,19 @@ func _build_shell_pages() -> void:
 	ui_shell.name = "AppShell"
 	ui_root.add_child(ui_shell)
 	ui_shell.call("build")
+	ui_shell.connect("departure_weapon_requested", _save_departure_weapon)
 	ui_shell.connect("host_route_requested", _on_app_shell_host_route_requested)
 	ui_shell.connect("page_changed", _on_app_shell_page_changed)
 	ui_shell.connect("meta_action_requested", _on_m7_meta_action_requested)
 	ui_shell.connect("ui_scale_changed", _on_app_shell_ui_scale_changed)
 	ui_shell.connect("exit_requested", persistence_controller.request_quit)
+
+
+func _save_departure_weapon(weapon: StringName) -> void:
+	if run_context.run_active or not meta_progress_adapter.set_departure_weapon(weapon):
+		OS.alert("当前出勤配置无法写入。请先结束进行中的探索，或检查存档状态。", "出勤配置")
+		return
+	ui_shell.apply_snapshot(_shell_snapshot())
 
 
 func _build_run_overlay() -> void:
@@ -748,7 +768,7 @@ func _build_run_overlay() -> void:
 	run_surface.field_reload_requested.connect(_request_field_reload)
 	run_surface.interact_requested.connect(_handle_interact_pressed)
 	run_surface.inventory_requested.connect(_show_inventory_panel)
-	run_surface.ground_loot_requested.connect(_activate_world_context_primary)
+	run_surface.ground_loot_requested.connect(_pickup_nearby_from_ui)
 	run_surface.map_requested.connect(_open_map_from_ui)
 	run_surface.combat_requested.connect(_fight_and_show_result)
 	run_surface.extract_requested.connect(_request_extract_from_ui)
@@ -999,6 +1019,12 @@ func _build_runtime_modals() -> void:
 
 
 func _bind_runtime_modal_controller() -> void:
+	var paused_input := PausedMenuInput.new()
+	paused_input.process_mode = Node.PROCESS_MODE_WHEN_PAUSED
+	paused_input.cancel_requested.connect(func() -> void: _close_top_runtime_modal())
+	add_child(paused_input)
+	for menu_node in [pause_panel, runtime_settings_panel, abandon_confirm_panel, runtime_modal_input_shield]:
+		menu_node.process_mode = Node.PROCESS_MODE_ALWAYS
 	modal_controller.bind_views(
 		runtime_modal_input_shield,
 		run_surface,
@@ -1016,7 +1042,7 @@ func _bind_runtime_modal_controller() -> void:
 			&"inventory": inventory_panel,
 			&"map": map_overlay_panel,
 		},
-		Callable(self, "_sync_player_input_enabled")
+		Callable(self, "_sync_runtime_modal_state")
 	)
 
 
@@ -1077,11 +1103,11 @@ func _show_main_menu() -> void:
 	_hide_runtime_popups()
 
 
-func _show_deploy_shell(selected_tab: StringName = &"config") -> void:
+func _show_deploy_shell(selected_tab: StringName = &"config", first_supplies := false) -> void:
 	screen_state = SCREEN_DEPLOY
 	_set_gameplay_visible(false)
 	ui_shell.call("apply_snapshot", _shell_snapshot())
-	ui_shell.call("show_deploy", _normalize_deploy_tab(selected_tab))
+	ui_shell.call("show_deploy", _normalize_deploy_tab(selected_tab), first_supplies)
 	run_overlay_root.visible = false
 	_hide_runtime_popups()
 
@@ -1188,7 +1214,7 @@ func _show_pause_panel() -> void:
 	pause_exit_confirm_pending = false
 	if pause_status_label != null and run_context != null:
 		var snapshot: Dictionary = run_context.get_status_snapshot()
-		pause_status_label.text = "战斗与状态计时仍在继续\n当前位置：%s" % [
+		pause_status_label.text = "战斗与计时已暂停\n当前位置：%s" % [
 			_run_room_label(StringName(snapshot.get("current_room", &"Unknown"))),
 		]
 	_apply_runtime_modal_layout(_current_layout_profile())
@@ -1203,7 +1229,7 @@ func _open_settings_from_pause() -> void:
 	runtime_settings_panel.call("bind_settings_manager", ui_shell.call("get_bound_settings_manager"))
 	if not bool(runtime_settings_panel.call("open_panel")):
 		if pause_status_label != null:
-			pause_status_label.text = "设置暂时无法打开，当前探索仍在继续。"
+			pause_status_label.text = "设置暂时无法打开，探索已暂停。"
 		return
 	var pushed := _push_runtime_modal(
 		&"settings",
@@ -1399,9 +1425,10 @@ func _return_from_result_to_deploy() -> void:
 		return
 	if result_panel != null and not result_panel.normal_exit_allowed():
 		return
+	var first_supplies := result_panel != null and result_panel.leads_to_first_supplies()
 	_pop_runtime_modal(&"result", false)
 	get_viewport().gui_release_focus()
-	_show_deploy_shell(&"config")
+	_show_deploy_shell(&"claim" if first_supplies else &"config", first_supplies)
 
 
 func _open_career_follow_up_from_result(notification: Dictionary) -> void:
@@ -1470,42 +1497,11 @@ func _handle_interact_pressed() -> void:
 	if room_runtime_view != null and player_controller != null:
 		var world_request: Dictionary = room_runtime_view.request_nearest_interaction(
 			player_controller.get_local_position(),
-			true
+			true,
+			[&"chest", &"event", &"exit", &"mine"]
 		)
 		if bool(world_request.get("accepted", false)):
 			match StringName(world_request.get("interaction_kind", &"none")):
-				&"ground_loot":
-					var payload: Dictionary = world_request.get("payload", {})
-					var instance_id := String(payload.get("instance_id", ""))
-					var pickup_result := _dispatch_command(
-						&"pickup_ground_item",
-						{"source": "g41_world_interaction", "instance_id": instance_id},
-						true,
-						false
-					)
-					var pickup_cue := (
-						PlayerFeedbackServiceScript.CUE_PICKUP
-						if bool(pickup_result.get("ok", false))
-						else PlayerFeedbackServiceScript.CUE_UI_REJECT
-					)
-					if bool(pickup_result.get("ok", false)):
-						_emit_feedback_for_result(
-							pickup_result,
-							pickup_cue,
-							_feedback_event_id("world_pickup", pickup_result)
-						)
-						if run_surface != null:
-							run_surface.clear_command_feedback()
-					else:
-						_show_command_feedback(
-							pickup_result,
-							pickup_cue,
-							_feedback_event_id("world_pickup", pickup_result)
-						)
-					room_runtime_view.show_pickup_result(instance_id, bool(pickup_result.get("ok", false)))
-					if not bool(pickup_result.get("ok", false)):
-						room_runtime_view.show_context_result(pickup_result)
-					return
 				&"chest":
 					var intent := StringName(world_request.get("intent", &""))
 					if intent == &"search_current_room":
@@ -1652,8 +1648,11 @@ func _pickup_floor_from_ui(instance_id: String = "") -> void:
 		PlayerFeedbackServiceScript.CUE_PICKUP if bool(result.get("ok", false)) else PlayerFeedbackServiceScript.CUE_UI_REJECT,
 		_feedback_event_id("pickup", result)
 	)
-	if room_runtime_view != null and not bool(result.get("ok", false)):
-		room_runtime_view.show_context_result(result)
+	if room_runtime_view != null:
+		var picked_up := bool(result.get("ok", false))
+		room_runtime_view.show_pickup_result(instance_id, picked_up)
+		if not picked_up:
+			room_runtime_view.show_context_result(result)
 	if ground_loot_panel != null:
 		ground_loot_panel.call("show_command_result", result)
 	if inventory_panel != null:
@@ -1748,12 +1747,12 @@ func _finish_opening_inventory_action(result: Dictionary) -> void:
 	z2_ui_controller._finish_opening_inventory_action(result)
 
 
-func _activate_world_context_primary() -> void:
-	if _is_runtime_modal_open():
+func _pickup_nearby_from_ui() -> void:
+	if _gameplay_input_blocked():
 		return
-	if room_runtime_view != null and room_runtime_view.activate_context_primary():
+	if room_runtime_view != null and player_controller != null and room_runtime_view.activate_pickup_at(player_controller.get_local_position()):
 		return
-	_show_command_feedback({"ok": false, "reason": &"world_context_out_of_range", "message": "靠近地面物品、物资箱或特殊房间标记后再操作。"})
+	_show_command_feedback({"ok": false, "reason": &"no_pickup_in_range", "message": "靠近地面物品或已打开的宝箱后再拾取。"})
 
 
 func _world_interaction_in_range(expected_kind: StringName) -> bool:
@@ -1767,8 +1766,8 @@ func _world_interaction_in_range(expected_kind: StringName) -> bool:
 		return false
 	if expected_kind == &"event" and z2_ui_controller.completed_event_in_range():
 		return true
-	var request: Dictionary = room_runtime_view.request_nearest_interaction(player_controller.get_local_position())
-	return bool(request.get("accepted", false)) and StringName(request.get("interaction_kind", &"none")) == expected_kind
+	var request: Dictionary = room_runtime_view.request_nearest_interaction(player_controller.get_local_position(), false, [expected_kind])
+	return bool(request.get("accepted", false))
 
 
 func _require_world_interaction(expected_kind: StringName) -> bool:
@@ -1782,10 +1781,6 @@ func _require_world_interaction(expected_kind: StringName) -> bool:
 		"message": "靠近撤离信标后再申请撤离。" if is_exit else "靠近事件标记后再选择处理方式。",
 	})
 	return false
-
-
-func _show_ground_loot_panel() -> void:
-	_activate_world_context_primary()
 
 
 func _on_world_context_action_requested(action: StringName, payload: Dictionary) -> void:
@@ -1925,10 +1920,10 @@ func _show_extract_panel(snapshot: Dictionary) -> void:
 	extract_modal_mode = &"extract"
 	pending_combat_flee_direction = Vector2i.ZERO
 	var risky := int(snapshot.get("protocol_level", 5)) <= 1
-	extract_title_label.text = "高危撤离确认" if risky else "确认撤离"
+	extract_title_label.text = "高危撤离并结算" if risky else "撤离并结算"
 	extract_body_label.text = RunSurfaceModel.extract_modal_text(snapshot)
 	_apply_extract_item_preview(RunSurfaceModel.extract_carried_item_models(snapshot))
-	extract_confirm_button.text = "确认撤离"
+	extract_confirm_button.text = "撤离并结算"
 	extract_cancel_button.text = "继续探索"
 	if run_surface != null:
 		run_surface.apply_legacy_modal_style(extract_panel, &"ui.danger" if risky else &"mini.exit")
@@ -1962,9 +1957,8 @@ func _confirm_extract_from_ui() -> void:
 	if not has_opening_authorization and not _require_world_interaction(&"exit"):
 		return
 	_clear_exit_interaction_authorization()
-	var result := _dispatch_command(&"confirm_extract", {}, true, false)
-	if result.get("ok", false) and _runtime_modal_is_top(&"extract_confirm"):
-		_pop_runtime_modal(&"extract_confirm")
+	_pop_runtime_modal(&"extract_confirm")
+	_dispatch_command(&"confirm_extract", {}, true, false)
 
 
 func _cancel_extract_from_ui() -> void:
@@ -2011,13 +2005,16 @@ func _clear_exit_interaction_authorization() -> void:
 func _request_combat_flee_from_ui() -> void:
 	if in_run_runtime == null or not in_run_runtime.has_active_combat() or player_controller == null:
 		return
+	if EventService.cage_state(run_context, run_context.get_current_pos()).get("active", false):
+		_show_command_feedback({"ok": false, "reason": &"cage_locked", "message": "围笼战斗结束前无法离开。"})
+		return
 	var direction := _combat_flee_direction_for_player()
 	if direction == Vector2i.ZERO:
 		_show_command_feedback({
 			"ok": false,
 			"accepted": false,
 			"reason": &"combat_flee_door_required",
-			"message": "请先靠近一处可通行的门，再使用 %s 撤离战斗。" % SemanticActionHintScript.display_label(&"request_extract"),
+			"message": "请先靠近一处可通行的门，再使用 %s 逃离本房。" % SemanticActionHintScript.display_label(&"request_extract"),
 		})
 		return
 	_show_combat_flee_panel(direction)
@@ -2028,10 +2025,10 @@ func _show_combat_flee_panel(direction: Vector2i) -> void:
 		return
 	extract_modal_mode = &"combat_flee"
 	pending_combat_flee_direction = direction
-	extract_title_label.text = "确认逃离战斗"
-	extract_body_label.text = "逃离会失去当前楼层黑资的 10%。部分 T1 非消耗品可能遗留在本房间；具体结果以确认后的结算为准。"
+	extract_title_label.text = "逃离本房"
+	extract_body_label.text = "通过这扇门后继续本局探索。当前楼层黑币损失 10%，部分 T1 非消耗品可能留在本房。"
 	_clear_extract_item_preview()
-	extract_confirm_button.text = "确认逃离"
+	extract_confirm_button.text = "逃离本房"
 	extract_cancel_button.text = "继续战斗"
 	if run_surface != null:
 		run_surface.apply_legacy_modal_style(extract_panel, &"ui.danger")
@@ -2064,9 +2061,12 @@ func _apply_extract_item_preview(item_models: Array[Dictionary]) -> void:
 		empty_label.add_theme_color_override("font_color", PresentationTheme.color_for_key(&"ui.muted"))
 		extract_items_box.add_child(empty_label)
 		return
+	var carried_count := 0
+	for row in item_models:
+		carried_count += int(row.get("quantity", 1))
 	var heading := Label.new()
 	heading.name = "ExtractCarriedItemsHeading"
-	heading.text = "本次带回物资 · %d 件" % item_models.size()
+	heading.text = ("演练带出 · %d 件（练习用）" if TutorialService.is_first_recovery(run_context) else "本次带回物资 · %d 件") % carried_count
 	heading.add_theme_font_size_override("font_size", 13)
 	heading.add_theme_color_override("font_color", PresentationTheme.color_for_key(&"ui.accent"))
 	extract_items_box.add_child(heading)
@@ -2334,6 +2334,22 @@ func _gameplay_input_blocked() -> bool:
 		or (boss_arrival != null and boss_arrival.is_active())
 		or run_context.has_blocking_tutorial_popup()
 	)
+
+
+func _sync_runtime_modal_state() -> void:
+	_sync_player_input_enabled()
+	var needs_pause: bool = modal_controller.contains(&"pause")
+	if needs_pause and not get_tree().paused:
+		owns_menu_pause = true
+		get_tree().paused = true
+	elif not needs_pause and owns_menu_pause:
+		_release_menu_pause()
+
+
+func _release_menu_pause() -> void:
+	if owns_menu_pause:
+		owns_menu_pause = false
+		get_tree().paused = false
 
 
 func _sync_player_input_enabled() -> void:

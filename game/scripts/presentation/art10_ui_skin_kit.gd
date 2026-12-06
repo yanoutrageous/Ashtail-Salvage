@@ -142,8 +142,8 @@ const ICON_SIZES := {
 }
 
 const COLORS := {
-	&"text": Color("#e6eeeb"),
-	&"muted": Color("#a9bfc3"),
+	&"text": Color("#efe6d3"),
+	&"muted": Color("#b9beb2"),
 	&"caption": Color(0.68, 0.76, 0.70, 1.0),
 	&"panel": Color(0.020, 0.041, 0.046, 0.48),
 	&"panel_deep": Color(0.010, 0.022, 0.028, 0.58),
@@ -151,7 +151,7 @@ const COLORS := {
 	&"slot": Color(0.038, 0.064, 0.064, 0.58),
 	&"gold": Color("#e9bd76"),
 	&"gold_dark": Color(0.28, 0.18, 0.06, 0.96),
-	&"accent": Color("#86cbc7"),
+	&"accent": Color("#cab080"),
 	&"warning": Color(0.95, 0.72, 0.30, 1.0),
 	&"danger": Color(0.94, 0.34, 0.28, 1.0),
 	&"shadow": Color(0.0, 0.0, 0.0, 0.42),

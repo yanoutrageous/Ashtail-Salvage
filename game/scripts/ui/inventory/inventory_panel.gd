@@ -81,6 +81,7 @@ func build() -> void:
 	title_label.add_theme_font_size_override("font_size", 20)
 	title_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	Art10UISkinKitScript.apply_composition_label(title_label, &"title", 20, Color(0.92, 0.82, 0.61))
+	RunVectorSkin.emblem(header, RunVectorSkin.BAG, 38)
 	header.add_child(title_label)
 	close_button = Button.new()
 	close_button.name = "InventoryCloseButton"
@@ -101,7 +102,7 @@ func build() -> void:
 	summary_label.autowrap_mode = TextServer.AUTOWRAP_ARBITRARY
 	summary_label.clip_text = true
 	summary_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	summary_label.custom_minimum_size = Vector2(0, 44)
+	summary_label.custom_minimum_size = Vector2(0, 28)
 	summary_label.add_theme_font_size_override("font_size", 15)
 	summary_label.add_theme_constant_override("line_spacing", 2)
 	summary_panel.add_child(summary_label)
@@ -229,7 +230,14 @@ func apply_opening_state(state: Dictionary, items: Array, pending: bool = false)
 		_opening_button(use_row, "UseOpening_" + tool, "使用%s（%d）" % [label, count], &"use_opening_tool", {"tool": tool}, count > 0)
 
 
+func _sync_detail_visibility() -> void:
+	if not is_instance_valid(detail_column): return
+	detail_scroll.visible = tooltip_label.visible or last_result_label.visible
+	detail_column.get_parent().visible = detail_scroll.visible or is_instance_valid(opening_controls)
+
+
 func _refresh_opening_layout() -> void:
+	_sync_detail_visibility()
 	if not _last_layout_profile.is_empty():
 		apply_layout_profile(_last_layout_profile)
 
@@ -293,16 +301,15 @@ func apply_snapshot(snapshot: Dictionary) -> void:
 		item_backdrop.visible = item_backdrop.texture != null and visible_item_count < 6
 		var watermark_alpha := 0.12 if visible_item_count == 0 else (0.075 if visible_item_count <= 2 else 0.04)
 		item_backdrop.modulate = Color(0.72, 0.96, 0.91, watermark_alpha)
-	summary_label.text = "共享负重 %s/%s　战利品 %s/%s\n物品 %s　装备 %s　黑资 %s　金币 %s" % [
-		snapshot.get("equipment_used", 0),
-		snapshot.get("equipment_capacity", 100),
-		snapshot.get("backpack_used", 0),
-		snapshot.get("backpack_capacity", 0),
-		inventory_items.size(),
-		equipped_items.size(),
-		snapshot.get("run_black_coin", snapshot.get("black_coin", 0)),
-		snapshot.get("gold_coin", snapshot.get("safe_yield", 0)),
-	]
+	summary_label.text = "共享负重 %s/%s　　战利品 %s/%s" % [
+		snapshot.get("equipment_used", 0),snapshot.get("equipment_capacity", 100),
+		snapshot.get("backpack_used", 0),snapshot.get("backpack_capacity", 0)]
+	var black_coin := int(snapshot.get("run_black_coin",snapshot.get("black_coin",0)))
+	var gold := int(snapshot.get("gold_coin",snapshot.get("safe_yield",0)))
+	var money := PackedStringArray()
+	if black_coin: money.append("黑币 %d" % black_coin)
+	if gold: money.append("金币 %d" % gold)
+	if not money.is_empty(): summary_label.text += "\n" + "　　".join(money)
 	Art10UISkinKitScript.apply_label(summary_label, 15, PresentationTheme.text_color())
 	_set_scaled_font(summary_label, 15)
 	for child in item_list.get_children():
@@ -319,7 +326,7 @@ func apply_snapshot(snapshot: Dictionary) -> void:
 		empty_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 		empty_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		empty_label.add_theme_constant_override("line_spacing", 2)
-		empty_label.text = "背包为空。\n探索中发现的物资会显示在这里。"
+		empty_label.text = "背包为空"
 		Art10UISkinKitScript.apply_label(empty_label, 15, PresentationTheme.text_color())
 		_set_scaled_font(empty_label, 15)
 		item_list.add_child(empty_label)
@@ -329,9 +336,11 @@ func apply_snapshot(snapshot: Dictionary) -> void:
 		for item: Dictionary in equipped_stacks:
 			_add_item_row(item, false)
 	if tooltip_label != null:
-		tooltip_label.text = "聚焦任一物品即可查看名称、品质、重量、数量与说明。"
+		tooltip_label.text = "选择物品查看详情。"
 		Art10UISkinKitScript.apply_label(tooltip_label, 15, Color(0.75, 0.82, 0.78, 1.0))
 		_set_scaled_font(tooltip_label, 15)
+	tooltip_label.visible = first_item_button != null
+	_sync_detail_visibility()
 	if visible and focused_instance_id != "" and focused_item_action != &"":
 		call_deferred("_restore_item_focus", focused_instance_id, focused_stack_key, focused_item_action)
 
@@ -343,6 +352,7 @@ func show_command_result(result: Dictionary) -> void:
 	last_result_label.visible = last_result_label.text.strip_edges() != ""
 	Art10UISkinKitScript.apply_label(last_result_label, 14, PresentationTheme.color_for_key(&"ui.accent"))
 	_set_scaled_font(last_result_label, 14)
+	_sync_detail_visibility()
 	if last_result_label.visible:
 		detail_scroll.call_deferred("ensure_control_visible", last_result_label)
 	var pulse_state := &"ready"
@@ -418,9 +428,7 @@ func _main_game_modal_rect(profile: Dictionary, y_shift: float = 0.0) -> Rect2:
 	var gameplay_width: float = maxf(260.0, width - gameplay_left - margin)
 	var footer_geometry := UILayerContractScript.run_footer_geometry(profile)
 	var footer_safe_top := float(footer_geometry.get("mine_risk_top", height - 180.0)) - 12.0
-	# UE keeps inventory authority in the left rail. The expanded Godot view adds
-	# item actions that UE does not have, so present it as a field-bag drawer next
-	# to that rail instead of a generic modal covering almost the entire room.
+	# Anchor the field bag to its scanner shortcut and reserve the bottom input strip.
 	var modal_min_width := 500.0 if is_low else 540.0
 	var modal_max_width := 620.0 if is_low else (760.0 if is_high else 680.0)
 	var modal_width: float = clampf(gameplay_width * 0.58, modal_min_width, modal_max_width)
@@ -432,7 +440,7 @@ func _main_game_modal_rect(profile: Dictionary, y_shift: float = 0.0) -> Rect2:
 	var modal_height: float = clampf(height * 0.65, 420.0 if is_low else 460.0, 480.0 if is_low else (580.0 if is_high else 540.0))
 	var bottom_reserve: float = 72.0 if is_low else 92.0
 	modal_height = min(modal_height, maxf(300.0, height - margin * 2.0 - bottom_reserve))
-	var x: float = gameplay_left
+	var x: float = width - margin - modal_width
 	var y: float = margin + maxf(0.0, (height - bottom_reserve - modal_height) * 0.45) + y_shift
 	y = clampf(y, margin + 36.0, maxf(margin + 36.0, height - bottom_reserve - modal_height))
 	# PanelContainer honors the real VBox minimum even when the authored rect is
@@ -457,7 +465,7 @@ func _add_item_row(item: Dictionary, can_drop: bool) -> void:
 	var item_button := Button.new()
 	item_button.name = "InventoryItemButton"
 	item_button.focus_mode = Control.FOCUS_ALL
-	item_button.text = _item_summary_text(item)
+	item_button.text = _item_summary_text(item) if can_drop else "已穿戴  ·  " + _item_summary_text(item)
 	item_button.custom_minimum_size = item_button_minimum_size
 	item_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	item_button.alignment = HORIZONTAL_ALIGNMENT_LEFT
@@ -488,6 +496,7 @@ func _add_item_row(item: Dictionary, can_drop: bool) -> void:
 		item_button_minimum_size.y
 	)
 	drop_button.disabled = not can_drop
+	drop_button.visible = can_drop
 	drop_button.tooltip_text = "丢弃到当前房间地面，稍后可从地面物品重新拾取。" if can_drop else "已装备物品暂不可从此面板丢弃。"
 	_apply_art21r2_modal_button(drop_button, &"art21r2.modal.button.danger" if can_drop else &"art21r2.modal.button.secondary", &"danger" if can_drop else &"secondary", 14)
 	_register_item_focus_target(drop_button, instance_id, instance_ids, stack_key, &"drop")
@@ -501,6 +510,7 @@ func _add_item_row(item: Dictionary, can_drop: bool) -> void:
 	)
 	var can_use := can_drop and bool(item.get("can_consume", false))
 	use_button.disabled = not can_use
+	use_button.visible = can_use
 	use_button.tooltip_text = "使用当前消耗品。" if can_use else "只有背包中的消耗品可使用。"
 	_apply_art21r2_modal_button(use_button, &"art21r2.modal.button.primary" if can_use else &"art21r2.modal.button.secondary", &"primary" if can_use else &"secondary", 14)
 	_register_item_focus_target(use_button, instance_id, instance_ids, stack_key, &"use")
@@ -640,11 +650,11 @@ func _apply_art21r2_modal_panel(panel: PanelContainer, visual_key: StringName, p
 	# The admitted outer modal frame carries the material. Inner sections use
 	# one divider, leaving the full content width available to text and actions.
 	var style := StyleBoxFlat.new()
-	style.bg_color = Color("#111e2b")
-	style.border_color = Color("#456778")
+	style.bg_color = Color("#162826")
+	style.border_color = Color("#5e5b43")
 	style.border_width_bottom = 1
 	if String(visual_key).contains("title"):
-		style.bg_color = Color("#20333f")
+		style.bg_color = Color("#304139")
 	style.content_margin_left = padding + 2
 	style.content_margin_right = padding + 2
 	style.content_margin_top = padding

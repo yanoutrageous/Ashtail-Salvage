@@ -2,6 +2,7 @@ extends RefCounted
 class_name DeployPrepModel
 
 const DeployConfigScript := preload("res://scripts/ui/deploy_prep/deploy_config.gd")
+const OpeningOffer := preload("res://scripts/core/progression/z2_opening_offer.gd")
 const DeployMapProjectionScript := preload("res://scripts/ui/deploy_prep/deploy_map_projection.gd")
 const DeployTabModelScript := preload("res://scripts/ui/deploy_prep/deploy_tab_model.gd")
 const M7ContentCatalogScript := preload("res://scripts/core/content/m7_content_catalog.gd")
@@ -394,7 +395,7 @@ static func _warehouse_item_row(
 		"category": group_label,
 		"state": "selected" if selected else "owned",
 		"summary": " · ".join(summary_parts),
-		"detail": RunUIViewModel.item_description(item),
+		"detail": str(item.get("short_description", "")),
 		"detail_kind": &"warehouse_item",
 		"instance_id": instance_id,
 		"instance_ids": instance_ids,
@@ -424,7 +425,7 @@ static func _warehouse_item_row(
 		"batch_sell_reason": _warehouse_sell_reason_text(batch_sell_reason),
 		"weight": int(item.get("weight", 0)),
 		"value": int(item.get("base_value", 0)),
-		"description": RunUIViewModel.item_description(item),
+		"description": str(item.get("short_description", "")),
 		"source_label": str(item.get("source_label", item.get("source", "仓库"))),
 		"facts": facts,
 		"actions": actions,
@@ -487,30 +488,28 @@ static func _warehouse_sell_reason_text(reason_code: StringName) -> String:
 
 static func _initial_supply_row(config: Dictionary) -> Dictionary:
 	var meta := _dictionary_from(config.get("meta_progress_summary", {}))
-	var state := DeployConfigScript.initial_supply_claim_state(config)
+	var claim := DeployConfigScript.initial_supply_claim_state(config)
 	var facts := []
 	for raw_item in _array_from(meta.get("initial_supply_items", [])):
 		var item := _dictionary_from(raw_item)
-		facts.append(_fact(
-			"%s ×1" % str(item.get("display_name", "物资")),
-			"价值 %s 金币 · 重量 %s" % [str(item.get("purchase_price", item.get("value", "—"))), str(item.get("weight", "—"))]
-		))
-	facts.append(_fact("领取条件", "完成教学 · Lv.1 · 每份档案一次"))
-	facts.append(_fact("领取去向", "存入仓库，自行选择携带"))
-	var claimed := bool(state["claimed"])
-	var enabled := bool(state["enabled"])
+		facts.append(_fact(str(item.get("display_name", "物资")), "×%d" % int(item.get("quantity", 1))))
+	var claimed := bool(claim["claimed"])
+	var enabled := bool(claim["enabled"])
+	var detail := ""
+	if not enabled and not claimed:
+		detail = str(claim["message"])
 	return {
 		"id": &"claim_initial_supplies",
 		"filter_id": DeployTabModelScript.FILTER_CLAIM_RECEIVE,
-		"title": "首次补给", "category": "一次领取",
+		"title": "首次补给", "category": "每个存档限领一次",
 		"state": "claimed" if claimed else ("ready" if enabled else "locked"),
-		"summary": "已领取 · 已入仓库" if claimed else ("完成教学后领取 · 存入仓库"),
-		"detail": str(state["message"]), "detail_kind": &"claim",
+		"summary": "已领取" if claimed else ("免费领取" if enabled else "暂不可领"),
+		"detail": detail, "detail_kind": &"claim",
 		"unlocked": enabled or claimed, "claimed": claimed,
-		"unlock_text": str(state["message"]), "facts": facts,
+		"unlock_text": detail, "facts": facts,
 		"actions": [_action(
 			&"claim_initial_supplies", "已领取" if claimed else "领取至仓库",
-			enabled, false, false, StringName(state["reason_code"]), {"target_id": "initial_supplies"}
+			enabled, false, false, StringName(claim["reason_code"]), {"target_id": "initial_supplies"}
 		)],
 		"preview": false, "display_only": false, "read_only": true,
 	}
@@ -539,9 +538,9 @@ static func _claim_rows(config: Dictionary, selected_filter: StringName) -> Arra
 			"id": EMERGENCY_CLAIM_CARD_ID,
 			"filter_id": DeployTabModelScript.FILTER_CLAIM_RECEIVE,
 			"title": "应急压缩饼",
-			"category": "本局领取",
+			"category": "每局限领一份",
 			"state": "selected" if claimed else "ready",
-			"summary": "免费 · 每局 1 份 · %s" % ("已携带" if claimed else "可领取"),
+			"summary": "已携带" if claimed else ("免费领取" if claim_enabled else "暂不可领"),
 			"detail": str(ration.get("short_description", "恢复少量生命。")),
 			"detail_kind": &"claim",
 			"item_id": "con_ration",
@@ -552,10 +551,8 @@ static func _claim_rows(config: Dictionary, selected_filter: StringName) -> Arra
 			"unlock_text": "每局可领取一次",
 			"claimed": claimed,
 			"facts": [
-				_fact("价格", "免费", &"positive"),
-				_fact("余额", str(wallet.get("display", "—"))),
-				_fact("解锁", "每局可领取一次"),
-				_fact("终局", "清空，不进入仓库"),
+				_fact("携带重量", str(ration.get("weight", "—"))),
+				_fact("撤离后", "不入库"),
 			],
 			"actions": [claim_action],
 			"preview": false,
@@ -588,8 +585,22 @@ static func _claim_rows(config: Dictionary, selected_filter: StringName) -> Arra
 			reason_code = &"balance_unavailable"
 		elif not affordable:
 			reason_code = &"insufficient_gold"
-		var unlock_text := _claim_unlock_text(shop, unlocked)
-		var action := _action(&"purchase", "确认购买", purchase_enabled, false, false, reason_code, {
+		var unlock_text := _claim_unlock_text(shop, unlocked, meta)
+		var price_label := "%d 金币 / 件" % price if price > 0 else "免费"
+		var action_label := "购买  ·  %d 金币" % total_price if price > 0 else "免费领至仓库"
+		var transaction_facts := [_fact("单件重量", str(int(item.get("weight", 0))))]
+		match reason_code:
+			&"active_run_locked":
+				transaction_facts.append(_fact("暂不可买", "探索结束后可购买", &"warning"))
+			&"claim_locked":
+				transaction_facts.append(_fact("解锁条件", unlock_text, &"warning"))
+			&"balance_unavailable":
+				transaction_facts.append(_fact("暂不可买", "暂时无法读取金币", &"warning"))
+			&"insufficient_gold":
+				transaction_facts.append(_fact("还差", "%d 金币" % (total_price - int(wallet.gold)), &"warning"))
+		if not unlocked:
+			price_label = "未解锁"
+		var action := _action(&"purchase", action_label, purchase_enabled, false, false, reason_code, {
 			"item_id": item_id,
 			"price": price,
 			"quantity": purchase_quantity,
@@ -606,8 +617,8 @@ static func _claim_rows(config: Dictionary, selected_filter: StringName) -> Arra
 			"title": str(shop.get("display_name", item.get("display_name", item_id))),
 			"category": item_category,
 			"state": "ready" if purchase_enabled else ("unaffordable" if unlocked else "locked"),
-			"summary": "%s · %d 金币/件" % [item_category, price],
-			"detail": RunUIViewModel.item_description(item, "购买后进入长期仓库。"),
+			"summary": price_label,
+			"detail": str(item.get("short_description", "")),
 			"detail_kind": &"claim",
 			"item_id": item_id,
 			"item_type": StringName(item.get("item_type", &"special")),
@@ -620,7 +631,7 @@ static func _claim_rows(config: Dictionary, selected_filter: StringName) -> Arra
 			"weight": int(item.get("weight", 0)),
 			"total_price": total_price,
 			"purchase_quantity": purchase_quantity,
-			"quantity_capable": true,
+			"quantity_capable": unlocked,
 			"quantity_mode": &"purchase",
 			"quantity_current": purchase_quantity,
 			"quantity_limit": quantity_limit,
@@ -631,12 +642,7 @@ static func _claim_rows(config: Dictionary, selected_filter: StringName) -> Arra
 			"unlocked": unlocked,
 			"affordable": affordable,
 			"unlock_text": unlock_text,
-			"facts": [
-				_fact("单价", "%d 金币 · 重量 %d" % [price, int(item.get("weight", 0))]),
-				_fact("本次购买", "%d 件 / %d 金币" % [purchase_quantity, total_price]),
-				_fact("交易后余额", str(wallet_gold - total_price), &"positive" if affordable else &"warning"),
-				_fact("解锁", unlock_text, &"positive" if unlocked else &"muted"),
-			],
+			"facts": transaction_facts,
 			"actions": [action],
 			"preview": false,
 			"display_only": false,
@@ -669,8 +675,8 @@ static func _objective_rows(config: Dictionary) -> Array:
 			"title": str(candidate.get("display_name", commission_id)),
 			"category": "本局委托",
 			"state": "selected" if selected else "ready",
-			"summary": "%s · %s" % [str(candidate.get("description", "")), _reward_text(reward)],
-			"detail": str(candidate.get("description", "")),
+			"summary": _reward_text(reward),
+			"detail": "",
 			"detail_kind": &"objective",
 			"commission_id": commission_id,
 			"condition": str(candidate.get("description", "")),
@@ -681,8 +687,8 @@ static func _objective_rows(config: Dictionary) -> Array:
 			"selected": selected,
 			"facts": [
 				_fact("完成条件", str(candidate.get("description", "—"))),
-				_fact("奖励", _reward_text(reward), &"positive"),
-				_fact("结算", "达成条件并成功撤离"),
+				_fact("撤离奖励", _reward_text(reward), &"positive"),
+
 			],
 			"actions": [action],
 			"preview": false,
@@ -692,8 +698,45 @@ static func _objective_rows(config: Dictionary) -> Array:
 	return result
 
 
+static func _opening_rows(config: Dictionary) -> Array:
+	var state := DeployConfigScript.opening_offer_state(config)
+	if not state.qualified:
+		return []
+	var offer: Dictionary = state.offer
+	var actions := []
+	var can_edit: bool = not state.locked and not state.closed
+	var payload := {"offer_id": str(offer.get("offer_id", ""))}
+	if offer.is_empty():
+		actions.append(_action(&"opening_prepare", "查看本次三选一", can_edit, false, false, &"active_run_locked" if state.locked else &"ok"))
+	elif not state.closed:
+		var can_refresh: bool = can_edit and int(offer.get("refresh_count", 0)) < 10 and int(state.gold) >= int(state.refresh_cost)
+		actions.append(_action(&"opening_refresh", "刷新 · %d金币" % int(state.refresh_cost) if int(offer.get("refresh_count", 0)) < 10 else "刷新次数已用完", can_refresh, false, false, &"opening_refresh_unavailable", payload))
+		actions.append(_action(&"opening_skip", "跳过本次开局效果", can_edit, false, false, &"active_run_locked" if state.locked else &"ok", payload))
+	var selected := str(offer.get("selected", ""))
+	var selected_index := OpeningOffer.IDS.find(selected)
+	var status: String = "已跳过" if str(offer.get("status", "")) == "skipped" else ("已选择：" + OpeningOffer.LABELS[selected_index] if selected_index >= 0 else "三选一或跳过后出发")
+	var result: Array = [{"id": &"opening_offer", "filter_id": DeployTabModelScript.FILTER_ALL,
+		"title": "开局准备", "category": "开局效果", "state": "selected" if state.closed else "ready", "summary": status,
+		"detail": OpeningOffer.DESCRIPTIONS[selected_index] if selected_index >= 0 else "选择后本次出发不可更换；刷新与选择保存在档案中。",
+		"detail_kind": &"opening_offer", "facts": [_fact("已刷新", "%d / 10" % int(offer.get("refresh_count", 0)))], "actions": actions,
+		"preview": false, "display_only": false, "read_only": true}]
+	if not state.closed:
+		for id: Variant in offer.get("candidates", []):
+			var index := OpeningOffer.IDS.find(str(id))
+			if index < 0:
+				continue
+			var choice := payload.duplicate(true)
+			choice["effect_id"] = str(id)
+			result.append({"id": StringName("opening_" + str(id)), "filter_id": DeployTabModelScript.FILTER_ALL,
+				"title": OpeningOffer.LABELS[index], "category": "开局三选一", "state": "ready", "summary": "本次候选",
+				"detail": OpeningOffer.DESCRIPTIONS[index], "detail_kind": &"opening_offer", "facts": [],
+				"actions": [_action(&"opening_choose", "选择此效果", can_edit, false, false, &"active_run_locked" if state.locked else &"ok", choice)],
+				"preview": false, "display_only": false, "read_only": true})
+	return result
+
+
 static func _loadout_rows(config: Dictionary, map_projection: Dictionary) -> Array:
-	var result: Array = []
+	var result := _opening_rows(config)
 	var selected_map := _dictionary_from(map_projection.get("selected_detail", {}))
 	var map_name := str(config.get("map_display_name", selected_map.get("display_name", "未选择地图")))
 	var scale_label := str(selected_map.get("scale_label", "—"))
@@ -705,8 +748,8 @@ static func _loadout_rows(config: Dictionary, map_projection: Dictionary) -> Arr
 		"title": map_name,
 		"category": "地图",
 		"state": "selected",
-		"summary": "已用于本次出发",
-		"detail": str(selected_map.get("role", "")),
+		"summary": "地图",
+		"detail": "",
 		"detail_kind": &"loadout_map",
 		"facts": [_fact("规模", scale_label), _fact("难度", difficulty_label)],
 		"actions": [_action(&"open_map", "修改地图", not bool(config.get("active_run_locked", false)), false, false, &"active_run_locked" if bool(config.get("active_run_locked", false)) else &"ok")],
@@ -724,7 +767,7 @@ static func _loadout_rows(config: Dictionary, map_projection: Dictionary) -> Arr
 		"category": "本局委托",
 		"state": "selected",
 		"summary": str(commission.get("description", config.get("selected_objective_summary", ""))),
-		"detail": _reward_text(_dictionary_from(commission.get("reward", {}))),
+		"detail": "",
 		"detail_kind": &"loadout_objective",
 		"facts": [
 			_fact("完成条件", str(commission.get("description", "—"))),
@@ -758,7 +801,7 @@ static func _loadout_rows(config: Dictionary, map_projection: Dictionary) -> Arr
 		"limit": limit,
 		"facts": [
 			_fact("共享负重", "%d / %d" % [used, limit]),
-			_fact("剩余负重", str(maxi(0, limit - used)), &"positive" if used <= limit else &"warning"),
+
 			_fact("战利品", "%d / %d" % [loot_used, loot_limit]),
 		],
 		"actions": [],
@@ -829,7 +872,7 @@ static func _detail_projection(active_tab: StringName, selected_row: Dictionary)
 			"read_only": true,
 		}
 	var subtitle := str(selected_row.get("summary", ""))
-	if selected_row.has("rarity_label"):
+	if selected_row.has("rarity_label") or active_tab == DeployTabModelScript.TAB_CLAIM:
 		subtitle = str(selected_row.get("category", ""))
 	var result := {
 		"kind": StringName(selected_row.get("detail_kind", active_tab)),
@@ -920,6 +963,7 @@ static func _summary_projection(config: Dictionary, map_projection: Dictionary) 
 			"适用：教学地图，可随时从地图页重播",
 		]
 		return {
+			"ticket": ["目的地　教学演练", "沿教学路线抵达撤离信标", "训练装备和补给由基地提供"],
 			"page_ids": [&"overview", &"config", &"effect", &"objective"],
 			"active_page": &"overview",
 			"pages": {
@@ -973,6 +1017,14 @@ static func _summary_projection(config: Dictionary, map_projection: Dictionary) 
 		"进度：出发后按本局行为更新",
 		"适用：%s / %s" % [map_name, difficulty_label],
 	]
+	var ticket := [
+		"目的地　%s" % map_summary,
+		"委托　%s" % objective_name,
+		condition,
+		"出勤负重　%d / %d" % [used, limit],
+	]
+	if not bool(validity.get("can_start", false)):
+		ticket.append(_validity_reason_text(StringName(validity.get("reason_code", &"unknown"))))
 	var pages := {
 		"overview": overview,
 		"config": config_lines,
@@ -980,6 +1032,7 @@ static func _summary_projection(config: Dictionary, map_projection: Dictionary) 
 		"objective": objective_lines,
 	}
 	return {
+		"ticket": ticket,
 		"page_ids": [&"overview", &"config", &"effect", &"objective"],
 		"active_page": &"overview",
 		"pages": pages,
@@ -1192,13 +1245,17 @@ static func _selected_commission(config: Dictionary) -> Dictionary:
 	return {}
 
 
-static func _claim_unlock_text(shop: Dictionary, unlocked: bool) -> String:
+static func _claim_unlock_text(shop: Dictionary, unlocked: bool, meta: Dictionary) -> String:
 	if unlocked:
 		return "已解锁"
 	match str(shop.get("unlock_kind", "default")):
+		"z2_qualification":
+			return "回收员 Lv.%d" % maxi(2, int(shop.get("unlock_value", 0)))
 		"research":
-			return "需完成研究：%s" % str(shop.get("unlock_value", ""))
-		"profile", "z2_qualification":
+			var research_id := str(shop.get("unlock_value", ""))
+			var research := M7ContentCatalogScript.research_definition(research_id, meta)
+			return "完成「%s」研究" % str(research.get("display_name", "对应工艺"))
+		"profile":
 			return "档案等级达到 %s" % str(shop.get("unlock_value", ""))
 	return "尚未解锁"
 
@@ -1243,6 +1300,8 @@ static func _item_names_with_counts(items: Array, empty_text: String) -> String:
 
 static func _validity_reason_text(reason_code: StringName) -> String:
 	match reason_code:
+		&"opening_selection_required":
+			return "请在携带清单完成开局三选一或跳过"
 		&"no_maps_available":
 			return "没有已解锁地图"
 		&"map_locked":

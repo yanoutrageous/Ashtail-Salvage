@@ -220,3 +220,11 @@ static func _action_hints(action_ids: Array[StringName]) -> Array[Dictionary]:
 	for action_id in action_ids:
 		result.append(SemanticActionHintScript.descriptor(action_id))
 	return result
+
+
+static func is_first_recovery(context: RunContext) -> bool:
+	return context != null and context.mode == &"tutorial" and StringName(context.run_start_config.get("run_origin", &"")) == TutorialMapCatalog.FIRST_RECOVERY_ORIGIN
+
+
+## Marks the drill's known mine on the scanner so the number lesson in (1,0)
+## can be solved by reading it, instead of by following the door arrows.

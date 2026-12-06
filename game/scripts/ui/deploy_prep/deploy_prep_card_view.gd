@@ -23,7 +23,6 @@ var title_label: Label
 var summary_label: Label
 var state_label: Label
 var state_panel: Panel
-var state_hint_label: Label
 var quantity_minus_button: Button
 var quantity_plus_button: Button
 var quantity_value_label: Label
@@ -75,8 +74,9 @@ func apply_selected(value: bool) -> void:
 		title_label.modulate = Color(1.08, 1.03, 0.90, 1.0) if selected else Color.WHITE
 	if state_label != null:
 		state_label.text = _display_state(state)
-	if state_hint_label != null:
-		state_hint_label.text = _state_hint()
+		var relevant := state_label.text in ["已选", "未开放", "已超限", "金币不足", "已配置"] and StringName(card_data.get("detail_kind", &"")) not in [&"loadout_item", &"loadout_map", &"loadout_objective"]
+		state_label.visible = relevant
+		state_panel.visible = relevant
 	_refresh_quantity_projection()
 	if batch_selection_active:
 		_apply_batch_selection_visual()
@@ -186,19 +186,23 @@ func _build_nodes(tab_id: StringName) -> void:
 		quantity_plus_button = _add_quantity_button("CardQuantityPlus", Rect2(258, 40, 24, 24), "+", 1)
 		state_panel = null
 		state_label = null
-		state_hint_label = null
 		_refresh_quantity_projection()
+		return
+	if tab_id == &"claim":
+		var hint := str(card_data.get("summary", ""))
+		summary_label = _add_label("CardSummary", Rect2(72, 37, 211, 27), hint, 13, Color(0.82, 0.81, 0.70), HORIZONTAL_ALIGNMENT_LEFT)
 		return
 	summary_label = _add_label("CardSummary", Rect2(72, 31, 210, 18), _summary_text(), 11, Color(0.76, 0.82, 0.76), HORIZONTAL_ALIGNMENT_LEFT)
 	summary_label.autowrap_mode = TextServer.AUTOWRAP_OFF
 	summary_label.clip_text = true
-	_add_chip("CardCategoryChip", Rect2(72, 51, 102, 18), _category_chip_text())
-	_add_chip("CardModeChip", Rect2(178, 51, 104, 18), _mode_chip_text())
+	if tab_id != &"objective":
+		_add_chip("CardCategoryChip", Rect2(72, 51, 102, 18), _category_chip_text())
+	if card_data.has("rarity"):
+		_add_chip("CardModeChip", Rect2(178, 51, 104, 18), _mode_chip_text())
 	state_panel = _add_asset_panel("CardStatePanel", Rect2(7, 49, 56, 19), &"slot", &"normal")
 	state_label = _add_label("CardState", Rect2(9, 50, 52, 17), "", 10, Color(0.42, 0.92, 0.86), HORIZONTAL_ALIGNMENT_CENTER)
 	state_label.clip_text = true
 	state_label.autowrap_mode = TextServer.AUTOWRAP_OFF
-	state_hint_label = null
 
 
 func _refresh_quantity_projection() -> void:
@@ -210,7 +214,9 @@ func _refresh_quantity_projection() -> void:
 	var enabled := bool(card_data.get("quantity_enabled", true))
 	var category := str(card_data.get("quantity_category", card_data.get("category", "物品")))
 	if summary_label != null:
-		summary_label.text = Art10UISkinKitScript.short_summary(category, 6)
+		summary_label.text = str(card_data.get("summary", "")) if mode == &"purchase" else Art10UISkinKitScript.short_summary(category, 6)
+		if mode == &"purchase":
+			summary_label.add_theme_color_override("font_color", Color(0.93, 0.77, 0.50))
 	var interactive := mode in [&"carry", &"purchase", &"sale"]
 	quantity_minus_button.visible = interactive
 	quantity_plus_button.visible = interactive
@@ -259,15 +265,10 @@ func _summary_text() -> String:
 
 
 func _mode_chip_text() -> String:
-	if card_data.has("rarity"):
-		var rarity := _rarity_descriptor()
-		var badge := String(rarity.get("badge", "?"))
-		var label := "锁定" if bool(rarity.get("locked", false)) else String(rarity.get("label", "未鉴定"))
-		return Art10UISkinKitScript.short_summary("%s %s" % [badge, label], 7)
-	var locked := String(card_data.get("state", "")).to_lower().find("lock") >= 0
-	if locked:
-		return "未解锁"
-	return _state_hint()
+	var rarity := _rarity_descriptor()
+	var badge := String(rarity.get("badge", "?"))
+	var label := "锁定" if bool(rarity.get("locked", false)) else String(rarity.get("label", "未鉴定"))
+	return Art10UISkinKitScript.short_summary("%s %s" % [badge, label], 7)
 
 
 func _category_chip_text() -> String:
@@ -283,15 +284,6 @@ func _category_chip_text() -> String:
 		"collectible": return "藏品"
 		"special": return "特殊物"
 	return Art10UISkinKitScript.short_summary(category, 8)
-
-
-func _state_hint() -> String:
-	var state := String(card_data.get("state", "")).to_lower()
-	if state.find("lock") >= 0:
-		return "仍可查看"
-	if selected:
-		return "当前条目"
-	return "可切换"
 
 
 func _display_state(state: StringName) -> String:

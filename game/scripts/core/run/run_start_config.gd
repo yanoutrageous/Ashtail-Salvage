@@ -66,6 +66,7 @@ static func default_config() -> Dictionary:
 		"schema_version": 1,
 		"route_mode": &"standard_run",
 		"source_page": &"unknown",
+		"run_origin": &"",
 		"profile_id": "default",
 		"config_id": "standard_10x10",
 		"map_config_id": "classic_10x10_standard",

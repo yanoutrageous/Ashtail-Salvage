@@ -25,6 +25,17 @@ var ui_scale_factor := 1.0
 const LEGACY_MAP_OVERLAY_VALIDATION_MARKER := "Click hidden cells to flag"
 
 
+var _pending_projection_layout: Dictionary = {}
+
+
+func apply_run_projection(next_view_model: MiniMapViewModel, profile: Dictionary) -> void:
+	view_model = next_view_model
+	if visible:
+		apply_layout_profile(profile)
+	else:
+		_pending_projection_layout = profile
+
+
 func apply_view_model(next_view_model: MiniMapViewModel) -> void:
 	view_model = next_view_model
 	if not layout_profile.is_empty():
@@ -58,7 +69,7 @@ func apply_layout_profile(profile: Dictionary) -> void:
 	offset_bottom = 0.0
 	var dimmer := get_node_or_null("Dimmer") as ColorRect
 	if dimmer != null:
-		dimmer.color = Color(0.0, 0.0, 0.0, 0.84)
+		dimmer.color = Color(0.025, 0.043, 0.047, 0.74)
 	var panel := get_node_or_null("Panel") as Control
 	if panel != null:
 		# Budget the real M7 grid dimensions plus title, feedback and frame
@@ -98,7 +109,12 @@ func show_overlay() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	if get_parent() != null:
 		get_parent().move_child(self, get_parent().get_child_count() - 1)
-	_rebuild_grid()
+	if _pending_projection_layout.is_empty():
+		_rebuild_grid()
+	else:
+		var profile := _pending_projection_layout
+		_pending_projection_layout = {}
+		apply_layout_profile(profile)
 	call_deferred("_focus_preferred_control")
 
 
@@ -270,6 +286,10 @@ func _rebuild_grid() -> void:
 		title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		title.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 		title.text = "区域扫描图"
+		if not title.has_node("ScanEmblem"):
+			var insignia := RunVectorSkin.emblem(title, RunVectorSkin.MAP, 28)
+			insignia.name = "ScanEmblem"
+			insignia.position = Vector2(13, 4)
 	if detail != null:
 		detail.visible = true
 		Art10UISkinKitScript.apply_composition_label(detail, &"body", maxi(18, title_font_size), PresentationTheme.text_color())

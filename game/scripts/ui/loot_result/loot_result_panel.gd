@@ -172,23 +172,27 @@ func apply_layout_profile(profile: Dictionary) -> void:
 	_refresh_ui_scale_metrics()
 
 
-func show_result(title: String, reward: Dictionary, last_message: String = "") -> void:
+func show_result(title: String, reward: Dictionary, _last_message: String = "") -> void:
 	if not built:
 		build()
 	title_label.text = title
-	source_label.text = _source_copy(title, reward, last_message)
+	source_label.text = "背包装不下的物品留在了房间地面。" if not _array_from(reward, "ground_items").is_empty() else ""
+	source_label.visible = not source_label.text.is_empty()
 	var items := _collect_items(reward)
-	var total_value := 0
-	for item: Dictionary in items:
-		total_value += maxi(0, int(item.get("base_value", item.get("value", 0))))
 	var pending_delta := int(reward.get("black_coin_delta", reward.get("pending_gold_delta", reward.get("gold", 0))))
 	var safe_delta := int(reward.get("safe_yield_delta", reward.get("gold_coin_delta", 0)))
-	summary_label.text = "待结算 %+d    安全收益 %+d    回收物 %d 件    估值 +%d" % [pending_delta, safe_delta, items.size(), total_value]
+	var changes: Array[String] = []
+	if pending_delta != 0:
+		changes.append("待结算黑币  %+d" % pending_delta)
+	if safe_delta != 0:
+		changes.append("已保留金币  %+d" % safe_delta)
+	summary_label.text = "　　".join(changes)
+	summary_label.visible = not changes.is_empty()
 	for child in item_list.get_children():
 		child.queue_free()
-	if items.is_empty():
+	if items.is_empty() and changes.is_empty():
 		var empty := Label.new()
-		empty.text = "本次没有新增物资。货币与状态变化已记入左侧作业摘要。"
+		empty.text = "未获得物资。"
 		empty.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		empty.custom_minimum_size = Vector2(0, 88)
 		empty.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
@@ -252,10 +256,10 @@ func _add_item_card(item: Dictionary) -> void:
 	row.add_child(copy)
 
 	var name_label := Label.new()
-	name_label.text = "%s  ×%d" % [
-		String(presentation.get("display_name", "未知物资")),
-		maxi(1, int(presentation.get("quantity", 1))),
-	]
+	var quantity := maxi(1, int(presentation.get("quantity", 1)))
+	name_label.text = String(presentation.get("display_name", "未知物资"))
+	if quantity > 1:
+		name_label.text += "  ×%d" % quantity
 	_set_scaled_font(name_label, 18)
 	name_label.add_theme_color_override("font_color", Color(rarity.get("color", Color("a9b0ad"))))
 	copy.add_child(name_label)
@@ -275,7 +279,8 @@ func _add_item_card(item: Dictionary) -> void:
 	copy.add_child(meta_label)
 
 	var description := Label.new()
-	description.text = String(item.get("short_description", "可回收物资。撤离成功后按结算规则入库。"))
+	description.text = String(item.get("short_description", "")).strip_edges()
+	description.visible = not description.text.is_empty()
 	description.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	description.max_lines_visible = 2
 	_set_scaled_font(description, 13)
@@ -283,7 +288,8 @@ func _add_item_card(item: Dictionary) -> void:
 	copy.add_child(description)
 
 	var value_label := Label.new()
-	value_label.text = "估值\n%d" % maxi(0, int(item.get("base_value", item.get("value", 0))))
+	var unit_value := int(item.get("base_value", item.get("value", -1)))
+	value_label.text = "单件估值\n%d 金币" % unit_value if unit_value >= 0 else "未估价"
 	value_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	value_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_set_scaled_minimum(value_label, Vector2(70, 62))
@@ -327,19 +333,6 @@ func _item_texture(item: Dictionary) -> Texture2D:
 			selected = String(aliases[token])
 			break
 	return load("res://assets/art24/items/world/%s.png" % selected) as Texture2D
-
-
-func _source_copy(title: String, reward: Dictionary, last_message: String) -> String:
-	var placement := "物资已放入临时回收包"
-	if not _array_from(reward, "ground_items").is_empty():
-		placement = "背包容量不足的物资已留在当前房间地面"
-	if title.find("战斗") >= 0:
-		return "威胁清除完成，%s" % placement
-	if title.find("事件") >= 0 or title.find("遭遇") >= 0:
-		return "事件结算完成，%s" % placement
-	if last_message.strip_edges() != "":
-		return "房间搜索完成，%s" % placement
-	return "物资结算完成，%s" % placement
 
 
 func _effect_copy(item: Dictionary) -> String:

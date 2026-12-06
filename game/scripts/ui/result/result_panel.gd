@@ -106,7 +106,18 @@ func show_summary(snapshot: Dictionary) -> void:
 	var model: Dictionary = ResultPresentationModelScript.build(snapshot)
 	current_result_model = model.duplicate(true)
 	current_result_id = String(snapshot.get("result_id", ""))
-	set_result_summary(String(model.get("title", "结算")), String(model.get("summary", "")))
+	var summary := String(model.get("summary", ""))
+	# Tutorial results explain practice loot; ordinary results itemize it below.
+	if not model.get("awaiting_salvage", false) and not model.get("currency_metrics", []).is_empty():
+		summary = String(model.get("reason_text", ""))
+		var has_items := false
+		for section: Dictionary in model.get("item_sections", []):
+			if not section.get("items", []).is_empty():
+				has_items = true
+				break
+		if not has_items:
+			summary += "　无物资入账。"
+	set_result_summary(String(model.get("title", "结算")), summary)
 	_apply_result_title_plate(_result_state_from_snapshot(snapshot))
 	_configure_result_metrics(model)
 	_configure_result_item_sections(model)
@@ -138,6 +149,7 @@ func update_persistence_state(snapshot: Dictionary) -> void:
 		"progression_tooltip",
 		"career_follow_up",
 		"normal_exit_allowed",
+		"can_claim_first_supplies",
 		"retry_save_allowed",
 		"discard_unsaved_allowed",
 		"discard_unsaved_confirmation_count",
@@ -232,52 +244,45 @@ func _ensure_result_metrics() -> void:
 	result_metrics_row.z_index = 4
 	add_child(result_metrics_row)
 	for index in range(3):
-		var card := PanelContainer.new()
-		card.name = "ResultMetricCard%d" % index
-		card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		var card_style := StyleBoxFlat.new()
-		card_style.bg_color = Color(0.016, 0.043, 0.046, 0.94)
-		card_style.border_color = Color(0.20, 0.50, 0.46, 0.78)
-		card_style.border_width_left = 1
-		card_style.border_width_top = 1
-		card_style.border_width_right = 1
-		card_style.border_width_bottom = 1
-		card_style.content_margin_left = 8
-		card_style.content_margin_top = 6
-		card_style.content_margin_right = 8
-		card_style.content_margin_bottom = 6
-		card.add_theme_stylebox_override("panel", card_style)
-		result_metrics_row.add_child(card)
-		var stack := VBoxContainer.new()
-		stack.alignment = BoxContainer.ALIGNMENT_CENTER
-		_set_scaled_constant(stack, &"separation", 1)
-		card.add_child(stack)
+		var line := HBoxContainer.new()
+		line.name = "ResultMetricCard%d" % index
+		line.alignment = BoxContainer.ALIGNMENT_CENTER
+		line.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		_set_scaled_constant(line, &"separation", 8)
+		result_metrics_row.add_child(line)
 		var metric_title := Label.new()
-		metric_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		_set_scaled_font_size(metric_title, 13)
-		metric_title.add_theme_color_override("font_color", PresentationTheme.color_for_key(&"ui.muted"))
-		stack.add_child(metric_title)
+		_set_scaled_font_size(metric_title, 15 if index == 2 else 13)
+		metric_title.add_theme_color_override("font_color", PresentationTheme.text_color() if index == 2 else PresentationTheme.color_for_key(&"ui.muted"))
+		line.add_child(metric_title)
 		result_metric_title_labels.append(metric_title)
 		var metric_value := Label.new()
-		metric_value.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		_set_scaled_font_size(metric_value, 20)
-		metric_value.add_theme_color_override("font_color", PresentationTheme.color_for_key(&"ui.accent"))
-		stack.add_child(metric_value)
+		_set_scaled_font_size(metric_value, 24 if index == 2 else 15)
+		line.add_child(metric_value)
 		result_metric_value_labels.append(metric_value)
+	result_metrics_row.move_child(result_metric_title_labels[2].get_parent(), 0)
 
 
 func _configure_result_metrics(model: Dictionary) -> void:
 	_ensure_result_metrics()
 	var metrics: Array = model.get("currency_metrics", []) if model.get("currency_metrics", []) is Array else []
+	var breakdown: Array[String] = []
+	for metric: Dictionary in metrics:
+		breakdown.append("%s %d" % [metric.get("label", ""), int(metric.get("value", 0))])
+	var split_gain := metrics.size() >= 3 and int(metrics[0].get("value", 0)) != 0 and int(metrics[1].get("value", 0)) != 0
 	for index in range(result_metric_title_labels.size()):
 		var metric: Dictionary = metrics[index] if index < metrics.size() and metrics[index] is Dictionary else {}
+		var line := result_metric_title_labels[index].get_parent() as HBoxContainer
+		var loss := StringName(metric.get("tone", &"positive")) == &"negative"
+		line.visible = not metric.is_empty() and (index == 2 or ((split_gain or loss) and int(metric.get("value", 0)) != 0))
+		line.mouse_filter = Control.MOUSE_FILTER_STOP
+		line.tooltip_text = "　".join(breakdown)
 		result_metric_title_labels[index].text = String(metric.get("label", ""))
 		result_metric_value_labels[index].text = str(metric.get("value", 0))
 		result_metric_value_labels[index].add_theme_color_override(
 			"font_color",
 			Color(0.95, 0.52, 0.35, 1.0) if StringName(metric.get("tone", &"positive")) == &"negative" else Color(0.43, 0.91, 0.74, 1.0)
 		)
-	result_metrics_row.visible = not bool(model.get("awaiting_salvage", false))
+	result_metrics_row.visible = not metrics.is_empty() and not bool(model.get("awaiting_salvage", false))
 
 
 func _ensure_result_items() -> void:
@@ -471,7 +476,7 @@ func _ensure_actions() -> void:
 
 	return_main_button = Button.new()
 	return_main_button.name = "ResultReturnMainButton"
-	return_main_button.text = "返回菜单"
+	return_main_button.text = "返回大厅"
 	return_main_button.tooltip_text = "关闭本次结算并返回主界面。"
 	_set_scaled_minimum_size(return_main_button, Vector2(170, 40))
 	return_main_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -531,6 +536,9 @@ func _configure_persistence_actions(model: Dictionary) -> void:
 	if return_deploy_button != null:
 		return_deploy_button.visible = can_exit and not awaiting
 		return_deploy_button.disabled = not can_exit
+		var follow_up := leads_to_first_supplies()
+		return_deploy_button.text = "去领首次补给" if follow_up else "返回出发整备"
+		return_deploy_button.tooltip_text = "前往申领页，在那里领取正式补给。" if follow_up else "关闭本次结算并返回出发整备。"
 	if return_main_button != null:
 		return_main_button.visible = can_exit and not awaiting
 		return_main_button.disabled = not can_exit
@@ -544,6 +552,10 @@ func _configure_persistence_actions(model: Dictionary) -> void:
 	if discard_unsaved_button != null:
 		discard_unsaved_button.visible = can_discard and not awaiting
 		discard_unsaved_button.disabled = not can_discard
+
+
+func leads_to_first_supplies() -> bool:
+	return bool(current_result_model.get("can_claim_first_supplies", false))
 
 
 func normal_exit_allowed() -> bool:
@@ -677,7 +689,7 @@ func _configure_failure_salvage(snapshot: Dictionary) -> void:
 	if result_actions_art != null:
 		result_actions_art.visible = false
 	if result_metrics_row != null:
-		result_metrics_row.visible = not awaiting
+		result_metrics_row.visible = not awaiting and not current_result_model.get("currency_metrics", []).is_empty()
 	if result_items_scroll != null:
 		result_items_scroll.visible = not awaiting
 	if persistence_label != null:
@@ -890,9 +902,12 @@ func apply_layout_profile(profile: Dictionary) -> void:
 	var bottom_inset := 18.0
 	var summary_top := rect.position.y + 18.0 + RESULT_BANNER_SIZE.y + section_gap
 	var summary_height := _scaled_metric(54.0)
+	if summary_node != null and not summary_node.text.contains("\n"):
+		summary_height = _scaled_metric(35.0)
 	var metrics_top := summary_top + summary_height + section_gap
-	var metrics_height := _scaled_metric(64.0)
-	var items_top := metrics_top + metrics_height + section_gap
+	var has_currency: bool = not current_result_model.get("currency_metrics", []).is_empty()
+	var metrics_height := _scaled_metric(43.0) if has_currency else 0.0
+	var items_top := metrics_top + metrics_height + (section_gap if has_currency else 0.0)
 	var persistence_height := _scaled_metric(32.0)
 	var map_height := 0.0
 	if persistence_label != null:
@@ -913,7 +928,7 @@ func apply_layout_profile(profile: Dictionary) -> void:
 	if result_summary_art != null:
 		result_summary_art.visible = false
 	if result_metrics_row != null:
-		result_metrics_row.visible = not awaiting_salvage
+		result_metrics_row.visible = not awaiting_salvage and not current_result_model.get("currency_metrics", []).is_empty()
 		_set_absolute_rect(result_metrics_row, Rect2(Vector2(rect.position.x + horizontal_inset, metrics_top), Vector2(rect.size.x - horizontal_inset * 2.0, metrics_height)))
 	if summary_node != null:
 		_set_absolute_rect(summary_node, Rect2(Vector2(rect.position.x + horizontal_inset, summary_top), Vector2(rect.size.x - horizontal_inset * 2.0, summary_height)))
@@ -966,7 +981,7 @@ func _main_game_modal_rect(profile: Dictionary, salvage_state: bool = false) -> 
 		# not reserve the same deep well as a long final item report.
 		modal_height = 520.0 if salvage_has_candidates else 380.0
 	else:
-		modal_height = 600.0 if result_has_visible_items else 376.0
+		modal_height = 550.0 if result_has_visible_items else 360.0
 	modal_width *= ui_scale_factor
 	modal_height *= ui_scale_factor
 	if is_high:

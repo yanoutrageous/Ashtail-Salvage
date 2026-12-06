@@ -6,6 +6,8 @@ const PageRouterScript := preload("res://scripts/ui/app_shell/page_router.gd")
 const NavigationTransitionCoordinatorScript := preload("res://scripts/ui/app_shell/navigation_transition_coordinator.gd")
 const MainMenuShellScript := preload("res://scripts/ui/main_menu/main_menu_shell.gd")
 const DeployPrepShellScript := preload("res://scripts/ui/deploy_prep/deploy_prep_shell.gd")
+const DeployConfigScript := preload("res://scripts/ui/deploy_prep/deploy_config.gd")
+const TutorialMapCatalogScript := preload("res://scripts/core/run/tutorial_map_catalog.gd")
 const LongTermShellScript := preload("res://scripts/ui/long_term/long_term_shell.gd")
 const RunStartRouteAdapterScript := preload("res://scripts/core/run/run_start_route_adapter.gd")
 const UILayerContractScript := preload("res://scripts/ui/shell/ui_layer_contract.gd")
@@ -17,6 +19,7 @@ const ModalFocusStackScript := preload("res://scripts/ui/shell/modal_focus_stack
 const MetaActionRequestIdScript := preload("res://scripts/core/progression/meta_action_request_id.gd")
 const ContentDBAccessScript := preload("res://scripts/core/content/content_db_access.gd")
 
+signal departure_weapon_requested(weapon: StringName)
 signal host_route_requested(intent: Dictionary)
 signal page_changed(page_id: StringName, payload: Dictionary)
 signal meta_action_requested(action: Dictionary)
@@ -31,6 +34,7 @@ var deploy_page: Control:
 var long_term_page: Control:
 	get: return _pages.get(PageRouterScript.PAGE_LONG_TERM) as Control
 var settings_page: Control
+var field_book: Window
 var settings_panel: PanelContainer
 var settings_modal_art: NinePatchRect
 var settings_close_reserve: Control
@@ -201,6 +205,8 @@ func apply_snapshot(snapshot: Dictionary) -> void:
 	_has_snapshot = true
 	_snapshot_revision += 1
 	_refresh_visible_snapshot_page()
+	if is_instance_valid(field_book) and field_book.visible:
+		field_book.update_records(long_term_page.current_model.get("m7_cards_by_group", {}))
 	if exit_confirm_panel != null and exit_confirm_panel.visible and is_visible_in_tree():
 		_refresh_exit_confirm_text()
 
@@ -218,24 +224,26 @@ func show_main() -> void:
 func _show_main_internal() -> void:
 	_current_page_id = PageRouterScript.PAGE_MAIN_MENU
 	_set_page_visible(main_menu_shell)
+	if _has_snapshot:
+		main_menu_shell.apply_snapshot(_dashboard_snapshot())
 	_hide_settings(false)
 	_hide_exit_confirm(false)
 
 
-func show_deploy(_tab_id: StringName = &"overview") -> void:
+func show_deploy(_tab_id: StringName = &"overview", first_supplies := false) -> void:
 	if not _cancel_navigation_transition_for_external_page_change():
 		return
-	_show_deploy_internal(_tab_id)
+	_show_deploy_internal(_tab_id, first_supplies)
 
 
-func _show_deploy_internal(tab_id: StringName = &"overview") -> void:
+func _show_deploy_internal(tab_id: StringName = &"overview", first_supplies := false) -> void:
 	_ensure_page(PageRouterScript.PAGE_DEPLOY_PREP)
 	_current_page_id = PageRouterScript.PAGE_DEPLOY_PREP
 	_set_page_visible(deploy_page)
 	_hide_settings(false)
 	_hide_exit_confirm(false)
 	if deploy_page != null and deploy_page.has_method("show_tab"):
-		deploy_page.call("show_tab", tab_id)
+		deploy_page.call("show_tab", tab_id, first_supplies)
 
 
 func show_long_term(_entry_id: StringName = NavigationIntentScript.LONG_TERM_DEFAULT_MODULE, notification: Dictionary = {}) -> void:
@@ -250,16 +258,28 @@ func _show_long_term_internal(entry_id: StringName = NavigationIntentScript.LONG
 	_set_page_visible(long_term_page)
 	_hide_settings(false)
 	_hide_exit_confirm(false)
-	if long_term_page != null and long_term_page.has_method("show_module"):
+	if long_term_page != null and long_term_page.has_method("open_from_entry"):
 		var module_id := NavigationIntentScript.normalize_long_term_module_id(entry_id)
+		long_term_page.call("open_from_entry", module_id)
 		if not notification.is_empty():
 			if not notification.has("card_id"):
 				notification = long_term_page.call("notification_route_for_module", module_id)
 			if not notification.is_empty():
-				long_term_page.call("set_archive_collapsed", false, false)
 				long_term_page.call("open_notification", notification)
 				return
-		long_term_page.call("show_module", module_id)
+		if module_id == &"codex":
+			_open_field_book()
+
+
+func _open_field_book() -> void:
+	if not is_instance_valid(field_book):
+		field_book = preload("res://scripts/ui/main_menu/field_book.gd").new()
+		field_book.name = "FieldBook"
+		field_book.visible = false
+		add_child(field_book)
+		field_book.return_requested.connect(func():
+			long_term_page.call("_request_back_to_main"))
+	field_book.open_book(long_term_page.current_model.get("m7_cards_by_group", {}))
 
 
 func show_settings() -> bool:
@@ -529,6 +549,7 @@ func _ensure_page(page_id: StringName) -> Control:
 	page.call("set_page_active", false)
 	page.connect("navigation_intent_requested", _on_navigation_intent_requested)
 	if page_id == PageRouterScript.PAGE_MAIN_MENU:
+		page.connect("departure_weapon_requested", departure_weapon_requested.emit)
 		page.connect("navigation_transition_requested", _on_main_menu_navigation_transition_requested)
 		page.connect("navigation_transition_finished", _on_main_menu_navigation_transition_finished)
 		page.connect("navigation_transition_cancel_requested", _on_main_menu_navigation_transition_cancel_requested)
@@ -598,6 +619,14 @@ func _build_settings_overlay() -> void:
 		"SettingsModalPanel",
 		Rect2(232, 58, 816, 604)
 	)
+	settings_modal_art.texture = preload("res://assets/ui/field_desk/console.webp")
+	var console_finish := ShaderMaterial.new()
+	console_finish.shader = preload("res://scripts/ui/settings/console_finish.gdshader")
+	settings_modal_art.material = console_finish
+	settings_modal_art.patch_margin_left = 28
+	settings_modal_art.patch_margin_right = 28
+	settings_modal_art.patch_margin_top = 28
+	settings_modal_art.patch_margin_bottom = 28
 	settings_panel = SettingsPanelScript.new() as PanelContainer
 	settings_panel.name = "SettingsPanel"
 	settings_panel.position = Vector2(340, 96)
@@ -728,7 +757,7 @@ func _on_main_menu_navigation_transition_requested(intent: Dictionary, profile_i
 		_restore_main_menu_entry_focus(entry_id)
 		return
 	var token := int(requested.get("token", 0))
-	if not _prepare_navigation_target(target_page):
+	if _quick_departure_payload(NavigationIntentScript.payload(intent)).is_empty() and not _prepare_navigation_target(target_page):
 		var prepare_failure: Dictionary = _navigation_transition_coordinator.call(
 			"mark_prepared", token, false, &"target_prepare_failed"
 		)
@@ -806,7 +835,12 @@ func _commit_navigation_intent(intent: Dictionary) -> Dictionary:
 	var committed := true
 	match page_id:
 		PageRouterScript.PAGE_DEPLOY_PLACEHOLDER:
-			if _ensure_page(PageRouterScript.PAGE_DEPLOY_PREP) == null:
+			var quick_payload := _quick_departure_payload(page_payload)
+			if not quick_payload.is_empty():
+				committed_page_id = PageRouterScript.PAGE_RUN
+				# Release the entrance transition before the host hides this shell.
+				_finish_quick_departure.call_deferred(quick_payload)
+			elif _ensure_page(PageRouterScript.PAGE_DEPLOY_PREP) == null:
 				committed = false
 				committed_page_id = PageRouterScript.PAGE_MAIN_MENU
 				_show_main_internal()
@@ -847,6 +881,37 @@ func _commit_navigation_intent(intent: Dictionary) -> Dictionary:
 		"page_id": committed_page_id,
 		"payload": page_payload,
 	}
+
+
+func _quick_departure_payload(payload: Dictionary) -> Dictionary:
+	if not bool(payload.get("quick_departure", false)) or not _has_snapshot:
+		return {}
+	if bool(current_snapshot.get("run_active", false)):
+		return {"continue_active_run": true}
+	var progress: Dictionary = current_snapshot.get("meta_progress_summary", {})
+	if progress.is_empty() or bool(progress.get("tutorial_completed", false)):
+		return {}
+	var selection := DeployConfigScript.select_map(DeployConfigScript.default_config(1, progress), TutorialMapCatalogScript.MAP_ID)
+	if not bool(selection.get("ok", false)):
+		return {}
+	var config: Dictionary = selection["config"]
+	if not bool(config.get("config_validity_preview", {}).get("can_start", false)):
+		return {}
+	var start_config := DeployConfigScript.build_run_start_config(config)
+	start_config["run_origin"] = TutorialMapCatalogScript.FIRST_RECOVERY_ORIGIN
+	return RunStartRouteAdapterScript.payload_from_deploy_preview(
+		start_config,
+		{"entry_id": &"first_recovery_drill", "route_mode": &"standard_run"}
+	)
+
+
+func _finish_quick_departure(payload: Dictionary) -> void:
+	if not _shell_active or _current_page_id != PageRouterScript.PAGE_MAIN_MENU:
+		return
+	var token := int(main_menu_shell.get("transition_token"))
+	if token > 0:
+		main_menu_shell.call("cancel_navigation_transition", token, false)
+	host_route_requested.emit(NavigationIntentScript.make_run(&"main_menu", payload))
 
 
 func _profile_for_page(page_id: StringName) -> StringName:
@@ -930,6 +995,8 @@ func _on_deploy_start_intent_requested(intent: Dictionary) -> void:
 
 
 func _set_page_visible(active_page: Control) -> void:
+	if is_instance_valid(field_book) and field_book.visible:
+		field_book.hide()
 	for page: Control in _pages.values():
 		if page != null:
 			page.visible = page == active_page
@@ -969,6 +1036,25 @@ func _on_shell_visibility_changed() -> void:
 	_sync_page_lifecycle()
 
 
+func _dashboard_snapshot() -> Dictionary:
+	var result := current_snapshot.duplicate()
+	if result.get("run_active", false):
+		return result
+	var progress: Dictionary = result.get("meta_progress_summary", {})
+	var config: Dictionary = deploy_page.current_model.get("config", {}) if deploy_page != null else {}
+	# A completed run's prep page can still hold its previous locked configuration.
+	var previous_progress: Dictionary = config.get("meta_progress_summary", {})
+	if config.get("active_run_locked", false) or int(previous_progress.get("run_count", 0)) != int(progress.get("run_count", 0)):
+		config = {}
+	if (not progress.is_empty() and not progress.get("tutorial_completed", false)) or config.get("map_config_id", "") == TutorialMapCatalogScript.MAP_ID:
+		result["departure_order"] = "教学目标"
+		result["departure_equipment"] = []
+		return result
+	result["departure_order"] = config.get("selected_objective_label", "")
+	result["departure_equipment"] = config.get("selected_equipment_ids", config.get("selected_loadout", []))
+	return result
+
+
 func _refresh_visible_snapshot_page() -> void:
 	if not is_visible_in_tree():
 		return
@@ -991,7 +1077,7 @@ func _refresh_snapshot_page(page: Control) -> void:
 	if page_id == PageRouterScript.PAGE_DEPLOY_PREP and bool(current_snapshot.get("run_active", false)):
 		if int(page.get("modal_focus_stack").depth()) > 0:
 			return
-	page.call("apply_snapshot", current_snapshot)
+	page.call("apply_snapshot", _dashboard_snapshot() if page_id == PageRouterScript.PAGE_MAIN_MENU else current_snapshot)
 	_page_snapshot_revisions[page_id] = _snapshot_revision
 	_snapshot_refresh_counts[page_id] = int(_snapshot_refresh_counts.get(page_id, 0)) + 1
 

@@ -12,9 +12,17 @@ const Art23LongTermAssetContractScript := preload("res://scripts/presentation/ar
 const Art25ContentAssetContractScript := preload("res://scripts/presentation/art25_content_asset_contract.gd")
 const LongTermContentCardViewScript := preload("res://scripts/ui/long_term/long_term_content_card_view.gd")
 const CharacterPresentationCatalogScript := preload("res://scripts/presentation/character/character_presentation_catalog.gd")
+const Desk := preload("res://scripts/ui/deploy_prep/dispatch_desk_art.gd")
 const StationSkin := preload("res://scripts/ui/shell/station_ui_skin.gd")
 const StationCharacterFrames := preload("res://scripts/ui/shell/station_character_frames.gd")
-const MODULE_ICONS := preload("res://assets/ui/station/station_module_icons.svg")
+const MODULE_ICONS := [
+	preload("res://assets/ui/salvage_skin/contract.png"),
+	preload("res://assets/ui/hall_insignia/Codex.png"),
+	preload("res://assets/ui/hall_insignia/Gear.png"),
+	preload("res://assets/ui/salvage_skin/medal.png"),
+	preload("res://assets/ui/hall_insignia/portrait.png"),
+	preload("res://assets/ui/salvage_skin/chest.png"),
+]
 const MetaActionRequestIdScript := preload("res://scripts/core/progression/meta_action_request_id.gd")
 const M7ContentCatalogScript := preload("res://scripts/core/content/m7_content_catalog.gd")
 
@@ -35,7 +43,7 @@ const MODULE_LABELS := {
 	&"codex": "图鉴",
 	&"research": "研究解锁",
 	&"talent": "天赋",
-	&"profile": "角色",
+	&"profile": "角色资料",
 	&"collection_appearance": "收藏外观",
 }
 const LOCKED_MODULES: Dictionary = {}
@@ -44,27 +52,27 @@ const CHARACTER_LOOK_INTERVAL_SECONDS := 10.0
 const CANCEL_DEBOUNCE_MSEC := 600
 
 const PAGE_COPY := {
-	"task_archive/task": "当前任务按顺序推进；达成后在这里手动领取奖励。",
-	"task_archive/achievement": "成就由真实探索记录判定；达成后在这里手动领取奖励。",
-	"task_archive/commission_record": "回看每局真实委托结果；本页不改变下一局选择。",
+	"task_archive/task": "完成当前任务后，可在这里领取奖励。",
+	"task_archive/achievement": "查看探索中达成的成就，领取对应奖励。",
+	"task_archive/commission_record": "回看历次出勤委托的结果。",
 	"codex/map": "永久归档已经进入过的地图；未知地图保持遮蔽。",
 	"codex/monster": "永久归档已经遭遇或通过研究解析的怪物。",
 	"codex/collectible": "按曾经成功回收的藏品登记，出售实体不会抹除发现。",
 	"codex/equipment": "记录已经接触的装备；本页不改变出勤配置。",
 	"codex/consumable": "记录已经接触的补给；本页不会消耗仓库物品。",
 	"codex/event": "归档在探索中登记的事件。",
-	"codex/rule": "显示已公开或通过研究解读的真实游戏规则。",
+	"codex/rule": "查阅已公开的规则和研究笔记。",
 	"codex/lore": "保存世界背景与文本线索；未知条目维持未发现状态。",
 	"research/unlock_interface": "沿前置关系逐项研究；节点使用现有课题条件和完成效果。",
 	"research/research_entry": "查看课题条件后明确确认；材料若正在出勤配置中则不会被消耗。",
 	"talent/tree": "沿整备、安全与勘探三条分支解锁；精确效果只进入之后确认出发的新一局。",
-	"profile/qualification_level": "展示真实资历等级与绝对经验值；没有阈值时不伪造百分比。",
+	"profile/qualification_level": "查看当前等级和累计资历经验。",
 	"profile/history": "回看已经完成的探索记录；浏览不会改变历史。",
 	"profile/statistics": "汇总探索、撤离、失败和长期金币等已存在统计。",
-	"profile/milestone": "展示真实资历阈值及距离下一阶段所需经验。",
+	"profile/milestone": "查看距离下一级还差多少经验。",
 	"profile/title": "展示已经由资历等级永久授予的称号。",
 	"profile/badge": "展示已经由资历等级永久授予的徽章。",
-	"collection_appearance/unique_display": "展示三组真实藏品收集进度；出售物品不降低历史收集。",
+	"collection_appearance/unique_display": "查看各组藏品的收集进度，已发现的藏品会永久登记。",
 	"collection_appearance/appearance_config": "当前没有外观拥有或装备数据；本页只说明收藏档案边界。",
 	"collection_appearance/display_content": "展示三组各 8 件藏品的永久收集进度。",
 	"collection_appearance/badge_title": "组合展示已经获得的徽章与称号。",
@@ -80,6 +88,8 @@ var texture_cache: Dictionary = {}
 
 var tab_buttons: Dictionary = {}
 var tab_button_order: Array[Button] = []
+var entry_modules: Array[StringName] = []
+var workspace_title_label: Label
 var secondary_buttons: Dictionary = {}
 var secondary_button_order: Array[Button] = []
 var long_term_card_buttons: Array[Button] = []
@@ -88,6 +98,7 @@ var module_group: Control
 var furniture_texture: TextureRect
 var secondary_scroll: ScrollContainer
 var secondary_row: HBoxContainer
+var record_sheet: Panel
 var content_panel_texture: NinePatchRect
 var content_detail_title_label: Label
 var content_detail_body_label: Label
@@ -134,6 +145,10 @@ var profile_exp_value_label: Label
 var profile_exp_progress_label: Label
 var profile_stat_labels: Array[Label] = []
 var character_texture: TextureRect
+var profile_summary_frame: TextureRect
+var profile_summary_actor: TextureRect
+var profile_sidebar_frame: TextureRect
+var profile_exp_caption_label: Label
 var character_frames: Array[Texture2D] = []
 var character_actor_id: StringName = CharacterPresentationCatalogScript.DEFAULT_ACTOR_ID
 var character_appearance_id: StringName = CharacterPresentationCatalogScript.DEFAULT_APPEARANCE_ID
@@ -210,7 +225,14 @@ func get_ui_scale_factor() -> float:
 	return ui_scale_factor
 
 
+var displayed_weapon: StringName = &"axe"
+
 func apply_snapshot(snapshot: Dictionary) -> void:
+	var next_weapon := StationCharacterFrames.equipped_weapon(snapshot)
+	if next_weapon != displayed_weapon:
+		displayed_weapon = next_weapon
+		for clip_id in character_clip_frames.keys(): _load_character_clip(clip_id)
+
 	current_app_snapshot = snapshot.duplicate(true)
 	current_model = LongTermModelScript.build_from_snapshot(selected_module_id, current_app_snapshot, &"app_shell_snapshot")
 	_refresh_profile()
@@ -344,6 +366,40 @@ func _apply_reduced_motion_pose() -> void:
 	for particles in ambient_particles:
 		if particles != null:
 			particles.emitting = false
+
+
+func open_from_entry(module_id: StringName) -> void:
+	var title := "回收员成长"
+	match module_id:
+		&"profile", &"collection_appearance":
+			entry_modules.assign([&"profile", &"collection_appearance"])
+			title = "灰尾档案"
+		&"codex":
+			entry_modules.assign([&"codex"])
+			title = "图鉴"
+		_:
+			entry_modules.assign([&"task_archive", &"research", &"talent"])
+
+	workspace_title_label.text = title
+	tab_button_order.clear()
+	for id in MODULE_IDS:
+		var button: Button = tab_buttons[id]
+		button.visible = id in entry_modules
+		if button.visible:
+			button.position = LongTermLayoutContractScript.module_button_rect(tab_button_order.size()).position
+			tab_button_order.append(button)
+	_wire_long_term_tab_focus()
+	clear_navigation_history()
+	if collapse_tween != null and collapse_tween.is_valid():
+		collapse_tween.kill()
+	archive_collapsed = false
+	module_group.position = Vector2.ZERO
+	lever_button.visible = module_id not in [&"profile", &"collection_appearance", &"codex"]
+	_update_lever()
+	var entry_module := _normalize_module_id(module_id)
+	selected_secondary_by_module[entry_module] = _normalize_secondary_id(entry_module, &"")
+	_apply_module_immediately(entry_module)
+	_grab_long_term_initial_focus()
 
 
 func show_module(module_id: StringName = &"task_archive") -> void:
@@ -598,7 +654,9 @@ func _build_ambient_motion() -> void:
 
 
 func _build_navigation() -> void:
-	_add_image_button(self, "LongTermNavMainButton", LongTermLayoutContractScript.NAV_MAIN, "主菜单", &"nav", _request_back_to_main, 17)
+	var sign := Desk.panel(self, "ArchiveDeskSign", Rect2(12, 90, 143, 43), Desk.surface(Desk.WOOD))
+	workspace_title_label = _add_label(sign, "ArchiveDeskTitle", Rect2(8, 1, 127, 40), "回收员成长", 19, Desk.LIGHT, HORIZONTAL_ALIGNMENT_CENTER)
+	_add_image_button(self, "LongTermNavMainButton", LongTermLayoutContractScript.NAV_MAIN, "返回大厅", &"nav", _request_back_to_main, 17)
 	_add_image_button(self, "LongTermNavDeployButton", LongTermLayoutContractScript.NAV_DEPLOY, "出发探索", &"nav", _request_deploy, 17)
 
 
@@ -619,11 +677,7 @@ func _build_module_rail() -> void:
 		button.pressed.connect(Callable(self, "_on_module_tab_pressed").bind(module_id))
 		_apply_module_button_surface(button, module_id, false)
 		add_child(button)
-		var emblem := AtlasTexture.new()
-		emblem.atlas = MODULE_ICONS
-		emblem.region = Rect2(index * 48, 0, 48, 48)
-		emblem.filter_clip = true
-		_add_texture(button, "LongTermModuleEmblem", Rect2(42, 8, 42, 42), emblem, false)
+		_add_texture(button, "LongTermModuleEmblem", Rect2((LongTermLayoutContractScript.MODULE_BUTTON_SIZE.x - 36) * 0.5, 9, 36, 36), MODULE_ICONS[index], false)
 		tab_buttons[module_id] = button
 		tab_button_order.append(button)
 	_wire_long_term_tab_focus()
@@ -633,7 +687,7 @@ func _build_module_group() -> void:
 	module_group = Control.new()
 	module_group.name = "LongTermModuleGroup"
 	module_group.position = Vector2.ZERO
-	module_group.size = Vector2(1000, 720)
+	module_group.size = LongTermLayoutContractScript.LOGICAL_SIZE
 	module_group.pivot_offset = Vector2(500, 360)
 	# This transparent root is created after the top module rail. Ignore hits on
 	# the root itself so it cannot cover the six primary buttons; interactive
@@ -656,8 +710,9 @@ func _build_module_group() -> void:
 	secondary_scroll.add_child(secondary_row)
 
 	content_panel_texture = StationSkin.add_plate(module_group, "LongTermContentDetailBlock", LongTermLayoutContractScript.CONTENT_PANEL)
-	StationSkin.add_trim(content_panel_texture, &"fascia", StationSkin.JADE, Rect2(20, 92, 732, 14))
-	_add_color_rect(content_panel_texture, "LongTermDetailDivider", Rect2(361, 138, 1, 315), StationSkin.EDGE)
+	record_sheet = Desk.panel(module_group, "ArchiveCaseFile", LongTermLayoutContractScript.RECORD_SHEET, Desk.sheet())
+	var docket := _add_texture(module_group, "ArchiveEmblem", Rect2(202, 181, 32, 36), preload("res://assets/ui/salvage_skin/contract.png"), false)
+	docket.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	content_detail_title_label = _add_label(module_group, "LongTermContentDetailTitle", LongTermLayoutContractScript.CONTENT_TITLE, "", 18, StationSkin.BRASS, HORIZONTAL_ALIGNMENT_LEFT, &"readable")
 	content_detail_body_label = _add_label(module_group, "LongTermContentDetailBody", LongTermLayoutContractScript.CONTENT_SUMMARY, "", 16, StationSkin.INK, HORIZONTAL_ALIGNMENT_LEFT, &"readable")
 	content_detail_body_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -673,6 +728,8 @@ func _build_module_group() -> void:
 	content_record_facts_label = _add_label(module_group, "LongTermContentRecordFacts", LongTermLayoutContractScript.CONTENT_RECORD_FACTS, "", 13, StationSkin.MUTED, HORIZONTAL_ALIGNMENT_LEFT, &"readable")
 	content_record_facts_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	content_record_facts_label.vertical_alignment = VERTICAL_ALIGNMENT_TOP
+	for label in [content_detail_header_label, content_record_title_label, content_record_state_label, content_record_body_label, content_record_facts_label]:
+		StationSkin.apply_label(label, Desk.INK)
 	_clear_label_shadow(content_detail_title_label)
 	_clear_label_shadow(content_detail_body_label)
 	_clear_label_shadow(content_detail_meta_label)
@@ -729,10 +786,11 @@ func _build_module_group() -> void:
 
 
 func _build_profile_column() -> void:
-	var plate := StationSkin.add_plate(self, "LongTermProfileFrame", LongTermLayoutContractScript.PROFILE_FRAME, StationSkin.RAIL)
-	StationSkin.add_trim(plate, &"fascia", StationSkin.BRASS, Rect2(19, 65, 220, 14))
-	StationSkin.add_trim(plate, &"fascia", StationSkin.JADE, Rect2(19, 303, 220, 14))
-	_add_label(self, "LongTermProfileHeading", LongTermLayoutContractScript.PROFILE_HEADER, "角色档案", 23, Color(0.96, 0.75, 0.34), HORIZONTAL_ALIGNMENT_CENTER)
+	var plate := _add_texture(self, "LongTermProfileFrame", LongTermLayoutContractScript.PROFILE_FRAME, StationSkin.RAIL, false)
+	profile_sidebar_frame = plate
+	plate.stretch_mode = TextureRect.STRETCH_SCALE
+	var portrait_back := _add_texture(plate, "ArchivePortraitNiche", Rect2(5, 5, 132, 128), preload("res://assets/ui/outfitter/workshop.webp"), false)
+	portrait_back.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
 	character_frames.clear()
 	character_clip_descriptors.clear()
 	character_clip_frames.clear()
@@ -749,12 +807,17 @@ func _build_profile_column() -> void:
 		0
 	)
 	character_texture = _add_texture(self, "LongTermPlayerSprite", LongTermLayoutContractScript.PROFILE_CHARACTER, initial, true)
-	profile_role_label = _add_label(self, "LongTermProfileRole", LongTermLayoutContractScript.PROFILE_ROLE, "回收员", 18, Color(0.95, 0.83, 0.57), HORIZONTAL_ALIGNMENT_CENTER)
-	profile_level_label = _add_label(self, "LongTermProfileLevel", LongTermLayoutContractScript.PROFILE_LEVEL, "等级 --", 23, Color(0.97, 0.74, 0.30), HORIZONTAL_ALIGNMENT_CENTER, &"readable")
-	_add_label(self, "LongTermProfileExpLabel", LongTermLayoutContractScript.PROFILE_EXP_LABEL, "累计经验", 14, Color(0.78, 0.68, 0.51), HORIZONTAL_ALIGNMENT_LEFT, &"readable")
+	profile_role_label = _add_label(self, "LongTermProfileRole", LongTermLayoutContractScript.PROFILE_ROLE, "回收员", 16, Color(0.95, 0.83, 0.57), HORIZONTAL_ALIGNMENT_CENTER)
+	profile_level_label = _add_label(self, "LongTermProfileLevel", LongTermLayoutContractScript.PROFILE_LEVEL, "等级 --", 19, Color(0.97, 0.74, 0.30), HORIZONTAL_ALIGNMENT_CENTER, &"readable")
+	profile_exp_caption_label = _add_label(self, "LongTermProfileExpLabel", LongTermLayoutContractScript.PROFILE_EXP_LABEL, "累计经验", 14, Color(0.78, 0.68, 0.51), HORIZONTAL_ALIGNMENT_LEFT, &"readable")
 	profile_exp_value_label = _add_label(self, "LongTermProfileExpValue", LongTermLayoutContractScript.PROFILE_EXP_VALUE, "0", 14, Color(0.88, 0.81, 0.66), HORIZONTAL_ALIGNMENT_RIGHT, &"readable")
 	profile_exp_progress_label = _add_label(self, "LongTermProfileExpProgress", LongTermLayoutContractScript.PROFILE_EXP_PROGRESS, "", 13, Color(0.48, 0.88, 0.81), HORIZONTAL_ALIGNMENT_RIGHT, &"readable")
 	profile_stat_labels.clear()
+	var portrait_rect := LongTermLayoutContractScript.CONTENT_CARDS.grow(-6.0)
+	profile_summary_frame = _add_texture(module_group, "ProfilePortrait", portrait_rect, preload("res://assets/ui/outfitter/workshop.webp"), false)
+	profile_summary_frame.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	profile_summary_frame.hide()
+	profile_summary_actor = _add_texture(profile_summary_frame, "Graytail", Rect2(Vector2(19, 26), portrait_rect.size - Vector2(38, 47)), initial, true)
 	var stat_names := ["探索", "撤离率", "档案", "长期金币"]
 	for index in range(stat_names.size()):
 		var rect := Rect2(
@@ -762,7 +825,6 @@ func _build_profile_column() -> void:
 			LongTermLayoutContractScript.PROFILE_STAT_SIZE
 		)
 		profile_stat_labels.append(_add_label(self, "LongTermProfileStat_%d" % index, rect, "%s  0" % stat_names[index], 15, Color(0.91, 0.80, 0.58), HORIZONTAL_ALIGNMENT_LEFT, &"readable"))
-	_add_image_button(self, "LongTermAppearanceButton", LongTermLayoutContractScript.PROFILE_APPEARANCE, "查看收藏档案", &"nav", _request_appearance_settings, 16)
 
 
 func _build_archive_lever() -> void:
@@ -889,7 +951,7 @@ func _refresh_content() -> void:
 		return
 	var group := _selected_group()
 	var group_id := StringName(group.get("group_id", group.get("id", &"")))
-	var module_label := String(MODULE_LABELS.get(displayed_module_id, displayed_module_id))
+	var workspace_title := String(group.get("title", "档案"))
 	var group_key := "%s/%s" % [String(displayed_module_id), String(group_id)]
 	current_workspace = LongTermModuleProjectionScript.build(
 		displayed_module_id,
@@ -897,8 +959,11 @@ func _refresh_content() -> void:
 		current_model,
 		String(PAGE_COPY.get(group_key, "当前档案只读展示。"))
 	)
-	content_detail_title_label.text = "%s · %s" % [module_label, String(group.get("title", "档案"))]
-	content_detail_body_label.text = str(current_workspace.get("summary", "当前档案只读展示。"))
+	content_detail_title_label.text = workspace_title
+	for stat in profile_stat_labels:
+		stat.visible = displayed_module_id == &"profile"
+	# Only show instructions that affect a purchase or a new run.
+	content_detail_body_label.text = str(current_workspace.get("summary", ""))
 	current_record_count = int(current_workspace.get("record_count", 0))
 	var workspace_kind := StringName(current_workspace.get("kind", &""))
 	if workspace_kind == &"research_unlock_tree":
@@ -921,8 +986,32 @@ func _refresh_content() -> void:
 	else:
 		content_detail_meta_label.text = "记录 %d" % current_record_count
 	content_list_header_label.text = str(current_workspace.get("list_label", "档案条目"))
+	content_list_header_label.hide()
+	if workspace_kind in [&"research_unlock_tree", &"talent_unlock_tree"]:
+		content_detail_title_label.text = content_list_header_label.text
 	content_detail_header_label.text = str(current_workspace.get("detail_label", "档案详情"))
+	var profile_summary := &"profile" in entry_modules and group_key == "profile/qualification_level"
+	profile_summary_frame.visible = profile_summary
+	content_list_scroll.visible = not profile_summary
+	content_record_state_label.visible = not profile_summary
+	_layout_archive_records(current_record_count == 0)
 	_rebuild_content_cards(group)
+	for item in [profile_sidebar_frame, character_texture, profile_role_label, profile_level_label, profile_exp_caption_label, profile_exp_value_label, profile_exp_progress_label]:
+		item.visible = not profile_summary
+	if profile_summary:
+		profile_summary_actor.texture = character_texture.texture
+		profile_summary_actor.flip_h = character_texture.flip_h
+		content_detail_header_label.text = "资历概览"
+		content_detail_meta_label.hide()
+		for stat in profile_stat_labels:
+			stat.hide()
+		var progress: Dictionary = current_model.get("profile_runtime_panel", {})
+		content_record_body_label.text = "探索 %s 次　撤离率 %d%%\n历史战绩 %s 条　金币 %s" % [
+			_format_number(int(progress.get("run_count", 0))),
+			int(progress.get("extract_rate_percent", 0)),
+			_format_number(int(progress.get("history_record_count", 0))),
+			_format_number(int(progress.get("long_term_gold", progress.get("gold", 0)))),
+		]
 	_refresh_secondary_buttons()
 	_refresh_ui_scaled_copy()
 	call_deferred(
@@ -930,6 +1019,29 @@ func _refresh_content() -> void:
 		group_key,
 		int(content_scroll_by_group.get(group_key, 0))
 	)
+
+
+func _layout_archive_records(empty: bool) -> void:
+	var sheet := LongTermLayoutContractScript.RECORD_SHEET
+	var title := LongTermLayoutContractScript.CONTENT_RECORD_TITLE
+	var body := LongTermLayoutContractScript.CONTENT_RECORD_BODY
+	var panel_size := LongTermLayoutContractScript.CONTENT_PANEL.size
+	if empty:
+		sheet = Rect2(204, 225, 1018, 145)
+		title = Rect2(237, 243, 945, 40)
+		body = Rect2(237, 292, 945, 63)
+		panel_size.y = 222
+	record_sheet.position = sheet.position
+	record_sheet.size = sheet.size
+	content_panel_texture.size = panel_size
+	content_record_title_label.position = title.position
+	content_record_title_label.size = title.size
+	content_record_body_label.position = body.position
+	content_record_body_label.size = body.size
+	content_list_scroll.mouse_filter = Control.MOUSE_FILTER_IGNORE if empty else Control.MOUSE_FILTER_STOP
+	content_detail_header_label.visible = not empty
+	content_detail_meta_label.visible = not empty
+	content_detail_body_label.visible = not empty and displayed_module_id in [&"research", &"talent"]
 
 
 func _rebuild_content_cards(group: Dictionary) -> void:
@@ -947,6 +1059,8 @@ func _rebuild_content_cards(group: Dictionary) -> void:
 			break
 	for index in range(current_content_cards.size()):
 		var card: Dictionary = current_content_cards[index]
+		if bool(card.get("empty_state", false)):
+			continue
 		var button := LongTermContentCardViewScript.new() as Button
 		button.name = "LongTermCard_%s_%d" % [String(get_selected_secondary_id()), index]
 		button.call("setup", card, LOCKED_MODULES.has(displayed_module_id), index == selected_content_card_index)
@@ -1172,7 +1286,7 @@ func _load_character_clip(clip_id: StringName) -> void:
 		clip_id
 	)
 	character_clip_descriptors[clip_id] = descriptor
-	character_clip_frames[clip_id] = CharacterPresentationCatalogScript.load_frames(descriptor, StationCharacterFrames.deploy_frame)
+	character_clip_frames[clip_id] = CharacterPresentationCatalogScript.load_frames(descriptor, StationCharacterFrames.deploy_frame.bind(displayed_weapon))
 
 
 func _apply_character_clip_pose(clip_id: StringName, step: int = 0) -> bool:
@@ -1186,6 +1300,9 @@ func _apply_character_clip_pose(clip_id: StringName, step: int = 0) -> bool:
 		return false
 	character_texture.texture = frame
 	character_texture.flip_h = bool(descriptor.get("flip_h", false))
+	if profile_summary_actor != null:
+		profile_summary_actor.texture = frame
+		profile_summary_actor.flip_h = character_texture.flip_h
 	return true
 
 
@@ -1212,6 +1329,8 @@ func _selected_group() -> Dictionary:
 
 func _normalize_module_id(module_id: StringName) -> StringName:
 	var canonical := &"task_archive" if module_id in [&"overview", &"goals", &"tasks"] else module_id
+	if not entry_modules.is_empty():
+		return canonical if canonical in entry_modules else entry_modules[0]
 	if canonical in MODULE_IDS:
 		return canonical
 	var model_default := LongTermTabModelScript.default_module_id()
@@ -1411,8 +1530,10 @@ func _wire_long_term_secondary_focus() -> void:
 		button.focus_neighbor_right = button.get_path_to(secondary_button_order[(index + 1) % count])
 		if module_button != null:
 			button.focus_neighbor_top = button.get_path_to(module_button)
-		if not long_term_card_buttons.is_empty():
+		if not long_term_card_buttons.is_empty() and content_list_scroll.visible:
 			button.focus_neighbor_bottom = button.get_path_to(long_term_card_buttons[index % long_term_card_buttons.size()])
+		else:
+			button.focus_neighbor_bottom = button.get_path_to(button)
 	if module_button != null:
 		module_button.focus_neighbor_bottom = module_button.get_path_to(secondary_button_order[0])
 
@@ -1471,7 +1592,7 @@ func _select_long_term_card(card_index: int, grab_focus: bool) -> void:
 		var selected := int(button.get_meta("card_index", -1)) == selected_content_card_index
 		button.button_pressed = selected
 		_apply_card_surface(button, &"locked" if LOCKED_MODULES.has(displayed_module_id) else (&"selected" if selected else &"normal"))
-		if selected and grab_focus:
+		if selected and grab_focus and button.is_visible_in_tree():
 			button.grab_focus()
 		if selected and content_list_scroll != null:
 			content_list_scroll.ensure_control_visible(button)
@@ -1496,12 +1617,14 @@ func _refresh_selected_content_card(_from_input: bool) -> void:
 		return
 	var card: Dictionary = current_content_cards[clampi(selected_content_card_index, 0, current_content_cards.size() - 1)]
 	content_record_title_label.text = str(card.get("title", "档案条目"))
-	content_record_state_label.text = str(card.get("state", "已登记"))
-	content_record_body_label.text = str(card.get("description", "当前条目没有补充说明。"))
+	content_record_state_label.text = "" if card.get("empty_state", false) else str(card.get("state", "已登记"))
+	content_record_body_label.text = str(card.get("description", ""))
 	var fact_lines: Array[String] = []
 	for fact in card.get("facts", []):
 		var text_value := str(fact).strip_edges()
-		if text_value != "":
+		if text_value == "状态：%s" % content_record_state_label.text or text_value == "类型：%s" % str(current_workspace.get("group_title", "")):
+			continue
+		if not text_value.is_empty() and not card.get("empty_state", false):
 			fact_lines.append("• %s" % text_value)
 	content_record_facts_label.text = "\n".join(fact_lines)
 	var action: Dictionary = card.get("action", {})
@@ -1714,12 +1837,16 @@ func _grab_long_term_initial_focus() -> void:
 func _apply_module_button_surface(button: Button, module_id: StringName, selected: bool) -> void:
 	var base_state := &"selected" if selected else (&"locked" if LOCKED_MODULES.has(module_id) else &"normal")
 	StationSkin.style_button(button, &"normal", base_state)
-	_apply_module_button_copy(button, StationSkin.JADE if selected else StationSkin.INK)
+	Desk.button_face(button, selected)
+	_apply_module_button_copy(button, Desk.INK if selected else StationSkin.INK)
 
 
 func _apply_generic_button_surface(button: Button, control_id: StringName, state: StringName, font_size: int) -> void:
 	StationSkin.style_button(button, &"normal", state, 5 if control_id == &"card" else 10)
 	var text_color := StationSkin.JADE if state == &"selected" else StationSkin.INK
+	if control_id != &"card":
+		Desk.button_face(button, state == &"selected")
+		text_color = Desk.INK if state == &"selected" else Desk.LIGHT
 	_apply_button_text(button, font_size, text_color)
 	if state == &"selected":
 		_apply_selected_text_colors(button, text_color)
@@ -1766,12 +1893,12 @@ func _apply_module_button_copy(button: Button, color: Color) -> void:
 		copy_band.position = Vector2(4, 56)
 		copy_band.size = Vector2(118, 28)
 		copy_band.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		copy_band.add_theme_stylebox_override("panel", StationSkin.panel(StationSkin.DEEP))
+		copy_band.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
 		button.add_child(copy_band)
 		label = Label.new()
 		label.name = "LongTermModuleButtonLabel"
-		label.position = Vector2(6, 58)
-		label.size = Vector2(114, 24)
+		label.position = Vector2(6, 51)
+		label.size = Vector2(114, 35)
 		label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 		label.clip_text = true
@@ -1780,7 +1907,7 @@ func _apply_module_button_copy(button: Button, color: Color) -> void:
 		label.set_meta("long_term_base_font_size", 16)
 		label.set_meta("long_term_max_font_size", 18)
 		label.add_theme_color_override("font_outline_color", Color(0.05, 0.03, 0.02, 0.94))
-		label.add_theme_constant_override("outline_size", 1)
+		label.add_theme_constant_override("outline_size", 0)
 		button.add_child(label)
 	label.text = button.text
 	label.add_theme_color_override("font_color", color)
@@ -1788,6 +1915,7 @@ func _apply_module_button_copy(button: Button, color: Color) -> void:
 	button.remove_meta("long_term_base_font_size")
 	button.remove_meta("runtime_text_fit")
 	button.add_theme_font_size_override("font_size", 1)
+	button.add_theme_constant_override("outline_size", 0)
 	for color_name in ["font_color", "font_hover_color", "font_focus_color", "font_pressed_color", "font_hover_pressed_color", "font_disabled_color"]:
 		button.add_theme_color_override(color_name, Color(1, 1, 1, 0))
 

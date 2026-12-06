@@ -44,10 +44,26 @@ static func build(snapshot: Dictionary) -> Dictionary:
 		retry_save_allowed = false
 		discard_unsaved_allowed = false
 	var consequence_text := _consequence_text(result_state, settlement, awaiting_salvage)
+	var first_recovery: bool = bool(settlement.get("tutorial_completion_only", false)) and _dictionary(snapshot.get("run_start_config", {})).get("run_origin", &"") == TutorialMapCatalog.FIRST_RECOVERY_ORIGIN
+	var can_claim_first_supplies := first_recovery and result_state == &"success" and persistence_state == &"tutorial_completed" and normal_exit_allowed
+	if first_recovery and result_state == &"success":
+		reason_text = "你已从回收演练安全撤离。"
+		var item_names: Array[String] = []
+		for item: Dictionary in _array(snapshot.get("inventory_items", [])):
+			item_names.append(String(item.get("display_name", item.get("item_id", "物资"))))
+		consequence_text = "演练带出 · %s（练习用）" % "、".join(item_names) if not item_names.is_empty() else "已完成路线演练。下次可以先开箱，再带着物资撤离。"
+		consequence_text += "\n正式局里，撤离才能把物资带回仓库。首次正式物资在「出发整备 → 申领」领取。"
 	var career := {}
 	if persistence_state == &"committed":
 		var commit := _dictionary(snapshot.get("meta_progress_commit", {}))
 		var progression := _dictionary(commit.get("m7_progression_delta", {}))
+		if progression.get("commission_id", "") == "commission_recover_supply" and progression.has("commission_completed"):
+			var actual_count := M7ContentCatalogScript.count_non_consumables(_array(settlement.get("warehouse_lite", [])))
+			var delivered := bool(progression.commission_completed)
+			if result_state == &"success":
+				reason_text = "回收委托已交付 · 带回 %d 件非消耗品" % actual_count if delivered else "回收委托未达成 · 带回 %d/2 件非消耗品" % actual_count
+			else:
+				reason_text += "　回收委托未交付。"
 		if progression.has("exp_gained"):
 			var raw_meta: Variant = snapshot.get("meta_progress_summary", commit.get("summary", {}))
 			var meta: Dictionary = raw_meta if raw_meta is Dictionary else {}
@@ -66,7 +82,7 @@ static func build(snapshot: Dictionary) -> Dictionary:
 		"reason_text": reason_text,
 		"consequence_text": consequence_text,
 		"terminal_reason_code": reason_code,
-		"currency_metrics": _currency_metrics(result_state, settlement),
+		"currency_metrics": [] if first_recovery else _currency_metrics(result_state, settlement),
 		"item_sections": _item_sections(result_state, settlement),
 		"awaiting_salvage": awaiting_salvage,
 		"salvage_candidates": _item_models(_array(settlement.get("settlement_pool", []))),
@@ -78,6 +94,7 @@ static func build(snapshot: Dictionary) -> Dictionary:
 		"progression_tooltip": career.get("tooltip", ""),
 		"career_follow_up": career.get("follow_up", {}),
 		"normal_exit_allowed": normal_exit_allowed,
+		"can_claim_first_supplies": can_claim_first_supplies,
 		"retry_save_allowed": retry_save_allowed,
 		"discard_unsaved_allowed": discard_unsaved_allowed,
 		"discard_unsaved_confirmation_count": int(snapshot.get("discard_unsaved_confirmation_count", 2)),
@@ -161,12 +178,12 @@ static func _currency_metrics(result_state: StringName, settlement: Dictionary) 
 		return [
 			{"label": "黑资转化", "value": int(settlement.get("black_coin_converted", 0)), "tone": &"positive"},
 			{"label": "已锁定收益", "value": int(settlement.get("safe_yield_retained", settlement.get("safe_yield", 0))), "tone": &"positive"},
-			{"label": "结算收益", "value": int(settlement.get("gold_coin_gained", 0)), "tone": &"positive"},
+			{"label": "本次入账金币", "value": int(settlement.get("gold_coin_gained", 0)), "tone": &"positive"},
 		]
 	return [
 		{"label": "黑资损失", "value": int(settlement.get("black_coin_lost", 0)), "tone": &"negative"},
 		{"label": "已锁定收益", "value": int(settlement.get("safe_yield_retained", settlement.get("safe_yield", 0))), "tone": &"positive"},
-		{"label": "实际保留", "value": int(settlement.get("gold_coin_gained", settlement.get("safe_yield", 0))), "tone": &"positive"},
+		{"label": "保留金币", "value": int(settlement.get("gold_coin_gained", settlement.get("safe_yield", 0))), "tone": &"positive"},
 	]
 
 

@@ -92,9 +92,8 @@ static func item_presentation(item: Dictionary) -> Dictionary:
 		rarity_line,
 		"重量：%s　数量：%d" % [weight, quantity],
 	]
-	var description := item_description(item)
-	if not description.is_empty():
-		detail_lines.append(description)
+	if short_description != "":
+		detail_lines.append(short_description)
 	if bool(item.get("can_consume", false)):
 		detail_lines.append("可使用：%s %s" % [_effect_kind_label(String(item.get("effect_kind", ""))), item.get("effect_amount", 0)])
 	if bool(item.get("can_equip", false)):
@@ -115,17 +114,6 @@ static func item_presentation(item: Dictionary) -> Dictionary:
 		"detail_text": _join_lines(detail_lines),
 		"read_only": true,
 	}
-
-
-static func item_description(item: Dictionary, fallback: String = "") -> String:
-	var description := str(item.get("short_description", item.get("description", fallback))).strip_edges()
-	var flavor := str(item.get("flavor", "")).strip_edges()
-	if str(item.get("content_version", "")) == Z2ItemCatalog.CONTENT_VERSION:
-		var current := Z2ItemCatalog.definition(str(item.get("item_id", "")))
-		flavor = str(current.get("flavor", flavor)).strip_edges()
-	if flavor.is_empty() or flavor == description:
-		return description
-	return flavor if description.is_empty() else description + "\n\n" + flavor
 
 
 static func item_display_line(item: Dictionary) -> String:
