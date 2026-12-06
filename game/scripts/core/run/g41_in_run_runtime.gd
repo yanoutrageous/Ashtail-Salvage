@@ -23,6 +23,10 @@ var encounter_ordinals: Dictionary = {}
 var recent_domain_events: Array[Dictionary] = []
 var paused: bool = false
 var field_weapons := FieldWeapons.initial_state()
+const PropDamage := preload("res://scripts/gameplay/combat/voxel_breakable_combat.gd")
+var _prop_encounter := ""
+var _prop_layout: Array[Dictionary] = []
+var _prop_health: Dictionary = {}
 var _attack_start_changed_supply := false
 var _flee_authorized: bool = false
 var flee_authorized: bool:
@@ -53,6 +57,8 @@ func import_transaction_state(state: Dictionary) -> void:
 	recent_domain_events.assign(state.get("recent_domain_events", []).duplicate(true))
 	paused = bool(state.get("paused", false))
 	field_weapons = state.get("field_weapons", FieldWeapons.initial_state()).duplicate(true)
+	# Older checkpoints predate newer arsenal entries. Preserve every saved round.
+	field_weapons.magazines.merge(FieldWeapons.initial_state().magazines)
 	# Context already contains the saved statuses; installation is not a retreat.
 	_flee_authorized = bool(state.get("flee_authorized", false))
 	if state.get("simulation") == null:
@@ -61,6 +67,7 @@ func import_transaction_state(state: Dictionary) -> void:
 		if simulation == null:
 			simulation = CombatSimulationScript.new() as G41CombatSimulation
 		simulation.import_transaction_state(state["simulation"])
+		_prop_encounter = ""
 	_bind_hit_resolver()
 
 
@@ -172,6 +179,7 @@ func _commit_fixed_step(stepping: G41CombatSimulation) -> Dictionary:
 		return {"ok": false, "reason": "combat_runtime_unavailable"}
 	if runtime_controller.has_pending_combat_save():
 		return {"ok": false, "status": &"checkpoint_pending"}
+	_sync_furniture(stepping)
 	var next_tick := stepping.tick_index + 1
 	var payload := {
 		"encounter_id": stepping.encounter_id,
@@ -190,6 +198,22 @@ func _commit_fixed_step(stepping: G41CombatSimulation) -> Dictionary:
 	return runtime_controller.execute_atomic_operation(
 		&"combat_fixed_step", payload, Callable(self, "_run_fixed_step").bind(stepping, payload), action_id
 	)
+
+
+func _sync_furniture(stepping: G41CombatSimulation) -> void:
+	var health := PropDamage.room_health(context)
+	var fresh := _prop_encounter != stepping.encounter_id
+	if not fresh and health == _prop_health:
+		return
+	if fresh:
+		_prop_encounter = stepping.encounter_id
+		var kind := EventService.get_event_type(context, context.get_current_pos()) if context.current_room_type == &"Event" else &""
+		if context.mode == &"tutorial":
+			_prop_layout.clear()
+		else:
+			_prop_layout = PropDamage.Layout.for_room(context.current_room_type, kind)
+	_prop_health = health.duplicate()
+	stepping.set_furniture_bounds(PropDamage.intact_bounds(_prop_layout, health))
 
 
 func _advance_transient_step(stepping: G41CombatSimulation) -> Dictionary:
@@ -316,8 +340,14 @@ func _context_shield() -> int:
 	return 0 if value == null else int(value)
 
 
+func _weapon_unlocks() -> Array:
+	if runtime_controller == null or runtime_controller.meta_progress_adapter == null:
+		return []
+	return runtime_controller.meta_progress_adapter.data.get("unlocked_weapon_ids", [])
+
+
 func equip_field_weapon(weapon: StringName) -> Dictionary:
-	if weapon not in [FieldWeapons.AXE, FieldWeapons.RIFLE, FieldWeapons.SCATTER] or _weapon_busy():
+	if not FieldWeapons.available_to(weapon, _weapon_unlocks()) or _weapon_busy():
 		return {"ok": false, "message": "当前无法切换武器。"}
 	if weapon == field_weapons["selected"]:
 		return {"ok": true, "message": "当前 · " + ("战斧" if weapon == FieldWeapons.AXE else _ammo_label(weapon))}
@@ -586,6 +616,8 @@ func build_read_only_snapshot() -> Dictionary:
 			input["ready"] = false
 			input["buffer_window_open"] = false
 	combat["field_weapons"] = field_weapons.duplicate(true)
+	if FieldWeapons.PROFILES.size() > 2:
+		combat["unlocked_weapon_ids"] = _weapon_unlocks().duplicate()
 	combat["field_weapon_busy"] = _weapon_busy()
 	combat["field_skill"] = _field_skill_snapshot(selected)
 	return combat
@@ -622,8 +654,16 @@ func _start_current_encounter(player_local_pos: Vector2) -> void:
 		room_pos,
 		context.current_adjacent_mines
 	)
+	var beginner_slot := int(context.run_stats.get("monsters_defeated", 0))
+	var beginner_run := context.mode == &"tutorial" or context.protocol_difficulty == 5
 	if bool(identity.get("tutorial_enemy", false)):
 		monster_types = [StringName(identity["monster_type"])]
+	elif beginner_run and context.current_room_type == &"Monster" and beginner_slot >= 0 and beginner_slot < MonsterCatalogScript.BEGINNER_ORDER.size():
+		monster_types = [MonsterCatalogScript.BEGINNER_ORDER[beginner_slot]]
+	elif context.mode != &"tutorial":
+		var ranked_type := MonsterCatalogScript.FieldRanks.pick(context.seed_value, room_pos, int(identity.get("enemy_power", 0)))
+		if ranked_type != &"":
+			monster_types = [ranked_type]
 	if _cage_active():
 		var cage := EventService.cage_state(context, room_pos)
 		monster_types = [StringName(cage.get("monster_type", &"slime"))]
@@ -638,7 +678,7 @@ func _start_current_encounter(player_local_pos: Vector2) -> void:
 		String(identity.get("enemy_name", "异常体"))
 	)
 	mother_profile.merge(identity, true)
-	if String(monster_types[0]).begins_with("z1_monster_") and not bool(identity.get("tutorial_enemy", false)):
+	if MonsterCatalogScript.definition(monster_types[0]).has("display_name"):
 		mother_profile["enemy_name"] = String(MonsterCatalogScript.definition(monster_types[0]).get("display_name", "异常体"))
 	context.enemy_state = mother_profile.duplicate(true)
 	var event_type := EventService.get_event_type(context, room_pos) if context.current_room_type == &"Event" else &""
@@ -667,8 +707,7 @@ func _encounter_types(
 	room_pos: Vector2i = Vector2i.ZERO,
 	adjacent_mines: int = 0
 ) -> Array[StringName]:
-	var difficulty := RunBalanceCatalog.map_difficulty(context) if context != null and RunEffectApplier.is_z2_run(context) else &""
-	return [MonsterCatalogScript.pick_type_for_cell(run_seed, room_pos, adjacent_mines, context == null or context.mode != &"tutorial", difficulty)]
+	return [MonsterCatalogScript.pick_type_for_cell(run_seed, room_pos, adjacent_mines, context == null or context.mode != &"tutorial")]
 
 
 func _consume_domain_events(events: Array[Dictionary]) -> Dictionary:

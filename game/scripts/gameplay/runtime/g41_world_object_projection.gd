@@ -1,6 +1,7 @@
 extends RefCounted
 class_name G41WorldObjectProjection
 
+const VOXEL_FRONT_PROP_INSET := 0.055
 const ItemVisualCatalog := preload("res://scripts/presentation/art24/art24_item_visual_catalog.gd")
 const AssetContract := preload("res://scripts/presentation/art24/art24_in_run_asset_contract.gd")
 const PresentationDescriptor := preload("res://scripts/gameplay/runtime/g41_world_object_presentation_descriptor.gd")

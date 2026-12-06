@@ -30,10 +30,39 @@ const PROFILES := {
 }
 
 
+static func weapon_ids() -> Array[StringName]:
+	var ids: Array[StringName] = [AXE]
+	ids.append_array(PROFILES.keys())
+	return ids
+
+
+static func available_to(weapon: StringName, unlocks: Array) -> bool:
+	return weapon in [AXE, RIFLE, SCATTER] or (PROFILES.has(weapon) and unlocks.has(String(weapon)))
+
+
+static func owned_ids(unlocks: Array) -> Array[StringName]:
+	var ids: Array[StringName] = []
+	for weapon in weapon_ids():
+		if available_to(weapon, unlocks):
+			ids.append(weapon)
+	return ids
+
+
+static func visual_id(weapon: StringName) -> StringName:
+	return StringName(profile(weapon).get("visual_id", weapon))
+
+
+static func shotgun_grip(weapon: StringName) -> bool:
+	return profile(weapon).get("grip", visual_id(weapon)) == SCATTER
+
+
 static func initial_state() -> Dictionary:
+	var magazines := {}
+	for id in PROFILES:
+		magazines[String(id)] = int(PROFILES[id].magazine)
 	return {
 		"selected": AXE, "reserve": INITIAL_RESERVE,
-		"magazines": {String(RIFLE): 6, String(SCATTER): 3}, "reload": 0.0,
+		"magazines": magazines, "reload": 0.0,
 		"skill_cooldowns": {}, "field_attack_cooldown": 0.0,
 	}
 
@@ -51,9 +80,13 @@ static func valid(state: Variant) -> bool:
 	var magazines = state.get("magazines")
 	if not reserve is int or reserve < 0 or not reload is float or not is_finite(reload) or reload < 0.0:
 		return false
-	if not magazines is Dictionary or magazines.size() != PROFILES.size():
+	if not magazines is Dictionary or not magazines.has_all([String(RIFLE), String(SCATTER)]):
 		return false
-	for weapon in PROFILES:
+	if state.selected != AXE and not magazines.has(String(state.selected)):
+		return false
+	for weapon in magazines:
+		if not PROFILES.has(weapon):
+			return false
 		var rounds = magazines.get(String(weapon))
 		if not rounds is int or rounds < 0 or rounds > int(PROFILES[weapon]["magazine"]):
 			return false
@@ -69,7 +102,7 @@ static func valid(state: Variant) -> bool:
 
 
 static func valid_weapon(weapon: Variant) -> bool:
-	return (weapon is String or weapon is StringName) and StringName(weapon) in [AXE, RIFLE, SCATTER]
+	return (weapon is String or weapon is StringName) and (StringName(weapon) == AXE or PROFILES.has(weapon))
 
 
 static func _valid_cooldown(value: Variant) -> bool:

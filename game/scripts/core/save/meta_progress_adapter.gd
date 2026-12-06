@@ -1,6 +1,7 @@
 extends RefCounted
 class_name MetaProgressAdapter
 
+const FieldWeapons := preload("res://scripts/gameplay/combat/field_weapons.gd")
 const SaveAdapterScript := preload("res://scripts/core/save/save_adapter.gd")
 const SaveProfileManifestScript := preload("res://scripts/core/save/save_profile_manifest.gd")
 const RunStateSnapshotScript := preload("res://scripts/core/run/run_state_snapshot.gd")
@@ -279,6 +280,19 @@ func prepare_run_admission(admission: Dictionary) -> Dictionary:
 	return {"ok": true, "meta": candidate, "base": base, "departure_sequence": base + 1}
 
 
+func set_departure_weapon(weapon: StringName) -> bool:
+	if not FieldWeapons.available_to(weapon, data.get("unlocked_weapon_ids", [])) or not can_write_persistence() or not data.get("admission", {}).is_empty():
+		return false
+	if last_load_status == "missing" and not initialize_z2_profile(Z2Rules.CONTENT_VERSION).get("ok", false):
+		return false
+	var previous := data.duplicate(true)
+	data["departure_weapon"] = String(weapon)
+	if save():
+		return true
+	data = previous
+	return false
+
+
 func save() -> bool:
 	if not _ensure_writable("save"):
 		return false
@@ -521,6 +535,8 @@ func _apply_legacy_settlement(result_snapshot: Dictionary) -> Dictionary:
 		data["gold"] = int(data.get("gold", 0)) + _settlement_gold(result_snapshot, settlement)
 		for item in _array_from(settlement.get("warehouse_lite", result_snapshot.get("warehouse_lite", []))):
 			_upsert_warehouse_item(warehouse_items, _minimal_item_record(item))
+			if outcome == "Extracted" and item is Dictionary:
+				_register_extracted_weapon(str(item.get("item_id", "")))
 		data["warehouse_items"] = warehouse_items
 	elif is_failure:
 		data["fail_count"] = int(data.get("fail_count", 0)) + 1
@@ -579,6 +595,19 @@ func _apply_legacy_settlement(result_snapshot: Dictionary) -> Dictionary:
 	return last_commit.duplicate(true)
 
 
+func _register_extracted_weapon(item_id: String) -> void:
+	if item_id.is_empty():
+		return
+	for weapon: StringName in FieldWeapons.PROFILES:
+		if FieldWeapons.profile(weapon).get("recovery_item_id", "") != item_id:
+			continue
+		var unlocks := _array_from(data.get("unlocked_weapon_ids", []))
+		if not FieldWeapons.available_to(weapon, unlocks):
+			unlocks.append(String(weapon))
+			data["unlocked_weapon_ids"] = unlocks
+		return
+
+
 func get_summary() -> Dictionary:
 	if data.is_empty():
 		load_or_create_default()
@@ -597,6 +626,8 @@ func get_summary() -> Dictionary:
 		"schema_version": int(data.get("schema_version", 1)),
 		"gold": int(data.get("gold", 0)),
 		"long_term_gold": int(data.get("gold", 0)),
+		"departure_weapon": data.get("departure_weapon", "axe"),
+		"unlocked_weapon_ids": _array_from(data.get("unlocked_weapon_ids", [])),
 		"warehouse_items_count": warehouse_items.size(),
 		"warehouse_items": warehouse_items.duplicate(true),
 		"reserved_instance_ids": reserved_ids,

@@ -1,5 +1,13 @@
 extends Node2D
 class_name G41RoomRuntimeView
+const RookieCatalog := preload("res://scripts/gameplay/combat/g41_monster_catalog.gd")
+const RANK_WARNING_TEXTURE := preload("res://assets/voxel/hostile_v10/warning.png")
+const RANK_CRACK_TEXTURE := preload("res://assets/voxel/hostile_v10/cracked_rock.png")
+const AttackTextures := preload("res://scripts/presentation/voxel_a1/voxel_attack_textures.gd")
+const EnemyPalette := preload("res://scripts/presentation/voxel_a1/voxel_enemy_palette.gd")
+const HADES_WAKE_SECONDS := 0.22
+
+
 
 signal context_action_requested(action: StringName, payload: Dictionary)
 signal room_entry_feedback_requested(feedback: Dictionary)
@@ -91,6 +99,8 @@ var focused_interaction_id: String = ""
 var focus_residence_elapsed := 0.0
 var focus_lost_elapsed := 0.0
 var combat_snapshot: Dictionary = {}
+var hades_wake: Dictionary = {}
+var hades_wake_elapsed := 0.0
 var latest_room_snapshot: Dictionary = {}
 var world_projection: Dictionary = {}
 var door_projections: Array[Dictionary] = []
@@ -180,6 +190,7 @@ func advance(delta: float, player_local_pos: Vector2, next_combat_snapshot: Dict
 		chest.advance(delta)
 	_advance_special_visuals(delta)
 	_update_focus(player_local_pos, delta)
+	_advance_hades_wake(delta, next_combat_snapshot)
 	apply_combat_snapshot(next_combat_snapshot)
 	_update_available_door_cue(player_local_pos)
 	_update_visual_depths(player_local_pos)
@@ -375,6 +386,8 @@ func clear_runtime() -> void:
 	_sync_event_room_art({})
 	latest_room_snapshot.clear()
 	combat_snapshot.clear()
+	hades_wake.clear()
+	hades_wake_elapsed = 0.0
 	world_projection.clear()
 	door_projections.clear()
 	door_projection_revision = 0
@@ -712,7 +725,11 @@ func _sync_player_attack_visual(snapshot: Dictionary) -> void:
 	if attack_fx == null or mask == null or slash == null:
 		return
 	var geometry: Dictionary = snapshot.get("player_attack_geometry", {})
-	slash.self_modulate.a = 0.0 if combat_art != null else 1.0
+	# The voxel blade already clips to the authoritative obstacles. A transparent
+	# legacy sprite still allocates and renders its full-screen canvas mask.
+	if combat_art != null:
+		attack_fx.hide()
+		return
 	if geometry.is_empty() or geometry.get("shape") == &"rays" or not bool(geometry.get("visible", false)):
 		attack_fx.visible = false
 		return
@@ -1765,48 +1782,13 @@ func _draw() -> void:
 
 func _draw_z1_hazards() -> void:
 	for hazard: Dictionary in combat_snapshot.get("hazards", []):
-		var origin_local := Vector2(hazard.get("origin", Vector2.ZERO))
-		var origin := ActorViewScript.local_to_world(origin_local)
-		var active := StringName(hazard.get("phase", &"warning")) == &"active"
-		var edge := Color(1.0, 0.28, 0.09, 0.95) if active else Color(1.0, 0.69, 0.24, 0.8)
-		var fill := Color(edge.r, edge.g, edge.b, 0.22 if active else 0.07)
-		var width := 2.4 if active else 1.5
-		var radius_local := float(hazard.get("radius", 0.0))
-		var radius := G41RuntimeLayout.local_size_to_world(Vector2.ONE * radius_local).x
-		match StringName(hazard.get("shape", &"circle")):
-			&"ring":
-				var inner := G41RuntimeLayout.local_size_to_world(Vector2.ONE * float(hazard.get("inner_radius", 0.0))).x
-				draw_arc(origin, radius, 0, TAU, 64, edge, width)
-				draw_arc(origin, inner, 0, TAU, 64, edge, width)
-				if active and radius > inner:
-					draw_arc(origin, (radius + inner) * 0.5, 0, TAU, 64, fill, radius - inner)
-			&"sector":
-				var direction := Vector2(hazard.get("direction", Vector2.RIGHT))
-				var angle := float(hazard.get("half_angle", PI / 4.0))
-				var polygon := PackedVector2Array([origin])
-				for step in range(33):
-					var ray := Vector2.from_angle(direction.angle() - angle + 2.0 * angle * step / 32.0)
-					polygon.append(_z1_hazard_endpoint(origin_local, ray, radius_local))
-				draw_colored_polygon(polygon, fill)
-				polygon.append(origin)
-				draw_polyline(polygon, edge, width)
-			&"line":
-				var end_local := Vector2(hazard.get("endpoint", origin_local))
-				var endpoint := _z1_hazard_endpoint(origin_local, (end_local - origin_local).normalized(), origin_local.distance_to(end_local))
-				var half_width := G41RuntimeLayout.local_size_to_world(Vector2.ONE * float(hazard.get("half_width", 0.02))).x
-				draw_line(origin, endpoint, fill, maxf(2.0, half_width * 2.0))
-				draw_line(origin, endpoint, edge, width)
-			&"rectangle":
-				var size := G41RuntimeLayout.local_size_to_world(Vector2(hazard.get("size", Vector2(0.2, 0.2))))
-				var area := Rect2(origin - size * 0.5, size).intersection(G41RuntimeLayout.ROOM_RECT)
-				draw_rect(area, fill)
-				draw_rect(area, edge, false, width)
-			_:
-				var polygon := _clipped_radial_outline(origin_local, radius_local, 64)
-				if polygon.size() >= 3:
-					draw_colored_polygon(polygon, fill)
-					polygon.append(polygon[0])
-					draw_polyline(polygon, edge, width)
+		if hazard.get("behavior_id") in [&"field_slam", &"field_rush"]:
+			_draw_rank_hazard(hazard)
+		else:
+			_draw_hostile_attack(hazard)
+	if not hades_wake.is_empty() and hades_wake_elapsed > 0.0:
+		_draw_hades_shear(Vector2(hades_wake["origin"]), Vector2(hades_wake["direction"]), float(hades_wake["half_angle"]),
+			float(hades_wake["radius"]), 1.0, 0.80 * (1.0 - smoothstep(0.0, HADES_WAKE_SECONDS, hades_wake_elapsed)))
 	for enemy: Dictionary in combat_snapshot.get("enemies", []):
 		if String(enemy.get("repair_mode", "")).is_empty() or not enemy.has("repair_target"):
 			continue
@@ -1816,6 +1798,439 @@ func _draw_z1_hazards() -> void:
 		draw_circle(socket, 13.0, Color(color.r, color.g, color.b, 0.15))
 		draw_arc(socket, 13.0, 0.0, TAU, 32, color, 2.0)
 		draw_dashed_line(owner, socket, Color(color.r, color.g, color.b, 0.45), 1.5, 6.0)
+
+
+func _advance_hades_wake(delta: float, snapshot: Dictionary) -> void:
+	if snapshot.get("encounter_id", "") != combat_snapshot.get("encounter_id", ""):
+		hades_wake.clear()
+		hades_wake_elapsed = 0.0
+	for hazard: Dictionary in snapshot.get("hazards", []):
+		if hazard.get("behavior_id") == &"field_sweep" and hazard.get("phase") == &"active":
+			hades_wake = hazard.duplicate()
+			hades_wake_elapsed = 0.0
+			return
+	if not hades_wake.is_empty():
+		hades_wake_elapsed += delta
+		if hades_wake_elapsed >= HADES_WAKE_SECONDS:
+			hades_wake.clear()
+			hades_wake_elapsed = 0.0
+		queue_redraw()
+
+
+func _draw_hostile_attack(hazard: Dictionary) -> void:
+	var id := StringName(hazard["behavior_id"])
+	if id in [&"four_way_laser", &"live_cable"]:
+		_draw_electrical_attack(hazard, id)
+		return
+	var hue := EnemyPalette.cue(id)
+	var active := StringName(hazard["phase"]) == &"active"
+	var warning := smoothstep(0.0, 1.0, 1.0 - float(hazard["warning_remaining"]) / maxf(0.01, float(hazard["warning_seconds"])))
+	var progress := clampf(1.0 - float(hazard["remaining"]) / maxf(0.01, float(hazard["active_seconds"])), 0.0, 1.0)
+	var fade := 1.0 - smoothstep(0.59, 1.0, progress) if active else 1.0
+	var fill := Color(hue, (0.27 * fade if active else lerpf(0.12, 0.20, warning)))
+	var edge := Color(hue.lerp(Color("#fff1d1"), 0.26 if active else warning * 0.19), (0.92 * fade if active else lerpf(0.63, 0.92, warning)))
+	var at := Vector2(hazard["origin"])
+	var axis := Vector2(hazard["direction"]).normalized()
+	match StringName(hazard["shape"]):
+		&"line":
+			var ink := AttackTextures.EMBER
+			if id in [&"conveyor", &"rail_charge"]:
+				ink = AttackTextures.FROST
+			elif id == &"return_projectile":
+				ink = AttackTextures.VIOLET
+			_draw_hostile_line(at, Vector2(hazard["endpoint"]), float(hazard["half_width"]), fill, edge, progress if active else warning, active, ink)
+		&"rectangle":
+			var center := ActorViewScript.local_to_world(at)
+			var span := G41RuntimeLayout.local_size_to_world(Vector2(hazard["size"])) * 0.5
+			var cut := minf(span.x, span.y) * 0.15
+			var points := PackedVector2Array([
+				center + Vector2(-span.x, -span.y + cut), center + Vector2(-span.x + cut, -span.y),
+				center + Vector2(span.x - cut, -span.y), center + Vector2(span.x, -span.y + cut),
+				center + Vector2(span.x, span.y - cut), center + Vector2(span.x - cut, span.y),
+				center + Vector2(-span.x + cut, span.y), center + Vector2(-span.x, span.y - cut),
+			])
+			draw_colored_polygon(points, fill)
+			var inset := lerpf(0.7, 0.13, warning) if not active else lerpf(0.13, 0.82, progress)
+			for sign_value: float in [-1.0, 1.0]:
+				var line_y := span.y * sign_value * inset
+				draw_line(center + Vector2(-span.x * 0.84, line_y), center + Vector2(span.x * 0.84, line_y), edge, 2.0, true)
+			if active:
+				var wing := Vector2(span.x * 0.85, 0)
+				for sign_value: float in [-1.0, 1.0]:
+					var section := center + Vector2(0, span.y * sign_value * inset)
+					AttackTextures.draw_strip(self, AttackTextures.EMBER, section - wing * sign_value, section + wing * sign_value,
+						minf(27.0, span.y * 0.77), Color(1.0, 0.91, 0.88, fade * 0.75))
+		_:
+			var radius := float(hazard.get("radius", 0.0))
+			var inner := float(hazard.get("inner_radius", 0.0))
+			var angle := float(hazard.get("half_angle", PI))
+			if id == &"field_sweep" and active:
+				# The moving bident carries the bright ribbon. The floor only marks
+				# the tail end of the settled damage area.
+				edge.a *= 0.29
+				fill.a *= 0.42
+			if id == &"rookie_pulse" and hazard.has("front"):
+				radius = float(hazard["front"])
+				inner = maxf(0.0, radius - 0.036)
+			_draw_hostile_band(at, axis, angle, inner, radius, fill, edge)
+			if id == &"field_sweep" and active:
+				_draw_hades_shear(at, axis, angle, radius, progress, 1.0)
+			elif id == &"magnetic_pull" and (active or warning > 0.42):
+				var collector := _enemy_emitter(hazard, at)
+				_draw_magnetic_streams(at, collector, axis, angle, radius, progress if active else warning, active)
+			elif active and id in [&"aftershock", &"marked_jump", &"rookie_pulse", &"directional_guard", &"hit_counter", &"attack_echo"]:
+				var ink := AttackTextures.SHALE if id != &"attack_echo" else AttackTextures.VIOLET
+				_draw_ground_break(at, axis, angle, inner, radius, progress, ink)
+
+
+func _draw_hades_shear(at: Vector2, axis: Vector2, half_angle: float, radius: float, time: float, opacity: float) -> void:
+	var center := ActorViewScript.local_to_world(at)
+	var head := lerpf(0.61, 1.0, smoothstep(0.0, 0.82, time))
+	var tail := maxf(0.0, head - lerpf(0.47, 0.77, time))
+	var previous := PackedVector2Array()
+	var previous_weight := 0.0
+	const SEGMENTS := 21
+	for i in range(SEGMENTS + 1):
+		var phase := float(i) / SEGMENTS
+		var angle := lerpf(half_angle, -half_angle, lerpf(tail, head, phase))
+		var ray := axis.rotated(angle)
+		var outer := _z1_hazard_endpoint(at, ray, radius)
+		var width := (0.066 + 0.065 * sin(phase * PI)) * G41RuntimeLayout.ROOM_RECT.size.x
+		var reach := center.distance_to(outer)
+		var cuts := PackedVector2Array([outer, outer.move_toward(center, minf(width, reach * 0.80))])
+		var weight := opacity * lerpf(0.33, 1.0, pow(phase, 0.74))
+		if i > 0 and reach > 9.0 and center.distance_to(previous[1]) > 2.0 and previous[0].distance_to(outer) < 21.0 and absf((outer - previous[0]).cross(previous[1] - previous[0])) > 0.01:
+			var u0 := float(i - 1) / SEGMENTS
+			draw_polygon(PackedVector2Array([previous[0], cuts[0], cuts[1], previous[1]]),
+				PackedColorArray([Color(1, 1, 1, previous_weight), Color(1, 1, 1, weight),
+					Color(1, 1, 1, weight), Color(1, 1, 1, previous_weight)]),
+				PackedVector2Array([Vector2(u0, 0), Vector2(phase, 0), Vector2(phase, 1), Vector2(u0, 1)]), AttackTextures.EMBER)
+		previous = cuts
+		previous_weight = weight
+
+
+func _enemy_emitter(hazard: Dictionary, fallback: Vector2, axis: Vector2 = Vector2.ZERO) -> Vector2:
+	if combat_art != null:
+		var port: Vector2 = combat_art.emitter_picture(String(hazard.get("owner_id", "")), axis)
+		if port.is_finite():
+			return port
+	return ActorViewScript.local_to_world(fallback)
+
+
+func _draw_electrical_attack(hazard: Dictionary, behavior: StringName) -> void:
+	var color := EnemyPalette.cue(behavior)
+	var active := StringName(hazard["phase"]) == &"active"
+	var duration := float(hazard["active_seconds"] if active else hazard["warning_seconds"])
+	var left := float(hazard["remaining"] if active else hazard["warning_remaining"])
+	var age := maxf(0.0, duration - left)
+	var strength := smoothstep(0.0, 0.075, age + 0.012) * smoothstep(0.0, 0.16, left) if active else lerpf(0.31, 0.70, smoothstep(0.0, duration, age))
+	var from := Vector2(hazard["origin"])
+	var to := Vector2(hazard["endpoint"])
+	if from.distance_squared_to(to) <= 0.000009:
+		return
+	var end := ActorViewScript.local_to_world(to)
+	if behavior == &"four_way_laser":
+		var direction := from.direction_to(to)
+		var port := _enemy_emitter(hazard, from, direction)
+		var offset := Vector2(direction.y, -direction.x).dot(Vector2(0.0, 0.5))
+		var phase := age * (2.65 if active else 1.32) + direction.angle() / TAU
+		_draw_current_arm(port, end, color, phase, strength, active, false, offset)
+		return
+	var owner_local := from.lerp(to, 0.5)
+	for enemy: Dictionary in combat_snapshot.get("enemies", []):
+		if enemy.get("enemy_id") == hazard.get("owner_id"):
+			owner_local = Vector2(enemy["pos"])
+			break
+	var knot := Geometry2D.get_closest_point_to_segment(owner_local + Vector2(hazard["direction"]) * 0.15, from, to)
+	var joint := ActorViewScript.local_to_world(knot)
+	var start := ActorViewScript.local_to_world(from)
+	var reel := _enemy_emitter(hazard, owner_local)
+	var cable_width := 4.3
+	var cable := PackedVector2Array()
+	var side := reel.direction_to(joint).orthogonal()
+	for i in range(10):
+		var t := float(i) / 9.0
+		var sag := sin(PI * t) * (7.0 + 2.9 * sin(age * 13.0))
+		cable.append(reel.lerp(joint, t) + side * sag)
+	draw_polyline(cable, Color("#352322"), cable_width + 2.2, true)
+	draw_polyline(cable, Color("#885d4c", 0.95), cable_width * 0.68, true)
+	var delivery := fposmod(age * (3.15 if active else 1.68), 1.0) * 9.0
+	var index := mini(8, floori(delivery))
+	var carrier := cable[index].lerp(cable[index + 1], delivery - index)
+	draw_line(carrier, carrier.move_toward(cable[index + 1], 6.5), Color(color, strength), 2.4, true)
+	var bracket := PackedVector2Array([joint + Vector2(0, -5), joint + Vector2(7, 0), joint + Vector2(0, 5), joint + Vector2(-7, 0)])
+	draw_colored_polygon(bracket, Color("#59403a"))
+	draw_line(joint - Vector2(3, 0), joint + Vector2(3, 0), Color(color, strength), 2.6, true)
+	_draw_current_arm(joint, start, color, age * 2.50 + 0.38, strength, active, true, -1.0)
+	_draw_current_arm(joint, end, color, age * 2.56, strength, active, true, 1.0)
+
+
+func _draw_current_arm(start: Vector2, finish: Vector2, color: Color, phase: float, strength: float, active: bool, grounded: bool, handedness: float) -> void:
+	var length := start.distance_to(finish)
+	if length <= 2.0:
+		return
+	var axis := start.direction_to(finish)
+	var normal := axis.orthogonal()
+	var trace := Color("#563b30", 0.97) if grounded else Color(color, strength * 0.32)
+	draw_line(start, finish, Color("#37282a", 0.80) if grounded else Color(color, strength * 0.15), 6.0, true)
+	draw_line(start, finish, trace, 2.7 if grounded else 1.65, true)
+	var count := clampi(int(length / 27.0), 1, 5)
+	var width := minf(25.0 if grounded else 32.0, length * 0.38)
+	var core := color.lerp(Color("#fff0cf"), 0.23 if grounded else 0.62)
+	for i in count:
+		var step := fposmod(phase + float(i) / count, 1.0)
+		var peak := smoothstep(0.02, 0.13, step) * (1.0 - smoothstep(0.84, 1.0, step))
+		var light := peak * strength
+		var head := start.lerp(finish, step)
+		var tail := head.move_toward(start, width)
+		var delta := tail.distance_to(head)
+		var snap := sin(phase * TAU * 2.0 + float(i) * 2.7 + handedness) * (3.7 if grounded else 2.2)
+		var bent := PackedVector2Array([tail, tail + axis * delta * 0.37 + normal * snap,
+			tail + axis * delta * 0.68 - normal * snap * 0.61, head])
+		draw_polyline(bent, Color(color, light * 0.59), 5.6 if active else 3.0, true)
+		draw_polyline(bent, Color(core, light), 2.0 if active else 1.3, true)
+		if active and step > 0.82:
+			var burst := smoothstep(0.82, 0.99, step) * strength
+			for sign_value: float in [-1.0, 1.0]:
+				draw_line(finish - axis * 1.0, finish - axis * 8.0 + normal * sign_value * 6.2,
+					Color(core, burst * 0.73), 1.8, true)
+
+
+func _draw_magnetic_streams(at: Vector2, collector: Vector2, axis: Vector2, angle: float, radius: float, time: float, active: bool) -> void:
+	var center := ActorViewScript.local_to_world(at)
+	for i in range(5):
+		var ray := axis.rotated(lerpf(-angle * 0.78, angle * 0.78, float(i) * 0.25))
+		var edge := _z1_hazard_endpoint(at, ray, radius * 0.97)
+		var cycle := fposmod(time * 1.9 + absf(float(i) - 2.0) * 0.17, 1.0)
+		var leading := lerpf(0.68, 0.12, cycle)
+		var trailing := minf(0.99, leading + 0.45)
+		var visibility := smoothstep(0.0, 0.16, cycle) * (1.0 - smoothstep(0.70, 1.0, cycle))
+		var stripe := minf(31.0, center.distance_to(edge) * 0.19)
+		var opacity := (0.84 if active else 0.40) * visibility
+		AttackTextures.draw_strip(self, AttackTextures.VIOLET, collector.lerp(edge, trailing), collector.lerp(edge, leading), stripe,
+			Color(0.90, 0.91, 0.97, opacity))
+
+
+func _draw_ground_break(at: Vector2, axis: Vector2, angle: float, inner: float, radius: float, time: float, ink: Texture2D) -> void:
+	if radius <= 0.008:
+		return
+	var center := ActorViewScript.local_to_world(at)
+	var spread := 7 if angle >= PI - 0.01 else 5
+	var opacity := 1.0 - smoothstep(0.35, 1.0, time)
+	for i in spread:
+		var ray := axis.rotated(lerpf(-angle, angle, (float(i) + 0.37) / spread))
+		var reach := lerpf(maxf(inner, radius * 0.39), radius, minf(1.0, time * 1.6 + (i % 3) * 0.18))
+		var tip := _z1_hazard_endpoint(at, ray, reach)
+		var start := center.move_toward(tip, maxf(inner, reach - 0.085) * G41RuntimeLayout.ROOM_RECT.size.x)
+		var width := minf(32.0 + (i % 3) * 5.0, center.distance_to(tip) * 0.46)
+		AttackTextures.draw_strip(self, ink, start, tip, width, Color(1, 1, 1, opacity * 0.83))
+
+
+func _draw_hostile_line(from: Vector2, target: Vector2, radius: float, fill: Color, edge: Color, progress: float, active: bool, ink: Texture2D) -> void:
+	var reach := from.distance_to(target)
+	if reach < 0.002:
+		return
+	var start := ActorViewScript.local_to_world(from)
+	var finish := _z1_hazard_endpoint(from, from.direction_to(target), reach)
+	var length := start.distance_to(finish)
+	if length < 2.0:
+		return
+	var front := start.direction_to(finish)
+	var side := front.orthogonal()
+	var span := radius * G41RuntimeLayout.ROOM_RECT.size.x
+	# Fade the width toward the ends, then carry a thin accent along the same
+	# centerline used by the combat hazard.
+	var shoulders := side * span
+	draw_colored_polygon(PackedVector2Array([
+		start, start.lerp(finish, 0.09) - shoulders, finish.lerp(start, 0.05) - shoulders,
+		finish, finish.lerp(start, 0.05) + shoulders, start.lerp(finish, 0.09) + shoulders,
+	]), fill)
+	var streak := start.lerp(finish, lerpf(0.03, 0.91, progress))
+	var tuft := minf(length * 0.16, 26.0)
+	draw_line(start, finish, Color(edge, edge.a * 0.30), 1.8, true)
+	var streak_end := streak.move_toward(finish, tuft)
+	draw_polygon(PackedVector2Array([streak, streak_end - side * span * 0.57,
+		streak_end, streak_end + side * span * 0.57]), PackedColorArray([
+		Color(edge, 0.0), Color(edge, edge.a * 0.33), edge, Color(edge, edge.a * 0.33),
+	]))
+	if active:
+		draw_line(streak, streak_end, edge, 2.8, true)
+		var travel := smoothstep(0.0, 0.42, progress)
+		var endpoint := start.lerp(finish, lerpf(0.53, 1.0, travel))
+		var tail := start.lerp(endpoint, smoothstep(0.26, 1.0, progress) * 0.45)
+		AttackTextures.draw_strip(self, ink, tail, endpoint, maxf(14.0, minf(54.0, span * 1.97 + 9.0)),
+			Color(1, 1, 1, 0.97 * (1.0 - smoothstep(0.62, 1.0, progress))))
+
+
+func _draw_hostile_band(origin_local: Vector2, axis: Vector2, half_angle: float, inner: float, outer: float, fill: Color, edge: Color) -> void:
+	if outer <= 0.001 or outer <= inner:
+		return
+	var origin := ActorViewScript.local_to_world(origin_local)
+	var angle := axis.angle()
+	var count := 40 if half_angle >= PI - 0.01 else 24
+	var previous := _z1_hazard_endpoint(origin_local, Vector2.from_angle(angle - half_angle), outer)
+	var inner_pixels := G41RuntimeLayout.local_size_to_world(Vector2.ONE * inner).x
+	var outer_pixels := G41RuntimeLayout.local_size_to_world(Vector2.ONE * outer).x
+	for i in range(1, count + 1):
+		var t := float(i) / count
+		var point := _z1_hazard_endpoint(origin_local, Vector2.from_angle(angle + lerpf(-half_angle, half_angle, t)), outer)
+		var previous_range := origin.distance_to(previous)
+		var next_range := origin.distance_to(point)
+		var a := previous
+		var b := point
+		if absf(previous_range - next_range) > 7.0:
+			var limit := minf(previous_range, next_range)
+			a = origin.move_toward(previous, limit)
+			b = origin.move_toward(point, limit)
+		if absf((a - origin).cross(b - origin)) > 0.02 and minf(origin.distance_to(a), origin.distance_to(b)) > inner_pixels + 0.06:
+			var a_inner := origin.move_toward(a, inner_pixels)
+			var b_inner := origin.move_toward(b, inner_pixels)
+			var fade_color := Color(fill, fill.a * (0.12 if inner <= 0.0 else 0.55))
+			if inner <= 0.0:
+				draw_polygon(PackedVector2Array([origin, a, b]), PackedColorArray([fade_color, fill, fill]))
+			else:
+				draw_polygon(PackedVector2Array([a_inner, a, b, b_inner]), PackedColorArray([fade_color, fill, fill, fade_color]))
+			if previous_range > outer_pixels - 1.1 and next_range > outer_pixels - 1.1:
+				draw_line(a, b, edge, 2.1, true)
+		previous = point
+
+
+func _draw_rank_hazard(hazard: Dictionary) -> void:
+	var at := Vector2(hazard["origin"])
+	var axis := Vector2(hazard["direction"]).normalized()
+	var active := StringName(hazard["phase"]) == &"active"
+	var attack_progress := clampf(1.0 - float(hazard["remaining"]) / float(hazard.get("active_seconds", 0.2)), 0.0, 1.0)
+	var warning_progress := clampf(1.0 - float(hazard["warning_remaining"]) / float(hazard.get("warning_seconds", 0.8)), 0.0, 1.0)
+	if hazard["behavior_id"] == &"field_rush":
+		_draw_rush_warning(hazard, warning_progress, attack_progress if active else 0.0)
+		return
+	var release_fade := 1.0 - smoothstep(0.62, 1.0, attack_progress)
+	var polygon := PackedVector2Array()
+	match StringName(hazard["shape"]):
+		&"line":
+			var end := Vector2(hazard["endpoint"])
+			if at.distance_squared_to(end) < 0.00001:
+				return
+			var wing := axis.orthogonal() * float(hazard["half_width"])
+			for p: Vector2 in [at - wing, at.lerp(end, 0.83) - wing, end, at.lerp(end, 0.83) + wing, at + wing]:
+				polygon.append(ActorViewScript.local_to_world(p))
+		_:
+			var radius := float(hazard["radius"])
+			polygon = _clipped_radial_outline(at, radius, 32)
+			if active:
+				for i in range(9):
+					var d := Vector2.from_angle(i * TAU / 9.0 + sin(i * 3.0) * 0.18)
+					var stop := _z1_hazard_endpoint(at, d, radius * (0.58 + 0.42 * attack_progress))
+					var local_end := (stop - G41RuntimeLayout.ROOM_RECT.position) / G41RuntimeLayout.ROOM_RECT.size
+					_draw_rank_strip(at + d * radius * 0.11, local_end, d.orthogonal() * 0.026, RANK_CRACK_TEXTURE, Color(1, 0.92, 0.64, release_fade))
+	if polygon.size() < 3:
+		return
+	var bounds := Rect2(polygon[0], Vector2.ZERO)
+	for p: Vector2 in polygon:
+		bounds = bounds.expand(p)
+	var coords := PackedVector2Array()
+	for p: Vector2 in polygon:
+		coords.append((p - bounds.position) / bounds.size.max(Vector2.ONE))
+	var tint := Color(1.0, 0.69, 0.31, lerpf(0.16, 0.38, warning_progress) if not active else 0.38 * (1.0 - smoothstep(0.0, 0.68, attack_progress)))
+	draw_polygon(polygon, PackedColorArray([tint]), coords, RANK_WARNING_TEXTURE)
+
+
+func _draw_rush_warning(hazard: Dictionary, warning_progress: float, attack_progress: float) -> void:
+	var opacity := 1.0 - smoothstep(0.0, 0.27, attack_progress)
+	if opacity <= 0.001:
+		return
+	var floor_bounds := WorldObjectProjectionScript.room_floor_interior()
+	if b_room_view != null and b_room_view.visible:
+		# The front wall cap projects over the floor in the voxel room plate.
+		floor_bounds.size.y -= WorldObjectProjectionScript.VOXEL_FRONT_PROP_INSET
+	var from := Vector2(hazard["origin"])
+	var to := Vector2(hazard["endpoint"])
+	# The simulated endpoint already accounts for cover and the charge width.
+	# Clip the centerline to the visible ground too, especially at door mouths.
+	var entry := CombatSimulationScript.first_rect_hit_fraction(from, to, [floor_bounds])
+	var exit := CombatSimulationScript.first_rect_hit_fraction(to, from, [floor_bounds])
+	if entry + exit >= 1.0:
+		return
+	var start := ActorViewScript.local_to_world(from.lerp(to, entry))
+	var finish := ActorViewScript.local_to_world(from.lerp(to, 1.0 - exit))
+	var length := start.distance_to(finish)
+	if length < 1.0:
+		return
+	var forward := start.direction_to(finish)
+	var side := forward.orthogonal()
+	var width := G41RuntimeLayout.local_size_to_world(Vector2.ONE * float(hazard["half_width"])).x
+	var inset := minf(width * 0.18, length * 0.16)
+	var lane := PackedVector2Array([
+		start - side * (width - inset), start + forward * inset - side * width,
+		finish - forward * inset - side * width, finish - side * (width - inset),
+		finish + side * (width - inset), finish - forward * inset + side * width,
+		start + forward * inset + side * width, start + side * (width - inset),
+	])
+	var upper := ActorViewScript.local_to_world(floor_bounds.position)
+	var lower := ActorViewScript.local_to_world(floor_bounds.end)
+	var floor_outline := PackedVector2Array([upper, Vector2(lower.x, upper.y), lower, Vector2(upper.x, lower.y)])
+	var clipped := Geometry2D.intersect_polygons(lane, floor_outline)
+	if clipped.is_empty() or clipped[0].size() < 3:
+		return
+	var area: PackedVector2Array = clipped[0]
+	var still := Art24MotionSettingsScript.reduce_motion_enabled()
+	var ready := 0.46 if still else smoothstep(0.40, 0.99, warning_progress)
+	draw_colored_polygon(area, Color(Color("#9f321f"), opacity * lerpf(0.23, 0.41, ready)))
+	var uv := PackedVector2Array()
+	for point in area:
+		var along := (point - start).dot(forward) / length
+		var across := 0.5 + (point - start).dot(side) / (2.0 * width)
+		uv.append(Vector2(across, along))
+	draw_polygon(area, PackedColorArray([Color(1.0, 0.53, 0.37, 0.42 * opacity)]), uv, RANK_WARNING_TEXTURE)
+	area.append(area[0])
+	draw_polyline(area, Color(Color("#54251d"), opacity * 0.81), 6.0, true)
+	draw_polyline(area, Color(Color("#ff783b"), opacity * lerpf(0.76, 1.0, ready)), 3.0, true)
+	var world_floor := Rect2(upper, lower - upper).grow(0.001)
+	for sign_value: float in [-1.0, 1.0]:
+		var rail := side * sign_value * (width - 0.8)
+		var sweep := 0.49 if still else lerpf(0.10, 0.78, warning_progress)
+		var glint := PackedVector2Array([
+			(start.lerp(finish, sweep) + rail).clamp(upper, lower),
+			(start.lerp(finish, sweep + 0.08) + rail - side * sign_value * 2.3).clamp(upper, lower),
+			(start.lerp(finish, sweep + 0.17) + rail).clamp(upper, lower),
+		])
+		if absf((glint[1] - glint[0]).cross(glint[2] - glint[0])) > 0.001:
+			draw_polygon(glint, PackedColorArray([
+				Color(Color("#ff803f"), 0.02),
+				Color(Color("#ffe3ad"), opacity * lerpf(0.70, 1.0, ready)),
+				Color(Color("#ff8c56"), 0.05),
+			]))
+	var marker_count := 3 if length >= 98.0 else (2 if length >= 57.0 else 1)
+	for index in marker_count:
+		var progress := float(index + 1) / float(marker_count + 1)
+		var center := start.lerp(finish, progress)
+		var tip := center + forward * minf(width * 0.31, length * 0.09)
+		var half_span := width * 0.56
+		var left := center - side * half_span
+		var right := center + side * half_span
+		if not (world_floor.has_point(left) and world_floor.has_point(right) and world_floor.has_point(tip)):
+			continue
+		var sweep := 1.0 - smoothstep(0.0, 0.36, absf(warning_progress - progress))
+		var emphasis := ready if still else maxf(ready * 0.55, sweep * 0.72)
+		var chevron := PackedVector2Array([left, tip, right])
+		draw_polyline(chevron, Color(Color("#601c15"), 0.74 * opacity), 6.0, true)
+		draw_polyline(chevron, Color(Color("#ff9a58"), opacity * lerpf(0.52, 1.0, emphasis)), 3.0, true)
+		var fleck := center - forward * minf(9.0, length * 0.06) + side * width * (0.72 if index % 2 == 0 else -0.72)
+		if world_floor.has_point(fleck) and world_floor.has_point(fleck + forward * 4.0):
+			draw_line(fleck, fleck + forward * 4.0, Color(Color("#ffbf7f"), opacity * (0.28 + 0.58 * emphasis)), 2.2, true)
+	var cap := finish - forward * minf(width * 0.26, length * 0.12)
+	var cap_width := side * width * 0.53
+	draw_line((cap - cap_width).clamp(upper, lower), (cap + cap_width).clamp(upper, lower),
+		Color(Color("#ffe1b1"), opacity * lerpf(0.44, 1.0, ready)), 2.5, true)
+
+
+func _draw_rank_strip(a: Vector2, b: Vector2, offset: Vector2, tex: Texture2D, tint: Color) -> void:
+	if a.distance_squared_to(b) <= 0.00001:
+		return
+	var quad := PackedVector2Array()
+	for p: Vector2 in [a - offset, b - offset, b + offset, a + offset]:
+		quad.append(ActorViewScript.local_to_world(p))
+	draw_polygon(quad, PackedColorArray([tint]), PackedVector2Array([Vector2.ZERO, Vector2.RIGHT, Vector2.ONE, Vector2.DOWN]), tex)
 
 
 func _z1_hazard_endpoint(origin_local: Vector2, direction: Vector2, distance: float) -> Vector2:
@@ -1985,34 +2400,9 @@ func _draw_enemy_melee_geometry() -> void:
 		if radius_local <= 0.0:
 			continue
 		var center_local := Vector2(enemy.get("pos", Vector2.ZERO))
-		var samples := _clipped_radial_samples(center_local, radius_local, 64)
-		var outline_points := PackedVector2Array()
-		for sample in samples:
-			outline_points.append(Vector2((sample as Dictionary).get("world_point", Vector2.ZERO)))
-		if outline_points.size() < 3:
-			continue
-		var fill := Color(0.92, 0.18, 0.06, 0.035 if state == &"warning" else 0.12)
-		var outline := Color(1.0, 0.52, 0.18, 0.78 if state == &"warning" else 0.96)
-		draw_colored_polygon(outline_points, fill)
-		# Only draw the real outer danger perimeter. Closing the clipped polygon
-		# drew obstacle intersections as hard L-shaped debug lines across the
-		# floor. Missing perimeter segments now communicate that the altar
-		# blocks the attack without fabricating an internal boundary.
-		for index in range(samples.size()):
-			var next_index := (index + 1) % samples.size()
-			var current := samples[index] as Dictionary
-			var following := samples[next_index] as Dictionary
-			if bool(current.get("blocked", false)) or bool(following.get("blocked", false)):
-				continue
-			if state == &"warning" and int(index / 3) % 2 == 1:
-				continue
-			draw_line(
-				Vector2(current.get("world_point", Vector2.ZERO)),
-				Vector2(following.get("world_point", Vector2.ZERO)),
-				outline,
-				1.6 if state == &"warning" else 2.4,
-				true
-			)
+		var soon := 0.80 if state == &"active" else 0.46
+		_draw_hostile_band(center_local, Vector2.RIGHT, PI, 0.0, radius_local,
+			Color(Color("#a8c85d"), 0.12 * soon), Color(Color("#d7e696"), soon))
 
 
 func _clipped_radial_outline(center: Vector2, radius: float, segment_count: int) -> PackedVector2Array:

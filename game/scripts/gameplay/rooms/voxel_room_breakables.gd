@@ -1,4 +1,6 @@
 extends RefCounted
+
+const FOOT_CLEARANCE := 0.018
 ## Room-local smashable footprints. Slots stay off doors and floor loot lanes.
 
 const RoomProjection := preload("res://scripts/gameplay/runtime/g41_world_object_projection.gd")

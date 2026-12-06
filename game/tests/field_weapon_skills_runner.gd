@@ -94,7 +94,9 @@ func _test_production_route() -> void:
 	await _frames(4)
 	var weapon_panel: Control = run.get("run_surface").weapon_panel
 	_check(weapon_panel.get_node("Details/WeaponActions/WeaponSkill").text.contains("穿甲点射"), "live weapon panel advertises the equipped skill")
-	_check(weapon_panel.get_global_rect().end.y <= run.get("run_surface").room_title_label.get_global_rect().position.y, "skill trait does not overlap the room title")
+	var panel_bounds := weapon_panel.get_global_rect()
+	var room_title := run.get("run_surface").room_title_label as Label
+	_check(root.get_visible_rect().encloses(panel_bounds) and not panel_bounds.intersects(room_title.get_global_rect()), "weapon panel fits on screen and clears the room title")
 	var prior := int(runtime.field_weapons.magazines.rifle)
 	_check(InputProfile.event_pressed(_skill_key(true), &"weapon_skill"), "K is registered as the semantic weapon skill input")
 	_check(not bool(run.call("_gameplay_input_blocked")), "field keyboard starts in an actionable room (%s/%s)" % [run.get("screen_state"), run.get("run_context").mode])
@@ -223,4 +225,3 @@ func _check(condition: bool, label: String) -> void:
 	checks += 1
 	if not condition:
 		failures.append(label)
-

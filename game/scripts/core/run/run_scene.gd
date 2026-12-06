@@ -421,8 +421,10 @@ func _update_combat_art(delta: float, snapshot: Dictionary) -> void:
 	_sync_breakable_props()
 	for id in room_runtime_view.enemy_views:
 		var view = room_runtime_view.enemy_views[id]
+		var fallback_art: bool = id not in combat_art.enemies or view.hp <= 0
+		if is_instance_valid(view.placeholder_polygon) and not is_instance_valid(view.art_sprite):
+			view.placeholder_polygon.visible = fallback_art and view.hp > 0
 		if is_instance_valid(view.art_sprite):
-			var fallback_art: bool = id not in combat_art.enemies or view.hp <= 0
 			view.art_sprite.self_modulate.a = 1.0 if fallback_art else 0.0
 	for id in room_runtime_view.projectile_views:
 		var view := room_runtime_view.projectile_views[id] as CanvasItem
@@ -546,7 +548,9 @@ func _handle_run_action_input(event: InputEvent) -> bool:
 			return true
 		RunSceneInputRouterScript.ACTION_FIGHT:
 			if event is InputEventMouseButton:
-				if in_run_runtime == null or (not in_run_runtime.has_active_combat() and not _can_field_swing()):
+				if in_run_runtime == null:
+					return false
+				if not in_run_runtime.has_active_combat() and (combat_art == null or run_context.mode == &"tutorial"):
 					return false
 				if not _pointer_targets_playfield(event as InputEventMouseButton):
 					return false
@@ -697,6 +701,7 @@ func _build_playfield_visuals() -> void:
 		room_runtime_view.combat_art = combat_art
 		var sprite := player_controller.get_node("Sprite") as Sprite2D
 		sprite.self_modulate.a = 0.0
+		player_controller.get_node("GroundShadow").hide()
 	_suppress_runtime_scene_labels()
 
 

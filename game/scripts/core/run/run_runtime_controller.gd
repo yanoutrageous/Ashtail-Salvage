@@ -1,6 +1,7 @@
 extends RefCounted
 class_name RunRuntimeController
 
+const FieldWeapons := preload("res://scripts/gameplay/combat/field_weapons.gd")
 const CommandBusScript := preload("res://scripts/core/command/command_bus.gd")
 const G41InRunRuntimeScript := preload("res://scripts/core/run/g41_in_run_runtime.gd")
 const RunContextScript := preload("res://scripts/core/run/run_context.gd")
@@ -876,6 +877,10 @@ func _finalize_start(result: Dictionary, room_resolver: RoomResolver) -> void:
 	else:
 		context.shield += RunInventory.claim_departure_shield(context.asset_ledger, str(context.run_id))
 	in_run_runtime.reset()
+	if meta_progress_adapter != null:
+		var departure := StringName(meta_progress_adapter.data.get("departure_weapon", "axe"))
+		if FieldWeapons.available_to(departure, meta_progress_adapter.data.get("unlocked_weapon_ids", [])):
+			in_run_runtime.field_weapons["selected"] = departure
 	var entered := _enter_room_after_start(room_resolver)
 	if not entered.get("ok", false):
 		result.merge(entered, true)
