@@ -26,7 +26,6 @@ const REDUNDANT_ENCOUNTER_OPTION_IDS := [&"search", &"open_chest", &"attack_basi
 const EVENT_MODAL_ENCOUNTER_TYPES := [&"trader", &"dice", &"altar", &"trap"]
 const FOCUSED_MODAL_IDS := [
 	&"event",
-	&"flag_entry_confirm",
 	&"loot_result",
 	&"extract_confirm",
 	&"combat_flee_confirm",
@@ -65,7 +64,6 @@ var run_game_stage_root: Control
 var run_room_viewport_root: Control
 var run_left_info_rail_root: Control
 var run_top_right_status_root: Control
-var compact_bag_button: Button
 var run_floating_info_root: Control
 var run_interaction_prompt_root: Control
 var run_action_overlay_root: Control
@@ -114,6 +112,8 @@ var backpack_detail_label: Label
 var backpack_capacity_label: Label
 var backpack_supplies_header: Label
 var backpack_tools_header: Label
+var docket_panel: PanelContainer
+var docket_progress: Label
 var room_title_label: Label
 var room_body_label: Label
 var room_description_scroll: ScrollContainer
@@ -123,6 +123,7 @@ var player_tag_label: Label
 var encounter_title_label: Label
 var encounter_body_label: Label
 var encounter_result_label: Label
+var first_recovery_drill := false
 var resource_label: Label
 var mine_risk_label: Label
 var right_title_label: Label
@@ -148,6 +149,7 @@ var current_map_dimensions := Vector2i.ZERO
 var current_protocol_level := 5
 var current_protocol_pressure := 0.0
 var command_feedback_time_remaining := 0.0
+var bag_shortcut: Button
 var built := false
 var current_layout_profile: Dictionary = {}
 var ui_scale_factor := 1.0
@@ -182,7 +184,8 @@ func build() -> void:
 	left_backdrop.add_theme_stylebox_override("panel", _panel_style(Color(0.006, 0.014, 0.016, 0.72), PresentationTheme.color_for_key(&"ui.accent"), 2))
 	Art10UISkinKitScript.apply_panel(left_backdrop, &"deep")
 	left_rail_art = _add_vector_frame("Art21RunLeftInfoRail", RunVectorSkin.RAIL)
-	left_rail_art.draw_center = false
+	left_rail_art.add_to_group(&"run_popup_exclusion")
+	left_rail_art.draw_center = true
 	center_backdrop = _add_panel("RunRoomSignalPanel", Color(0.006, 0.012, 0.014, 0.10), PresentationTheme.color_for_key(&"mini.normal"))
 	center_backdrop.add_theme_stylebox_override("panel", _panel_style(Color(0.006, 0.012, 0.014, 0.10), PresentationTheme.color_for_key(&"mini.normal"), 1))
 	room_background_layer = _add_texture_rect_from_ref("RunRoomBackgroundFill", _room_background_ref(&"Normal"), 1.0)
@@ -277,7 +280,32 @@ func build() -> void:
 	minimap_panel.open_map_requested.connect(func() -> void: map_requested.emit(&"surface_minimap"))
 	add_child(minimap_panel)
 
-	room_title_label = _add_label("RunRoomTitle", "当前房间", 22, PresentationTheme.color_for_key(&"ui.accent"))
+	docket_panel = PanelContainer.new()
+	docket_panel.name = "RoomCommissionCard"
+	docket_panel.mouse_filter = Control.MOUSE_FILTER_PASS
+	docket_panel.add_to_group(&"run_popup_exclusion")
+	docket_panel.add_theme_stylebox_override("panel", RunVectorSkin.frame(RunVectorSkin.PANEL, Vector4(12, 7, 10, 7)))
+	add_child(docket_panel)
+	var docket_row := HBoxContainer.new()
+	docket_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	docket_row.add_theme_constant_override("separation", 10)
+	docket_panel.add_child(docket_row)
+	RunVectorSkin.emblem(docket_row, preload("res://assets/ui/salvage_skin/contract.png"), 28)
+	var docket_lines := VBoxContainer.new()
+	docket_lines.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	docket_lines.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	docket_lines.add_theme_constant_override("separation", 1)
+	docket_row.add_child(docket_lines)
+	room_title_label = Label.new()
+	room_title_label.name = "RunRoomTitle"
+	room_title_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	docket_lines.add_child(room_title_label)
+	docket_progress = Label.new()
+	docket_progress.name = "CommissionProgress"
+	docket_progress.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	docket_progress.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	docket_progress.add_theme_color_override("font_color", Color("#f3dfad"))
+	docket_lines.add_child(docket_progress)
 	room_body_label = _add_label("RunRoomBody", "等待探索快照。", 13, PresentationTheme.text_color())
 	room_body_label.visible = false
 	objective_label = _add_label("RunObjectiveLine", "目标：等待输入。", 13, PresentationTheme.color_for_key(&"ui.warning"))
@@ -319,6 +347,7 @@ func build() -> void:
 
 	right_title_label = _add_label("RunProtocolTitle", "协议状态", 18, PresentationTheme.color_for_key(&"ui.warning"))
 	right_body_label = _add_label("RunProtocolBody", "协议：--\n压力：--\n危险：--", 13, PresentationTheme.text_color())
+	right_body_label.mouse_filter = Control.MOUSE_FILTER_PASS
 	event_label = _add_label("RunEventStatus", "事件：无待处理事件。", 13, PresentationTheme.text_color())
 	reward_label = _add_label("RunRewardSummary", "奖励：等待记录。", 12, PresentationTheme.color_for_key(&"ui.muted"))
 	reward_label.visible = false
@@ -329,9 +358,9 @@ func build() -> void:
 	command_feedback_art = _add_texture_rect_from_ref("RunCommandFeedbackArt", Art21UIPlacementContractScript.component_ref(&"art21r2.modal.section.panel", &"ui.art19.bar.summary_dark"), 0.94)
 	command_feedback_art.stretch_mode = TextureRect.STRETCH_SCALE
 	command_feedback_label = _add_label("RunCommandFeedback", "等待行动。", 13, PresentationTheme.color_for_key(&"ui.accent"))
-	command_feedback_label.autowrap_mode = TextServer.AUTOWRAP_OFF
-	command_feedback_label.clip_text = true
-	command_feedback_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	command_feedback_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	command_feedback_label.clip_text = false
+	command_feedback_label.text_overrun_behavior = TextServer.OVERRUN_NO_TRIMMING
 	command_feedback_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	command_feedback_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	command_feedback_label.add_theme_color_override("font_outline_color", Color(0.005, 0.01, 0.012, 0.98))
@@ -350,14 +379,16 @@ func build() -> void:
 	action_bar = HBoxContainer.new()
 	action_bar.name = "RunBottomActionButtons"
 	action_bar.add_theme_constant_override("separation", 3)
+	action_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(action_bar)
 	_add_action_button(&"interact", "搜索", func() -> void: interact_requested.emit())
-	_add_action_button(&"inventory", "背包", func() -> void: inventory_requested.emit())
 	_add_action_button(&"ground_loot", "拾取", func() -> void: ground_loot_requested.emit())
-	_add_action_button(&"map", "地图", func() -> void: map_requested.emit(&"surface_button"))
 	_add_action_button(&"combat", "攻击", func() -> void: combat_requested.emit())
 	_add_action_button(&"extract", "撤离", func() -> void: extract_requested.emit())
+	_add_action_button(&"inventory", "背包", func() -> void: inventory_requested.emit())
+	_add_action_button(&"map", "地图", func() -> void: map_requested.emit(&"surface_button"))
 	_add_action_button(&"pause", "菜单", func() -> void: pause_requested.emit())
+	bag_shortcut = action_buttons[&"inventory"]
 
 	hud = HUDScene.instantiate() as Hud
 	hud.name = "RunSurfaceHUD"
@@ -368,27 +399,15 @@ func build() -> void:
 	overlay_slot = _add_slot("RunOverlaySlot")
 	modal_slot = _add_slot("RunModalSlot")
 	weapon_panel = WeaponPanelScript.new()
+	weapon_panel.add_to_group(&"run_popup_exclusion")
 	weapon_panel.name = "RunWeaponPanel"
 	weapon_panel.weapon_requested.connect(func(weapon: StringName) -> void: field_weapon_requested.emit(weapon))
 	weapon_panel.reload_requested.connect(func() -> void: field_reload_requested.emit())
 	add_child(weapon_panel)
 	_apply_layer_order()
-	compact_bag_button = Button.new()
-	compact_bag_button.name = "CompactBackpackOpen"
-	compact_bag_button.icon = preload("res://assets/art24/ui/ue/ui_icon_backpack.png")
-	compact_bag_button.expand_icon = true
-	compact_bag_button.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-	compact_bag_button.add_theme_constant_override("icon_max_width", 30)
-	compact_bag_button.add_theme_color_override("icon_normal_color", Color("edce9e"))
-	compact_bag_button.pressed.connect(func() -> void: inventory_requested.emit())
-	compact_bag_button.tooltip_text = "打开作业包"
-	Art10UISkinKitScript.apply_button(compact_bag_button, &"secondary")
-	run_action_overlay_root.add_child(compact_bag_button)
-	backpack_scroll.reparent(run_action_overlay_root, false)
 	room_description_scroll = _wrap_text_scroll(room_body_label, "RunRoomBodyScroll")
 	command_feedback_scroll = _wrap_text_scroll(command_feedback_label, "RunCommandFeedbackScroll")
 	command_feedback_scroll.visible = false
-	_refresh_backpack_strip([])
 	_update_protocol_presentation(5, 0)
 
 
@@ -396,21 +415,36 @@ func _process(delta: float) -> void:
 	advance_command_feedback(delta)
 
 
+var _last_text_profile: Dictionary = {}
+var _text_styled := false
+
 func apply_surface_model(model: Dictionary) -> void:
 	if not built:
 		build()
+	first_recovery_drill = bool(model.get("first_recovery_drill", false))
 	var map_dimensions := Vector2i(model.get("map_dimensions", Vector2i.ZERO))
 	if current_map_dimensions != map_dimensions:
 		current_map_dimensions = map_dimensions
 		call_deferred("_reflow_backpack_content_layout")
-	scanner_title_label.text = "区域扫描图"
+	scanner_title_label.text = "地图   %d × %d" % [map_dimensions.x, map_dimensions.y] if map_dimensions.x > 0 else "地图"
 	scanner_legend_label.text = String(model.get("currency_text", _resource_lines(String(model.get("resource_summary", "")))))
 	_update_vitals(model)
-	scanner_detail_label.text = "作业包  %s 展开" % SemanticActionHintScript.current_binding_label(&"open_inventory")
-	_refresh_backpack_strip(model.get("backpack_items", []))
+	# Contents live in the inventory drawer. Show the capacity on its shortcut.
+	var pack := "战利品容量 %s / %s" % [model.get("backpack_used", 0), model.get("backpack_capacity", 100)]
 	backpack_capacity_label.text = "共享 %s/%s\n战利品 %s/%s" % [model.get("equipment_used", 0), model.get("equipment_capacity", 100), model.get("backpack_used", 0), model.get("backpack_capacity", 0)]
-	scanner_summary_label.text = "%d × %d · 展开详情" % [current_map_dimensions.x, current_map_dimensions.y] if current_map_dimensions.x > 0 and current_map_dimensions.y > 0 else "地图尚未公开"
-	room_title_label.text = String(model.get("room_title", "当前房间"))
+	minimap_panel.tooltip_text = "打开区域扫描图 · %s" % SemanticActionHintScript.current_binding_label(&"open_map")
+	var room_name := str(model.get("room_title", ""))
+	var commission := str(model.get("commission_text", "")).strip_edges()
+	var goal := str(model.get("current_objective", ""))
+	var special_room := room_name.contains("封门") or StringName(model.get("room_type", &"Normal")) not in [&"Normal", &"Spawn", &"Unknown"]
+	docket_panel.visible = special_room or not commission.is_empty()
+	if commission.is_empty():
+		room_title_label.text = room_name
+		docket_progress.text = goal
+	else:
+		room_title_label.text = (room_name + "  ·  " if special_room else "") + "委托 · 撤离交付"
+		docket_progress.text = commission.get_slice("\n", 0)
+	docket_panel.tooltip_text = "\n".join(PackedStringArray([room_name, goal, commission])).strip_edges()
 	var description_lines: Array[String] = []
 	# The first lines stay visible when the player increases the UI scale.
 	for text: String in [String(model.get("current_objective", "")), String(model.get("room_summary", "")), String(model.get("commission_text", ""))]:
@@ -451,9 +485,13 @@ func apply_surface_model(model: Dictionary) -> void:
 	var profile: Dictionary = model.get("layout_profile", {})
 	layout_label.text = ""
 	_apply_actions(action_data)
+	bag_shortcut.tooltip_text += "\n" + pack
 	_apply_encounter_section(model.get("encounter_section", {}))
-	_apply_art10_text_refresh()
-	_apply_ue_readability_tokens(profile)
+	if not _text_styled or _last_text_profile != profile:
+		_text_styled = true
+		_last_text_profile = profile.duplicate(true)
+		_apply_art10_text_refresh()
+		_apply_ue_readability_tokens(profile)
 	# Shared typography tokens intentionally reset title accents. Re-apply the
 	# protocol's authoritative level color after those generic tokens so room
 	# danger styling cannot replace it.
@@ -506,6 +544,9 @@ func apply_combat_attack_state(attack_input: Dictionary) -> void:
 	if attack_input.is_empty():
 		combat_button.modulate = Color.WHITE
 		combat_button.remove_meta("attack_cooldown_remaining")
+		combat_button.remove_meta("attack_ready")
+		combat_button.remove_meta("attack_buffer_window_open")
+		combat_button.tooltip_text = _action_guidance_text(action_guidance_data.get(&"combat", {}))
 		return
 	var ready := bool(attack_input.get("ready", false))
 	var buffer_window_open := bool(attack_input.get("buffer_window_open", false))
@@ -521,8 +562,7 @@ func apply_combat_attack_state(attack_input: Dictionary) -> void:
 		if ready or buffer_window_open
 		else Color(0.52, 0.56, 0.52, 0.86)
 	)
-	if cooldown_remaining > 0.0:
-		combat_button.tooltip_text = "攻击冷却 %.1f 秒" % cooldown_remaining
+	combat_button.tooltip_text = "攻击冷却 %.1f 秒" % cooldown_remaining if not ready and cooldown_remaining > 0.0 else _action_guidance_text(action_guidance_data.get(&"combat", {}))
 
 
 func _update_mine_risk_presentation(adjacent_value: Variant) -> void:
@@ -576,6 +616,7 @@ func apply_modal_visibility_policy(modal_id: StringName) -> void:
 	# explicit visibility prevents a re-shown status-card shell from surviving
 	# underneath a terminal result modal.
 	for status_node in [
+		status_card_art,
 		player_health_hud,
 		pressure_icon,
 		protocol_pressure_track,
@@ -601,7 +642,15 @@ func modal_visibility_snapshot() -> Dictionary:
 	}
 
 
+var _last_layout_input: Dictionary = {}
+var _last_layout_viewport := Vector2(-1, -1)
+
 func apply_layout_profile(profile: Dictionary) -> void:
+	var actual_view := get_viewport_rect().size if is_inside_tree() else Vector2.ZERO
+	if built and _last_layout_viewport == actual_view and _last_layout_input == profile:
+		return
+	_last_layout_viewport = actual_view
+	_last_layout_input = profile.duplicate(true)
 	if not built:
 		build()
 	current_layout_profile = profile.duplicate(true)
@@ -629,11 +678,11 @@ func apply_layout_profile(profile: Dictionary) -> void:
 	for hidden in [hud, right_backdrop, protocol_level_plate, center_backdrop, room_background_layer, player_sprite_layer, player_tag_mask, player_tag_label, room_hint_softener, scanner_glow_layer, room_glow_layer, threat_mask, event_mask, event_label, reward_mask, reward_label, right_game_fill_layer, layout_label, objective_label, backpack_detail_label]:
 		hidden.visible = false
 	_set_rect(status_card_art, protocol)
-	status_card_art.visible = false
-	var safe := protocol.grow(-7.0)
+	status_card_art.visible = true
+	var safe := protocol.grow(-11.0)
 	status_card_art.set_meta("protocol_safe_rect", safe)
 	status_card_art.set_meta("protocol_visible_border_thickness", RunVectorSkin.FRAME_SLICE)
-	var status_line := maxf(20.0, right_title_label.get_minimum_size().y)
+	var status_line := 24.0 * ui_scale_factor
 	var status_top := safe.end.y - status_line - 10.0
 	_set_rect(player_health_hud, Rect2(safe.position, Vector2(safe.size.x, status_top - safe.position.y - 4.0)))
 	var icon_size := roundf(14.0 * ui_scale_factor)
@@ -656,72 +705,77 @@ func apply_layout_profile(profile: Dictionary) -> void:
 	protocol_pressure_fill.visible = true
 	_set_rect(protocol_glow_layer, Rect2(safe.position.x, status_top, safe.size.x, safe.end.y - status_top))
 	_update_protocol_presentation(current_protocol_level, current_protocol_pressure)
-	_set_rect(room_title_label, geometry.room_title_rect)
+	# The container follows wrapped copy when either the room or the UI scale changes.
+	_set_rect(docket_panel, Rect2(protocol.position.x, protocol.end.y + 6.0, protocol.size.x, 0.0))
 	room_title_label.visible = true
 	_set_rect(room_text_mask, description)
-	room_text_mask.visible = not current_has_tutorial_popup
+	room_text_mask.visible = not current_has_tutorial_popup and not first_recovery_drill
 	_set_rect(room_description_scroll, description.grow(-18.0))
-	room_description_scroll.visible = not current_has_tutorial_popup
+	room_description_scroll.visible = not current_has_tutorial_popup and not first_recovery_drill
 	room_body_label.visible = true
 	room_body_label.custom_minimum_size = Vector2.ZERO
 	room_body_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_set_rect(left_rail_art, rail)
 	_set_rect(left_backdrop, rail.grow(-8.0))
-	left_rail_art.visible = false
+	left_rail_art.visible = true
 	left_backdrop.visible = false
 	left_backdrop.add_theme_stylebox_override("panel", _interior_band_style(Color(0.060, 0.065, 0.055, 0.98)))
-	var inner := rail.grow(-10.0)
-	scanner_title_label.hide()
-	var map_height := minf(inner.size.x, inner.size.y)
-	_set_rect(minimap_panel, Rect2(inner.position, Vector2(inner.size.x, map_height)))
+	var radar_width := minf(rail.size.x, clampf(viewport.y * 0.26, 160.0, 238.0))
+	var radar := Rect2(rail.end.x - radar_width, rail.position.y, radar_width, rail.size.y)
+	var inner := radar.grow(-12.0)
+	var cursor := inner.position.y
+	scanner_summary_label.hide()
+	scanner_title_label.size.x = inner.size.x
+	var heading_height := scanner_title_label.get_minimum_size().y
+	_set_rect(scanner_title_label, Rect2(inner.position.x, cursor, inner.size.x, heading_height))
+	cursor += heading_height + 4.0
+	var map_height := minf(inner.size.x, viewport.y * 0.20)
+	_set_rect(minimap_panel, Rect2(inner.position.x, cursor, inner.size.x, map_height))
 	minimap_panel.apply_layout_profile(current_layout_profile)
-	scanner_legend_label.hide()
-	for hidden in [scanner_summary_label, resource_backdrop, scanner_detail_label, backpack_capacity_label, scanner_text_mask, backpack_supplies_header, backpack_tools_header, backpack_empty_watermark]:
-		hidden.hide()
-	var bag: Rect2 = geometry.bag_rect
-	var slot_side := floorf(minf(bag.size.y - 2.0, (bag.size.x - 36.0) / 9.0))
-	var strip_width := slot_side * 8.0 + 4.0 * 7.0
-	var group_x := floorf(bag.get_center().x - (slot_side + 8.0 + strip_width) * 0.5)
-	_set_rect(compact_bag_button, Rect2(group_x, bag.position.y, slot_side, slot_side))
-	compact_bag_button.tooltip_text = "打开作业包 · %s" % SemanticActionHintScript.current_binding_label(&"open_inventory")
-	var list_rect := Rect2(group_x + slot_side + 8.0, bag.position.y, strip_width, slot_side + 1.0)
-	_set_rect(backpack_scroll, list_rect)
-	backpack_scroll.visible = true
-	backpack_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	backpack_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	backpack_strip.columns = 8
-	backpack_strip.add_theme_constant_override("h_separation", 4)
-	backpack_strip.custom_minimum_size = Vector2(strip_width, 0)
-	for child: Control in backpack_strip.get_children():
-		child.custom_minimum_size = Vector2.ONE * slot_side
-		if child is Button:
-			child.add_theme_constant_override("icon_max_width", roundi(slot_side * 0.62))
-	scanner_text_mask.set_meta("content_item_count", current_backpack_item_count)
-	scanner_text_mask.set_meta("content_layout_rects", {"panel": bag, "header": compact_bag_button.get_rect(), "list": list_rect, "detail": Rect2(), "capacity": Rect2()})
+	cursor += map_height + 3.0
+	var risk_strip := Rect2(inner.position.x, cursor, inner.size.x, 31.0 * ui_scale_factor)
+	cursor = risk_strip.end.y + 4.0
+	scanner_legend_label.size.x = inner.size.x - 12.0
+	var currency_height := scanner_legend_label.get_minimum_size().y + 12.0
+	_set_rect(resource_backdrop, Rect2(inner.position.x, cursor, inner.size.x, currency_height))
+	_set_rect(scanner_legend_label, Rect2(inner.position.x + 6.0, cursor + 6.0, inner.size.x - 12.0, currency_height - 12.0))
+	resource_backdrop.visible = true
+	cursor += currency_height + 8.0
+	# The map, nearby mine count and wallet share one compact rail.
+	var radar_frame := Rect2(radar.position, Vector2(radar.size.x, scanner_legend_label.get_rect().end.y - radar.position.y + 12.0))
+	_set_rect(left_rail_art, radar_frame)
+	_set_rect(mine_risk_tag_art, risk_strip)
+	_set_rect(mine_risk_icon, Rect2(risk_strip.position + Vector2(13, (risk_strip.size.y - icon_size) * 0.5), Vector2.ONE * icon_size))
+	_set_rect(mine_risk_label, Rect2(risk_strip.position + Vector2(35, 0), risk_strip.size - Vector2(45, 0)))
+	_set_rect(left_backdrop, radar_frame.grow(-8))
+	for block: Control in [scanner_detail_label, scanner_text_mask, backpack_scroll, backpack_empty_watermark, backpack_supplies_header, backpack_tools_header, backpack_capacity_label]:
+		block.hide()
 	_set_rect(bottom_backdrop, action)
 	_set_rect(bottom_overlay_art, action)
-	bottom_backdrop.visible = true
-	bottom_overlay_art.visible = true
-	bottom_overlay_art.draw_center = false
+	bottom_backdrop.hide()
+	bottom_overlay_art.hide()
+	bottom_overlay_art.draw_center = true
 	_set_rect(action_bar, action.grow(-6.0))
 	for button: Button in action_buttons.values():
 		button.custom_minimum_size = Vector2(0.0, action_bar.size.y)
-		button.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		button.autowrap_mode = TextServer.AUTOWRAP_OFF
 		button.text_overrun_behavior = TextServer.OVERRUN_NO_TRIMMING
 	_refresh_action_button_visibility()
-	_set_rect(mine_risk_tag_art, risk)
-	_set_rect(mine_risk_icon, Rect2(risk.position + Vector2(24, (risk.size.y - icon_size) * 0.5), Vector2.ONE * icon_size))
-	_set_rect(mine_risk_label, Rect2(risk.position + Vector2(risk.size.x * 0.27, 2.0), Vector2(risk.size.x * 0.73 - 10.0, risk.size.y - 4.0)))
-	var feedback_rect := Rect2(action.position.x, bag.position.y - 126.0, action.size.x, 120.0)
+	var feedback_rect := Rect2(action.position.x, risk.position.y - 126.0, action.size.x, 120.0)
 	_set_rect(command_feedback_scroll, feedback_rect)
 	command_feedback_scroll.visible = command_feedback_label.visible
 	command_feedback_art.visible = false
 	_set_rect(action_hint_label, Rect2())
 	action_hint_label.visible = false
-	encounter_option_base_rect = Rect2(action.position.x + action.size.x * 0.35, bag.position.y - 85.0, action.size.x * 0.65, 72.0)
+	encounter_option_base_rect = Rect2(action.position.x + action.size.x * 0.35, risk.position.y - 85.0, action.size.x * 0.65, 72.0)
 	_fit_encounter_option_geometry()
 	for slot in [feedback_slot, overlay_slot, modal_slot]:
 		_set_rect(slot, Rect2(Vector2.ZERO, viewport))
+	var weapon_height := maxf(geometry.weapon_rect.size.y, weapon_panel.get_combined_minimum_size().y)
+	_set_rect(weapon_panel, Rect2(protocol.position.x, action.end.y - weapon_height, protocol.size.x, weapon_height))
+	if not current_has_tutorial_popup:
+		room_text_mask.hide()
+		room_description_scroll.hide()
 	if active_modal_visibility_policy != &"":
 		apply_modal_visibility_policy(active_modal_visibility_policy)
 
@@ -786,12 +840,9 @@ func _refresh_backpack_strip(items_variant: Variant) -> void:
 	if backpack_strip == null:
 		return
 	var items: Array = items_variant if items_variant is Array else []
-	var item_count_changed := current_backpack_item_count != items.size()
 	current_backpack_item_count = items.size()
-	if item_count_changed and not current_layout_profile.is_empty():
-		call_deferred("_reflow_backpack_content_layout")
 	if backpack_empty_watermark != null:
-		backpack_empty_watermark.hide()
+		backpack_empty_watermark.visible = false
 		backpack_empty_watermark.modulate.a = 0.14
 	var signature_parts: Array[String] = []
 	for item_variant in items:
@@ -810,20 +861,29 @@ func _refresh_backpack_strip(items_variant: Variant) -> void:
 				item.get("can_consume", false),
 			])
 	var signature := ",".join(signature_parts)
-	if signature == last_backpack_signature and backpack_strip.get_child_count() > 0:
+	if signature == last_backpack_signature:
 		return
 	last_backpack_signature = signature
+	_last_layout_input.clear()
 	for child in backpack_strip.get_children():
 		backpack_strip.remove_child(child)
 		child.queue_free()
+	if items.is_empty():
+		if backpack_detail_label != null:
+			backpack_detail_label.text = "暂无物资"
+			backpack_detail_label.tooltip_text = ""
+		return
 	var first_item: Dictionary = {}
-	var slots: Array = items.slice(0, 8)
-	for index in range(8):
-		if index >= slots.size() or not slots[index] is Dictionary or (slots[index] as Dictionary).is_empty():
-			var space := Panel.new()
-			space.name = "BackpackEmptySlot%d" % index
+	var columns := RunSurfaceModelScript.backpack_columns(items)
+	var slots: Array = []
+	for row in range(maxi(columns[0].size(), columns[1].size())):
+		for column: Array in columns:
+			slots.append(column[row] if row < column.size() else {})
+	for index in range(slots.size()):
+		if (slots[index] as Dictionary).is_empty():
+			var space := Control.new()
+			space.name = "BackpackColumnSpace%d" % index
 			space.mouse_filter = Control.MOUSE_FILTER_IGNORE
-			space.add_theme_stylebox_override("panel", _panel_style(Color("0e252b"), Color("6f5145"), 1))
 			backpack_strip.add_child(space)
 			continue
 		var item: Dictionary = (slots[index] as Dictionary).duplicate(true)
@@ -838,15 +898,13 @@ func _refresh_backpack_strip(items_variant: Variant) -> void:
 		slot.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		slot.focus_mode = Control.FOCUS_ALL
 		slot.alignment = HORIZONTAL_ALIGNMENT_LEFT
-		slot.text = ""
-		slot.pressed.connect(func() -> void: inventory_requested.emit())
+		slot.text = "%s ×%d" % [String(presentation.get("display_name", "未命名物资")), int(presentation.get("quantity", 1))]
 		slot.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		slot.text_overrun_behavior = TextServer.OVERRUN_NO_TRIMMING
 		slot.tooltip_text = String(presentation.get("detail_text", "尚未选择物品。"))
 		slot.icon = Art24ItemVisualCatalog.texture_for(item)
 		slot.expand_icon = true
-		slot.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-		slot.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		slot.icon_alignment = HORIZONTAL_ALIGNMENT_LEFT
 		slot.add_theme_constant_override("icon_max_width", 34)
 		slot.add_theme_font_size_override("font_size", 13)
 		slot.add_theme_color_override("font_color", rarity_color)
@@ -874,21 +932,6 @@ func _refresh_backpack_strip(items_variant: Variant) -> void:
 		rarity_marker.offset_bottom = -5.0
 		rarity_marker.set_meta("rarity_border_token", StringName(rarity.get("border_token", &"rarity.border.unknown")))
 		slot.add_child(rarity_marker)
-		var quantity := Label.new()
-		quantity.name = "Quantity"
-		quantity.text = str(presentation.get("quantity", 1))
-		quantity.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		quantity.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-		quantity.vertical_alignment = VERTICAL_ALIGNMENT_BOTTOM
-		quantity.add_theme_color_override("font_color", Color("fff1c8"))
-		quantity.add_theme_color_override("font_outline_color", Color("111b20"))
-		quantity.add_theme_constant_override("outline_size", 4)
-		quantity.add_theme_font_override("font", Art10UISkinKitScript.pixel_font())
-		quantity.add_theme_font_size_override("font_size", 13)
-		slot.add_child(quantity)
-		quantity.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-		quantity.offset_right = -3.0
-		quantity.offset_bottom = -1.0
 		slot.mouse_entered.connect(_show_backpack_item_detail.bind(item))
 		slot.focus_entered.connect(_show_backpack_item_detail.bind(item))
 		backpack_strip.add_child(slot)
@@ -1037,6 +1080,8 @@ func _run_layer_roots() -> Array:
 
 
 func _run_target_root_for_node(node: Node) -> Control:
+	if node == docket_panel:
+		return run_floating_info_root
 	if node == weapon_panel:
 		return run_floating_info_root
 	if node == player_health_hud:
@@ -1216,15 +1261,29 @@ func _add_action_button(action_id: StringName, label: String, callback: Callable
 	copy.visible = false
 	_apply_action_button_style(button, &"secondary", true)
 	_apply_key_prompt_icon(button, action_id)
-	action_bar.add_child(button)
+	# Reserve each command's position even when its condition is unmet.
+	var place := Control.new()
+	place.name = "%sSlot" % button.name
+	place.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	place.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	action_bar.add_child(place)
+	place.add_child(button)
+	button.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	action_buttons[action_id] = button
 
 
 func _apply_key_prompt_icon(button: Button, action_id: StringName) -> void:
-	if action_id == &"extract":
-		RunVectorSkin.set_icon(button, RunVectorSkin.ROUTE, 14)
-	else:
-		button.icon = null
+	const icons := {
+		&"extract": RunVectorSkin.ROUTE, &"map": RunVectorSkin.MAP,
+		&"inventory": RunVectorSkin.BAG, &"combat": RunVectorSkin.WEAPON_ICONS[&"axe"],
+		&"pause": preload("res://assets/ui/salvage_skin/settings.png"),
+		&"interact": preload("res://assets/ui/salvage_skin/contract.png"),
+		&"ground_loot": preload("res://assets/ui/salvage_skin/chest.png")
+	}
+	var icon: Texture2D = icons.get(action_id)
+	if action_id == &"combat" and weapon_panel != null and weapon_panel.weapon_icon != null:
+		icon = weapon_panel.weapon_icon.texture
+	RunVectorSkin.set_icon(button, icon, 22)
 
 
 func _add_slot(node_name: String) -> Control:
@@ -1273,7 +1332,6 @@ func _apply_actions(actions: Variant) -> void:
 		_apply_action_button_style(button, visual_tone, enabled)
 		button.focus_mode = Control.FOCUS_ALL if enabled else Control.FOCUS_NONE
 		_apply_key_prompt_icon(button, action_id)
-		action_bar.move_child(button, ordered_index)
 		ordered_index += 1
 	_refresh_action_button_visibility()
 	if active_guidance_action != "":
@@ -1284,21 +1342,18 @@ func _apply_actions(actions: Variant) -> void:
 
 
 func _refresh_action_button_visibility() -> void:
-	var compact_mode := ui_scale_factor >= 1.49
-	for action_id_variant in action_buttons.keys():
-		var action_id := StringName(action_id_variant)
-		var button := action_buttons.get(action_id) as Button
-		if button == null:
-			continue
-		button.visible = not (compact_mode and button.disabled)
-		button.text = _action_button_text(action_id, _short_action_label(action_id, button.text))
+	for action_id: StringName in action_buttons:
+		var button: Button = action_buttons[action_id]
+		var data: Dictionary = action_guidance_data.get(action_id, {})
+		button.visible = action_id in [&"inventory", &"map", &"pause"] or (data.get("enabled", false) and not data.get("shares_extract", false))
+		button.clip_text = true
 
 
 func _action_button_text(action_id: StringName, fallback: String) -> String:
 	var key_label := _key_label_for_action(action_id)
 	if action_id == &"combat" and key_label == "鼠标左键":
 		key_label = "左键"
-	return "%s %s" % [key_label, _short_action_label(action_id, fallback)]
+	return "%s\n%s" % [key_label, _short_action_label(action_id, fallback)]
 
 
 func blocks_world_pointer(viewport_position: Vector2) -> bool:
@@ -1316,8 +1371,7 @@ func blocks_world_pointer(viewport_position: Vector2) -> bool:
 		command_feedback_art,
 		command_feedback_scroll,
 		room_description_scroll,
-		action_bar,
-	]:
+	] + action_buttons.values():
 		if (
 			control != null
 			and is_instance_valid(control)
@@ -1435,7 +1489,7 @@ func _default_action_hint_text() -> String:
 func _short_action_label(action_id: StringName, fallback: String) -> String:
 	match action_id:
 		&"interact":
-			return "搜索"
+			return fallback
 		&"inventory":
 			return "背包"
 		&"ground_loot":
@@ -1445,7 +1499,7 @@ func _short_action_label(action_id: StringName, fallback: String) -> String:
 		&"combat":
 			return "攻击"
 		&"extract":
-			return "撤离"
+			return fallback
 		&"pause":
 			return "菜单"
 		_:
@@ -1614,9 +1668,9 @@ func _apply_art10_text_refresh() -> void:
 		mine_risk_label.clip_text = false
 		mine_risk_label.text_overrun_behavior = TextServer.OVERRUN_NO_TRIMMING
 	if command_feedback_label is Label:
-		command_feedback_label.autowrap_mode = TextServer.AUTOWRAP_OFF
-		command_feedback_label.clip_text = true
-		command_feedback_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		command_feedback_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		command_feedback_label.clip_text = false
+		command_feedback_label.text_overrun_behavior = TextServer.OVERRUN_NO_TRIMMING
 		command_feedback_label.size = Vector2(command_feedback_label.size.x, maxf(22.0, command_feedback_label.get_combined_minimum_size().y))
 	if action_hint_label is Label:
 		action_hint_label.autowrap_mode = TextServer.AUTOWRAP_OFF
@@ -1734,6 +1788,10 @@ func _interior_band_style(color: Color) -> StyleBoxFlat:
 
 
 func _apply_action_button_style(button: Button, tone: StringName, enabled: bool) -> void:
+	var appearance := [tone, enabled, ui_scale_factor]
+	if button.get_meta(&"applied_action_style", []) == appearance:
+		return
+	button.set_meta(&"applied_action_style", appearance)
 	Art10UISkinKitScript.apply_transparent_button(
 		button,
 		tone,
@@ -1975,6 +2033,9 @@ func _apply_ue_readability_tokens(profile: Dictionary = {}) -> void:
 		Art10UISkinKitScript.scaled_font_size(15 if is_low else (18 if is_high else 16), ui_scale_factor)
 	)
 	mine_risk_label.add_theme_color_override("font_color", Color(0.91, 0.87, 0.78, 1.0))
+	room_title_label.add_theme_font_size_override("font_size", Art10UISkinKitScript.scaled_font_size(12, ui_scale_factor))
+	room_title_label.custom_minimum_size.y = room_title_label.get_line_height() + 3.0
+	docket_progress.add_theme_font_size_override("font_size", Art10UISkinKitScript.scaled_font_size(16, ui_scale_factor))
 	scanner_title_label.add_theme_font_size_override(
 		"font_size",
 		Art10UISkinKitScript.scaled_font_size(16 if is_low else (20 if is_high else 18), ui_scale_factor)

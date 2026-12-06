@@ -428,3 +428,11 @@ static func _collectible_ids(start_index: int, end_index: int) -> Array[String]:
 
 static func _array(value: Variant) -> Array:
 	return value.duplicate(true) if value is Array else []
+
+
+static func count_non_consumables(items: Array) -> int:
+	var count := 0
+	for item in items:
+		if item is Dictionary and str(item.get("item_type", "")) != "consumable":
+			count += 1
+	return count

@@ -477,7 +477,7 @@ func _tutorial_geometry(profile: Dictionary) -> Dictionary:
 		"left_hud_rect": layout.protocol_rect,
 		"right_status_rect": layout.scanner_rail_rect,
 		"room_stage_rect": layout.room_stage_rect,
-		"footer_rect": layout.action_rect.merge(layout.bag_rect),
+		"footer_rect": layout.action_rect,
 	}
 
 

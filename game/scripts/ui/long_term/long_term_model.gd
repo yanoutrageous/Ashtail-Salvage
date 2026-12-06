@@ -291,7 +291,11 @@ static func _goal_cards(meta: Dictionary, goal_kind: String, definitions_value: 
 			card.erase("action")
 			card.erase("action_label")
 		cards.append(card)
-	cards.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return int(a.get("sort_order", 9)) < int(b.get("sort_order", 9)))
+	cards.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		if a.sort_order != b.sort_order:
+			return a.sort_order < b.sort_order
+		return String(a.id).naturalnocasecmp_to(String(b.id)) < 0
+	)
 	return cards
 
 
@@ -540,8 +544,13 @@ static func _codex_group_cards(meta: Dictionary, group_id: StringName) -> Array[
 		if known:
 			title = String(subject["display_name"]) if subject.has("display_name") else _codex_entry_title(entry_id)
 		var facts: Array[String] = ["发现状态：%s" % ("已永久登记" if known else "尚未登记")]
+		var reading: PackedStringArray = []
 		if known and entry_id.begins_with("item:"):
 			var item := M7ContentCatalogScript.item_definition(entry_id.trim_prefix("item:"), meta)
+			for field in ["short_description", "flavor"]:
+				var line := str(item.get(field, "")).strip_edges()
+				if not line.is_empty() and not reading.has(line):
+					reading.append(line)
 			var quality := ItemRarityDescriptorScript.describe_item(item)
 			facts.append("品质 %s" % quality["label"])
 			var level := int(item.get("collectible_level", 0))
@@ -563,6 +572,8 @@ static func _codex_group_cards(meta: Dictionary, group_id: StringName) -> Array[
 		}
 		if subject.has("asset_id"):
 			card["art25_asset_id"] = subject["asset_id"]
+		if not reading.is_empty():
+			card["reading_note"] = "\n".join(reading)
 		cards.append(card)
 	cards.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return int(a.get("sort_order", 1)) < int(b.get("sort_order", 1)))
 	return cards
@@ -620,7 +631,7 @@ static func _collection_cards(meta: Dictionary) -> Array[Dictionary]:
 			"title": str(definition.get("display_name", set_id)),
 			"state": "已完成" if completed.has(set_id) else "%d / %d" % [count, item_ids.size()],
 			"description": "按曾经成功回收过的藏品累计；出售实体不会降低收集进度。",
-			"facts": ["已发现：%d" % count, "总条目：%d" % item_ids.size(), "永久记录：是"],
+			"facts": [],
 		})
 	return cards
 
@@ -653,8 +664,8 @@ static func _simple_owned_cards(values_value: Variant, empty_label: String) -> A
 			"id": "%s_%d" % [empty_label, index],
 			"title": value,
 			"state": "已获得",
-			"description": "随资历进度永久登记。",
-			"facts": ["登记类型：%s" % empty_label, "当前状态：永久持有"],
+			"description": "",
+			"facts": [],
 		})
 	return cards
 
@@ -671,15 +682,15 @@ static func _qualification_cards(meta: Dictionary) -> Array[Dictionary]:
 			current_title = str(definition.get("title", current_title))
 	var facts := [
 		"累计经验：%d" % exp_value,
-		"下一阈值：%s" % ("完成教学后升至 Lv.1" if z2_profile and level == 0 else (str(next_threshold) if next_threshold >= 0 else "已达当前上限")),
+		"完成教学后升至 Lv.1" if z2_profile and level == 0 else ("下一级还需 %d 经验" % maxi(0, next_threshold - exp_value) if next_threshold >= 0 else "已达等级上限"),
 	]
 	if z2_profile:
-		facts.append("等级上限 Lv.50 · Demo 内容至 Lv.30")
+		facts.append("等级上限 Lv.50 · 当前开放至 Lv.30")
 	return [{
 		"id": "profile_current_qualification",
 		"title": "Lv.%d · %s" % [level, current_title],
 		"state": "已登记",
-		"description": "当前角色资历来自已提交的局外进度，不在本页重算。",
+		"description": "",
 		"facts": facts,
 	}]
 
@@ -697,9 +708,9 @@ static func _statistics_cards(meta: Dictionary) -> Array[Dictionary]:
 		cards.append({
 			"id": "profile_stat_%s" % str(entry[0]),
 			"title": str(entry[1]),
-			"state": str(entry[2]),
-			"description": "读取已提交的局外统计；浏览不会修改该数值。",
-			"facts": ["当前累计：%s" % str(entry[2]), "该统计已随基地档案保存"],
+			"state": "%d %s" % [int(entry[2]), "金币" if entry[0] == "long_term_gold" else "次"],
+			"description": "",
+			"facts": [],
 		})
 	return cards
 
@@ -778,10 +789,7 @@ static func _history_cards(records_value: Variant) -> Array[Dictionary]:
 
 
 static func _settlement_cards(records_value: Variant) -> Array[Dictionary]:
-	var cards := _history_cards(records_value)
-	for card in cards:
-		card["description"] = "回看已经完成的探索结果；浏览不会改变历史。"
-	return cards
+	return _history_cards(records_value)
 
 
 static func _map_display_name(map_id: String) -> String:

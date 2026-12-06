@@ -118,7 +118,9 @@ func _apply_visual_state() -> void:
 	if art_visual != null:
 		# Failure/focus feedback must not overwrite the item's rarity channel.
 		art_visual.modulate = Color(1.10, 1.10, 1.06, 1.0) if focused else Color.WHITE
-		art_visual.scale = Vector2.ONE * (0.21 if focused else 0.18)
+		# 0.18 read as a ~6px speck on the in-run camera; drops must be findable
+		# at a glance after combat.
+		art_visual.scale = Vector2.ONE * (0.34 if focused else 0.30)
 	if beam != null:
 		beam.modulate = Color(rarity_color.r, rarity_color.g, rarity_color.b, 0.90)
 	var blocked_marker := get_node_or_null("VisualRoot/BlockedMarker") as Label
@@ -144,8 +146,8 @@ func _ensure_art_visuals() -> void:
 	if visual_root.get_node_or_null("PickupBeam") == null:
 		var beam := Sprite2D.new()
 		beam.name = "PickupBeam"
-		beam.position = Vector2(0, -20)
-		beam.scale = Vector2(0.45, 0.45)
+		beam.position = Vector2(0, -30)
+		beam.scale = Vector2(0.70, 0.70)
 		visual_root.add_child(beam)
 		visual_root.move_child(beam, 0)
 	if visual_root.get_node_or_null("ArtVisual") == null:

@@ -163,10 +163,18 @@ func get_ui_scale_factor() -> float:
 	return _ui_scale_factor
 
 
+var _last_ground_view: Array = []
+
+
 func apply_snapshot(snapshot: Dictionary) -> void:
 	if summary_label == null:
 		build()
 	var ground_items: Array = _array_from(snapshot, "room_floor_items")
+	var next_view := [ground_items, snapshot.get("equipment_used", 0), snapshot.get("equipment_capacity", 100),
+		snapshot.get("backpack_used", 0), snapshot.get("backpack_capacity", 0)]
+	if next_view == _last_ground_view:
+		return
+	_last_ground_view = next_view.duplicate(true)
 	summary_label.text = "当前房间地面回收物：%s\n共享负重：%s/%s　战利品：%s/%s" % [
 		ground_items.size(),
 		snapshot.get("equipment_used", 0),

@@ -1,6 +1,8 @@
 extends PanelContainer
 class_name G41WorldContextPopup
 
+const FieldSkin := preload("res://scripts/ui/run_surface/run_vector_skin.gd")
+
 signal pickup_requested(instance_id: String)
 signal replace_requested(ground_instance_id: String, drop_instance_id: String)
 signal chest_open_requested
@@ -105,32 +107,11 @@ func clear_context() -> void:
 func activate_primary() -> bool:
 	if not visible:
 		return false
-	if context_kind == &"chest":
-		if not bool(current_context.get("opened_once", false)):
-			chest_open_requested.emit()
-			return true
-		if context_items.is_empty():
-			return false
-		var chest_item := context_items[0]
-		if not _pickup_allowed(chest_item):
-			return false
-		if int(chest_item.get("weight", 0)) > int(current_context.get("backpack_remaining", 0)):
-			_begin_replacement(String(chest_item.get("instance_id", "")))
-		else:
-			pickup_requested.emit(String(chest_item.get("instance_id", "")))
+	if context_kind == &"chest" and not bool(current_context.get("opened_once", false)):
+		chest_open_requested.emit()
 		return true
-	if context_kind == &"ground_loot" and not context_items.is_empty():
-		if replacement_ground_id != "":
-			_cancel_replacement()
-			return true
-		var item := context_items[0]
-		if not _pickup_allowed(item):
-			return false
-		if int(item.get("weight", 0)) > int(current_context.get("backpack_remaining", 0)):
-			_begin_replacement(String(item.get("instance_id", "")))
-		else:
-			pickup_requested.emit(String(item.get("instance_id", "")))
-		return true
+	if context_kind in [&"chest", &"ground_loot"]:
+		return activate_pickup()
 	if context_kind == &"event":
 		var event_payload: Dictionary = current_context.get("payload", {})
 		if bool(event_payload.get("completed", false)) or bool(event_payload.get("display_only", false)):
@@ -142,6 +123,29 @@ func activate_primary() -> bool:
 		exit_requested.emit(exit_payload.duplicate(true))
 		return true
 	return false
+
+
+func activate_pickup(preferred_id: String = "") -> bool:
+	if not visible or context_kind not in [&"chest", &"ground_loot"]:
+		return false
+	if context_kind == &"chest" and not bool(current_context.get("opened_once", false)):
+		return false
+	if replacement_ground_id != "":
+		return true
+	var item := _item_by_instance(context_items, preferred_id)
+	if preferred_id.is_empty():
+		for candidate: Dictionary in context_items:
+			if _pickup_allowed(candidate):
+				item = candidate
+				break
+	if item.is_empty() or not _pickup_allowed(item):
+		return false
+	var instance_id := str(item.get("instance_id", ""))
+	if int(item.get("weight", 0)) > int(current_context.get("backpack_remaining", 0)):
+		_begin_replacement(instance_id)
+	else:
+		pickup_requested.emit(instance_id)
+	return true
 
 
 func show_command_result(result: Dictionary) -> void:
@@ -212,23 +216,7 @@ func _build() -> void:
 	z_index = 80
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	custom_minimum_size = Vector2(POPUP_WIDTH, 0)
-	var frame := Art10UISkinKitScript.style_box_from_asset_ref(
-		Art21UIPlacementContractScript.panel_ref(&"tooltip"),
-		12,
-		12
-	)
-	if frame != null:
-		add_theme_stylebox_override("panel", frame)
-	else:
-		var fallback_frame := StyleBoxFlat.new()
-		fallback_frame.bg_color = Color(0.012, 0.025, 0.028, 0.98)
-		fallback_frame.border_color = Color(0.72, 0.51, 0.20, 0.95)
-		fallback_frame.set_border_width_all(2)
-		fallback_frame.content_margin_left = 12
-		fallback_frame.content_margin_top = 10
-		fallback_frame.content_margin_right = 12
-		fallback_frame.content_margin_bottom = 10
-		add_theme_stylebox_override("panel", fallback_frame)
+	add_theme_stylebox_override("panel", FieldSkin.frame(FieldSkin.PANEL, Vector4(13, 10, 13, 10)))
 
 	var root := VBoxContainer.new()
 	root.name = "ContextContent"
@@ -286,8 +274,8 @@ func _build() -> void:
 func _rebuild(context: Dictionary) -> void:
 	for child in item_list.get_children():
 		child.queue_free()
-	event_icon.texture = null
-	event_icon.hide()
+	event_icon.texture = preload("res://assets/ui/salvage_skin/chest.png") if context_kind == &"chest" else (FieldSkin.BAG if context_kind == &"ground_loot" else null)
+	event_icon.visible = event_icon.texture != null
 	var scale_factor := Art10UISkinKitScript.runtime_ui_scale_factor() if context_kind in [&"event", &"ground_loot"] else 1.0
 	if context_kind == &"ground_loot":
 		custom_minimum_size.x = minf(POPUP_WIDTH * scale_factor, maxf(1.0, room_bounds.size.x - 16.0))
@@ -302,7 +290,7 @@ func _rebuild(context: Dictionary) -> void:
 	primary_button.add_theme_font_size_override("font_size", Art10UISkinKitScript.scaled_font_size(13, scale_factor))
 	primary_button.custom_minimum_size.y = Art10UISkinKitScript.scaled_control_minimum(Vector2(0.0, 34.0), scale_factor).y
 	var backpack_remaining := int(context.get("backpack_remaining", 0))
-	if context_kind == &"ground_loot" and replacement_ground_id != "":
+	if context_kind in [&"ground_loot", &"chest"] and replacement_ground_id != "":
 		_build_replacement_view(context, backpack_remaining)
 		return
 	if context_kind == &"chest":
@@ -824,6 +812,8 @@ func _context_signature(context: Dictionary) -> String:
 		str(payload.get("inventory_count", 0)),
 		str(payload.get("backpack_used", 0)),
 		str(payload.get("backpack_capacity", 0)),
+		str(payload.get("equipment_used", 0)),
+		str(payload.get("first_recovery_drill", false)),
 		str(payload.get("room_floor_item_count", 0)),
 		String(payload.get("objective_summary", "")),
 		String(last_result.get("rule_request_id", "")),

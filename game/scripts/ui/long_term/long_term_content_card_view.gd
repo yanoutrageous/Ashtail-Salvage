@@ -51,7 +51,7 @@ func get_ui_scale_factor() -> float:
 func apply_visual_state(state: StringName) -> void:
 	var selected := state == &"selected"
 	var locked := state == &"locked"
-	var accent := Color(0.32, 0.95, 0.88, 1.0) if selected else (Color(0.43, 0.45, 0.43, 1.0) if locked else Color(0.90, 0.66, 0.25, 1.0))
+	var accent := Color("#c6a66b") if selected else (Color(0.43, 0.45, 0.43, 1.0) if locked else Color(0.90, 0.66, 0.25, 1.0))
 	var state_accent := accent
 	if card_data.get("presentation_kind") == &"talent_unlock_node":
 		if bool(card_data.get("unlocked", false)):
@@ -62,7 +62,7 @@ func apply_visual_state(state: StringName) -> void:
 			state_accent = Color(0.62, 0.66, 0.62)
 	if art_frame != null:
 		var frame_style := StyleBoxFlat.new()
-		frame_style.bg_color = Color(0.018, 0.075, 0.078, 0.96) if selected else Color(0.012, 0.043, 0.046, 0.94)
+		frame_style.bg_color = Color("#3d332a") if selected else Color("#202522")
 		frame_style.border_color = accent if selected else state_accent
 		frame_style.set_border_width_all(2 if selected else 1)
 		frame_style.set_corner_radius_all(2)
@@ -72,7 +72,7 @@ func apply_visual_state(state: StringName) -> void:
 	if title_label != null:
 		title_label.add_theme_color_override(
 			"font_color",
-			Color(0.57, 1.0, 0.95, 1.0) if selected else (Color(0.66, 0.69, 0.65, 1.0) if locked else Color(1.0, 0.84, 0.54, 1.0))
+			Color("#fff0ce") if selected else (Color(0.66, 0.69, 0.65, 1.0) if locked else Color(1.0, 0.84, 0.54, 1.0))
 		)
 	if state_label != null:
 		var state_color := Color(0.68, 0.72, 0.68) if locked else Color(0.84, 0.88, 0.80)
@@ -81,6 +81,7 @@ func apply_visual_state(state: StringName) -> void:
 		state_label.add_theme_color_override("font_color", state_color)
 	if status_bar != null:
 		status_bar.color = state_accent
+		status_bar.visible = selected or bool(card_data.get("available", false))
 	if tree_node != null:
 		var node_style := StyleBoxFlat.new()
 		node_style.bg_color = state_accent
@@ -91,8 +92,29 @@ func apply_visual_state(state: StringName) -> void:
 	for edge in tree_edges:
 		edge.color = Color(state_accent.r, state_accent.g, state_accent.b, 0.72)
 	add_theme_font_size_override("font_size", 1)
+	add_theme_constant_override("outline_size", 0)
 	for color_name in ["font_color", "font_hover_color", "font_focus_color", "font_pressed_color", "font_hover_pressed_color", "font_disabled_color"]:
 		add_theme_color_override(color_name, Color(1, 1, 1, 0))
+
+
+func _archive_artwork() -> Texture2D:
+	var key := String(card_data.get("visual_key", ""))
+	if key.begins_with("art25.long_term.task."):
+		match String(card_data.get("id", "")):
+			"M02", "M03", "M06", "M09", "M11", "M14":
+				return preload("res://assets/ui/salvage_skin/map.png")
+			"M05", "M10", "S05":
+				return preload("res://assets/ui/salvage_skin/axe.png")
+			"M08", "M13", "M15", "S08", "S09", "S10":
+				return preload("res://assets/ui/salvage_skin/chest.png")
+			"S01", "S02":
+				return preload("res://assets/ui/salvage_skin/medkit.png")
+			"S07":
+				return preload("res://assets/ui/salvage_skin/book.png")
+		return preload("res://assets/ui/salvage_skin/contract.png")
+	if key.begins_with("art25.long_term.achievement."):
+		return preload("res://assets/ui/salvage_skin/medal.png")
+	return Art25ContentAssetContractScript.texture_for_long_term_card(card_data)
 
 
 func _build_content() -> void:
@@ -120,7 +142,7 @@ func _build_content() -> void:
 
 	artwork = TextureRect.new()
 	artwork.name = "ContentArtwork"
-	artwork.texture = Art25ContentAssetContractScript.texture_for_long_term_card(card_data)
+	artwork.texture = _archive_artwork()
 	artwork.position = Vector2(3, 3)
 	artwork.size = Vector2(38, 38)
 	artwork.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
@@ -139,9 +161,15 @@ func _build_content() -> void:
 
 	var title_x := artwork_x + 51.0
 	title_label = _label("ContentTitle", Rect2(title_x, 5, 212.0 - title_x, 46), String(card_data.get("title", "档案条目")), 13)
+	title_label.anchor_right = 1.0
+	title_label.offset_right = -92.0
 	title_label.autowrap_mode = TextServer.AUTOWRAP_OFF
 	title_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	state_label = _label("ContentState", Rect2(222, 8, 72, 40), String(card_data.get("state", "已登记")), 11)
+	state_label.anchor_left = 1.0
+	state_label.anchor_right = 1.0
+	state_label.offset_left = -86.0
+	state_label.offset_right = -8.0
 	state_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	state_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	state_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
@@ -152,6 +180,8 @@ func _build_content() -> void:
 	status_bar.size = Vector2(287, 3)
 	status_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(status_bar)
+	status_bar.anchor_right = 1.0
+	status_bar.offset_right = -8.0
 
 
 func _build_tree_guides(node_x: float, depth: int, index: int, total: int) -> void:

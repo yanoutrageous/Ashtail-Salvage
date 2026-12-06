@@ -2,26 +2,26 @@ extends RefCounted
 ## Shared presentation for the front menu and deployment room.
 
 const FONT := preload("res://assets/fonts/NotoSansCJKsc-Regular.otf")
-const INK := Color("#e6eeeb")
+const INK := Color("#efe6d3")
 const MUTED := Color("#a9bfc3")
-const JADE := Color("#86cbc7")
+const JADE := Color("#d1b47d")
 const BRASS := Color("#e9bd76")
 const SURFACE := Color("#121f27")
 const EDGE := Color("#3e5960")
 const DEEP := Color("#0b131b")
-const PLATE := preload("res://assets/ui/run_vector/frame_panel.svg")
-const RAIL := preload("res://assets/ui/run_vector/frame_rail.svg")
-const STATUS := preload("res://assets/ui/run_vector/frame_status.svg")
-const ALERT := preload("res://assets/ui/run_vector/frame_alert.svg")
+const PLATE := preload("res://assets/ui/salvage_skin/frame_panel.png")
+const RAIL := preload("res://assets/ui/salvage_skin/frame_rail.png")
+const STATUS := preload("res://assets/ui/salvage_skin/frame_status.png")
+const ALERT := preload("res://assets/ui/salvage_skin/frame_alert.png")
 const BUTTONS := {
-	&"normal": preload("res://assets/ui/run_vector/button_normal.svg"),
-	&"hover": preload("res://assets/ui/run_vector/button_hover.svg"),
-	&"selected": preload("res://assets/ui/run_vector/button_selected.svg"),
-	&"primary": preload("res://assets/ui/run_vector/button_primary.svg"),
-	&"danger": preload("res://assets/ui/run_vector/button_danger.svg"),
-	&"disabled": preload("res://assets/ui/run_vector/button_disabled.svg"),
+	&"normal": preload("res://assets/ui/salvage_skin/button_normal.png"),
+	&"hover": preload("res://assets/ui/salvage_skin/button_hover.png"),
+	&"selected": preload("res://assets/ui/salvage_skin/button_selected.png"),
+	&"primary": preload("res://assets/ui/salvage_skin/button_primary.png"),
+	&"danger": preload("res://assets/ui/salvage_skin/button_danger.png"),
+	&"disabled": preload("res://assets/ui/salvage_skin/button_disabled.png"),
 	&"focus": preload("res://assets/ui/run_vector/button_focus.svg"),
-	&"slot": preload("res://assets/ui/run_vector/slot_normal.svg"),
+	&"slot": preload("res://assets/ui/salvage_skin/slot_normal.png"),
 }
 
 
@@ -148,37 +148,30 @@ static func panel(fill: Color = SURFACE, border: Color = EDGE) -> StyleBoxFlat:
 
 
 static func style_button(button: Button, emphasis: StringName = &"normal", state: StringName = &"normal", left: float = 10, right: float = 10) -> void:
-	var fill := SURFACE
-	var border := EDGE
-	var ink := INK
-	if emphasis == &"primary":
-		fill = Color("#b98140")
-		border = BRASS
-		ink = Color("#10171a")
-	elif emphasis == &"danger":
-		fill = Color("#34252a")
-		border = Color("#805250")
-		ink = Color("#ffd6c8")
-	if state == &"selected":
-		fill = Color("#21434a")
-		border = JADE
-		ink = Color.WHITE
-	elif state == &"locked":
-		fill = DEEP
-		border = Color("#30424a")
-		ink = MUTED
+	var token: StringName = emphasis if emphasis in [&"primary", &"danger"] else &"normal"
+	if state == &"selected": token = &"selected"
+	if state == &"locked": token = &"disabled"
+	var ink := Color("#211a12") if token == &"primary" else INK
 	var focus := panel(Color.TRANSPARENT, BRASS)
 	focus.draw_center = false
 	focus.set_border_width_all(2)
 	button.add_theme_font_override("font", FONT)
-	button.add_theme_stylebox_override("normal", _button_box(fill, border, left, right))
-	button.add_theme_stylebox_override("hover", _button_box(fill.lightened(0.08), border.lightened(0.22), left, right))
-	button.add_theme_stylebox_override("pressed", _button_box(fill.lightened(0.12), JADE, left, right))
-	button.add_theme_stylebox_override("hover_pressed", _button_box(fill.lightened(0.12), JADE, left, right))
-	button.add_theme_stylebox_override("disabled", _button_box(DEEP, Color("#30424a"), left, right))
+	for key: StringName in [&"normal", &"hover", &"pressed", &"hover_pressed", &"disabled"]:
+		var surface := token
+		if key == &"disabled": surface = &"disabled"
+		elif key != &"normal" and token == &"normal": surface = &"hover" if key == &"hover" else &"selected"
+		var box := StyleBoxTexture.new()
+		box.texture = BUTTONS[surface]
+		for side in [SIDE_LEFT,SIDE_RIGHT,SIDE_TOP,SIDE_BOTTOM]: box.set_texture_margin(side,8)
+		box.content_margin_left = left
+		box.content_margin_right = right
+		box.content_margin_top = 4
+		box.content_margin_bottom = 4
+		if key in [&"hover",&"hover_pressed"] and surface == token: box.modulate_color = Color(1.10,1.10,1.10)
+		button.add_theme_stylebox_override(key,box)
 	button.add_theme_stylebox_override("focus", focus)
-	for token in ["font_color", "font_hover_color", "font_focus_color", "font_pressed_color", "font_hover_pressed_color"]:
-		button.add_theme_color_override(token, ink)
+	for font_state in ["font_color", "font_hover_color", "font_focus_color", "font_pressed_color", "font_hover_pressed_color"]:
+		button.add_theme_color_override(font_state, ink)
 	button.add_theme_color_override("font_disabled_color", Color("#91a4aa"))
 	button.add_theme_constant_override("outline_size", 0)
 	var trim := button.get_node_or_null("StationTrim") as Trim
@@ -199,4 +192,3 @@ static func apply_label(label: Label, color: Color) -> void:
 	label.add_theme_color_override("font_color", color)
 	label.add_theme_constant_override("outline_size", 0)
 	label.add_theme_color_override("font_shadow_color", Color.TRANSPARENT)
-

@@ -16,6 +16,16 @@ const STATION_APPROACH_OFFSET := Vector2(37, -118)
 const StationSkin := preload("res://scripts/ui/shell/station_ui_skin.gd")
 const MainMenuSignButtonScript := preload("res://scripts/ui/main_menu/main_menu_sign_button.gd")
 
+const Arsenal := preload("res://scripts/gameplay/combat/field_weapons.gd")
+signal departure_weapon_requested(weapon: StringName)
+var wallet: Button
+var tokens: Button
+var contract: Button
+var equipped_caption: Label
+var profile_badge: Button
+var gear_button: Button
+var inventory_window: Window
+
 signal navigation_intent_requested(intent: Dictionary)
 signal navigation_transition_requested(intent: Dictionary, profile_id: StringName, entry_id: StringName)
 signal navigation_transition_finished(token: int)
@@ -127,13 +137,13 @@ func build(model: Dictionary = {}, initial_snapshot: Dictionary = {}) -> void:
 	reduced_motion = Art10UISkinKitScript.reduce_motion_enabled()
 	_create_layer_roots()
 	_build_background_scene()
-	_build_brand_sign()
+	# Keep the station gate and the animated character clear of the dashboard.
 	_build_character_scene()
-	_build_notice_board()
+
 	_build_menu_signpost()
 	_build_transition_layer()
 	_index_entries()
-	_connect_focus_neighbors()
+	apply_snapshot(current_snapshot)
 	_set_focus_state(&"deploy")
 	_refresh_ui_scaled_copy()
 	set_page_active(true)
@@ -150,8 +160,46 @@ func set_ui_scale_factor(value: float) -> void:
 	_refresh_ui_scaled_copy()
 
 
+var displayed_weapon: StringName = &"axe"
+
 func apply_snapshot(snapshot: Dictionary) -> void:
+	var next_weapon := StationCharacterFrames.equipped_weapon(snapshot)
+	if next_weapon != displayed_weapon:
+		displayed_weapon = next_weapon
+		character_idle_frames = StationCharacterFrames.lobby_frames(true,displayed_weapon)
+		for clip_id in character_clip_frames.keys(): _load_character_clip(clip_id)
+
 	current_snapshot = snapshot.duplicate(true)
+	if is_instance_valid(inventory_window) and inventory_window.visible:
+		inventory_window.refresh_stock(current_snapshot)
+	var button := _dictionary_from(entry_nodes.get(&"deploy", {})).get("button") as Button
+	if button != null:
+		var active := bool(snapshot.get("run_active", false))
+		var progress: Dictionary = snapshot.get("meta_progress_summary", {})
+		button.text = "继续探索" if active else "出发探索"
+		var weapon := StringName(progress.get("departure_weapon", "axe"))
+		var combat: Dictionary = snapshot.get("combat_runtime", {})
+		if active:
+			weapon = StringName(combat.get("field_weapons", {}).get("selected", weapon))
+		var gear := MainMenuModelScript.equipped_names(snapshot)
+		profile_badge.text = "灰尾   ·   Lv. %d" % int(progress.get("profile_level", 0))
+		wallet.text = "金币 %d" % int(progress.get("gold", 0))
+		tokens.visible = active
+		tokens.get_parent_control().size.x = 494 if active else 329
+		tokens.text = "本局黑币 %d" % int(snapshot.get("black_coin", 0))
+		var order := str(snapshot.get("run_start_config", {}).get("selected_objective_label", "")) if active else ""
+		if not active:
+			order = str(snapshot.get("departure_order", ""))
+		contract.text = ("当前委托" if active else "出勤委托") + "\n" + order if not order.is_empty() else ("本局未接委托" if active else "选择出勤委托")
+		equipped_caption.text = str(Arsenal.profile(weapon).name)
+		gear_button.tooltip_text = equipped_caption.text if gear.is_empty() else equipped_caption.text + " · " + "、".join(gear)
+		gear_button.disabled = false
+		if active:
+			button.tooltip_text = "回到当前探索。"
+		elif bool(progress.get("tutorial_completed", false)):
+			button.tooltip_text = "进入出发整备。"
+		else:
+			button.tooltip_text = "直接开始首次回收演练。"
 
 
 func set_page_active(value: bool) -> void:
@@ -380,7 +428,7 @@ func _build_brand_sign() -> void:
 
 func _build_character_scene() -> void:
 	var character_root := _root(&"CharacterRoot")
-	character_shadow_texture = _add_texture_from_texture(character_root, "MainMenuCharacterShadow", Rect2(549, 514, 192, 42), StationCharacterFrames.floor_shadow(), 0)
+	character_shadow_texture = _add_texture_from_texture(character_root, "MainMenuCharacterShadow", Rect2(573, 500, 166, 27), StationCharacterFrames.floor_shadow(), 0)
 	character_shadow_texture.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
 	var presentation := _dictionary_from(current_model.get("character_presentation", {}))
 	character_actor_id = StringName(presentation.get("actor_id", CharacterPresentationCatalogScript.DEFAULT_ACTOR_ID))
@@ -388,7 +436,7 @@ func _build_character_scene() -> void:
 	_load_character_clip(&"focus_deploy")
 	_load_character_clip(&"focus_long_term")
 	_load_character_clip(&"walk_dungeon")
-	character_idle_frames = StationCharacterFrames.lobby_frames(true)
+	character_idle_frames = StationCharacterFrames.lobby_frames(true,displayed_weapon)
 	for focus_clip_id in [&"focus_deploy", &"focus_long_term"]:
 		for frame in character_clip_frames.get(focus_clip_id, []) as Array:
 			if frame is Texture2D:
@@ -443,13 +491,138 @@ func _build_notice_board() -> void:
 
 func _build_menu_signpost() -> void:
 	var action_root := _root(&"PrimaryActionRoot")
-	StationSkin.add_plate(action_root, "MainMenuControlsHousing", Rect2(26, 217, 330, 346), StationSkin.RAIL)
-	StationSkin.add_trim(action_root, &"fascia", StationSkin.BRASS, Rect2(34, 225, 314, 14))
-	var index := 0
-	for raw_entry in _array_from(current_model, "entries"):
-		if raw_entry is Dictionary:
-			_build_entry(action_root, raw_entry, index)
-			index += 1
+	for i in current_model.entries.size():
+		_build_entry(action_root, current_model.entries[i], i)
+	var header := _band(action_root, "IdentityBand", Rect2(27, 20, 494, 52))
+	profile_badge = _dashboard_button(header, "Profile", Rect2(0, -2, 204, 56), "", func(): _emit_entry({"target":NavigationIntentScript.TARGET_LONG_TERM,"payload":{"module_id":&"profile"}}))
+	_set_hall_insignia(profile_badge, "portrait", 53)
+	profile_badge.tooltip_text = "灰尾档案 · 角色资料、战绩和收藏外观"
+	wallet = _dashboard_button(header, "Wallet", Rect2(208, 0, 116, 52), "", Callable())
+	_set_hall_insignia(wallet, "gold", 24)
+	tokens = _dashboard_button(header, "Tokens", Rect2(331, 0, 163, 52), "", Callable())
+	_set_hall_insignia(tokens, "token", 24)
+	contract = _dashboard_button(action_root, "CurrentContract", Rect2(27, 146, 235, 77), "", func(): _emit_entry({"target":NavigationIntentScript.TARGET_DEPLOY,"payload":{"tab":&"objective"}}))
+	_add_clips(contract)
+	var dock := _band(action_root, "EquipmentDock", Rect2(27, 600, 509, 74))
+	gear_button = _dashboard_button(dock, "Gear", Rect2(7, 0, 190, 74), "装备", _open_arsenal)
+	gear_button.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	gear_button.text = ""
+	var equipment_title := Label.new()
+	equipment_title.text = "装备"
+	equipment_title.add_theme_font_override("font", StationSkin.FONT)
+	equipment_title.add_theme_font_size_override("font_size", 20)
+	equipment_title.add_theme_color_override("font_color", Color("#e5d7b6"))
+	gear_button.add_child(equipment_title)
+	_set_rect(equipment_title, Rect2(76, 11, 103, 27))
+	equipped_caption = Label.new()
+	equipped_caption.add_theme_font_override("font", StationSkin.FONT)
+	equipped_caption.add_theme_font_size_override("font_size", 14)
+	equipped_caption.add_theme_color_override("font_color", Color("#bbaf92"))
+	equipped_caption.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	gear_button.add_child(equipped_caption)
+	_set_rect(equipped_caption, Rect2(76, 39, 103, 24))
+	gear_button.accessibility_name = "装备"
+	_dashboard_button(dock, "Warehouse", Rect2(202, 0, 148, 74), "仓库", func(): inventory_window.display("warehouse",current_snapshot))
+	_dashboard_button(dock, "Codex", Rect2(354, 0, 148, 74), "图鉴", func(): _emit_entry(current_model.shortcuts[2]))
+	for x in [199, 352]:
+		_add_color_rect(dock, "Seam%d" % x, Rect2(x, 14, 1, 46), Color("#3b4140"))
+	_add_clips(dock)
+	inventory_window = preload("res://scripts/ui/main_menu/hall_inventory_window.gd").new()
+	inventory_window.visible = false
+	add_child(inventory_window)
+	inventory_window.equip_requested.connect(func(id: StringName):
+		departure_weapon_requested.emit(id)
+		inventory_window.data = current_snapshot
+		inventory_window.render())
+
+
+func _open_arsenal() -> void:
+	inventory_window.display("gear",current_snapshot)
+
+
+func _band(parent: Control, id: String, bounds: Rect2) -> Panel:
+	var band := Panel.new()
+	band.name = id
+	band.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var box := StyleBoxFlat.new()
+	box.bg_color = Color("#141c20")
+	box.set_corner_radius_all(6)
+	band.add_theme_stylebox_override("panel", box)
+	parent.add_child(band)
+	_set_rect(band, bounds)
+	return band
+
+
+func _add_clips(panel: Control) -> void:
+	for bottom in [false, true]:
+		var clip := TextureRect.new()
+		clip.texture = preload("res://assets/ui/hall_insignia/corner.png")
+		clip.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		clip.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		panel.add_child(clip)
+		clip.size = Vector2(19, 16)
+		if bottom:
+			clip.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_RIGHT, Control.PRESET_MODE_KEEP_SIZE)
+			clip.flip_h = true
+			clip.flip_v = true
+
+
+func _hall_skin(button: Button, id: String) -> void:
+	var base := Color("#171e21")
+	if id in ["Gear", "Warehouse", "Codex", "Profile", "Wallet", "Tokens", "settings", "exit_game"]:
+		base = Color.TRANSPARENT
+	elif id == "CurrentContract":
+		base = Color("#272920")
+	elif id == "deploy":
+		base = Color("#cd923e")
+	for state in ["normal", "disabled", "hover", "pressed", "hover_pressed"]:
+		var box := StyleBoxFlat.new()
+		box.bg_color = base
+		if state in ["hover", "pressed", "hover_pressed"]:
+			box.bg_color = Color("#364042") if base.a == 0 else base.lightened(0.12)
+		box.set_corner_radius_all(6)
+		if id == "deploy":
+			box.set_border_width_all(2)
+			box.border_color = Color("#e7b664")
+		box.content_margin_left = 8
+		box.content_margin_right = 8
+		button.add_theme_stylebox_override(state, box)
+	var ink := Color("#302413") if id == "deploy" else Color("#e5d7b6")
+	for key in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color", "font_hover_pressed_color"]:
+		button.add_theme_color_override(key, ink)
+	button.add_theme_color_override("icon_disabled_color", Color(0.83, 0.83, 0.83))
+
+
+func _dashboard_button(parent: Control, id: String, bounds: Rect2, caption: String, action: Callable) -> Button:
+	var b := Button.new()
+	b.name = id
+	b.text = caption
+	StationSkin.style_button(b, &"normal")
+	_hall_skin(b, id)
+	var insignia := id
+	if id == "CurrentContract":
+		insignia = "briefing"
+	if id in ["Gear", "Warehouse", "Codex", "CurrentContract"]:
+		_set_hall_insignia(b, insignia, 58 if id in ["Gear", "Warehouse", "Codex"] else 44)
+	b.add_theme_font_size_override("font_size", 18)
+	parent.add_child(b)
+	_set_rect(b, bounds)
+	if action.is_valid():
+		b.pressed.connect(action)
+	else:
+		b.focus_mode = Control.FOCUS_NONE
+		b.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return b
+
+
+
+func _set_hall_insignia(button: Button, id: String, width: int) -> void:
+	var folder := "salvage_skin" if id in ["exit_game", "settings"] else "hall_insignia"
+	button.icon = load("res://assets/ui/%s/%s.png" % [folder, id])
+	button.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+	button.add_theme_constant_override("icon_max_width", width)
+	button.icon_alignment = HORIZONTAL_ALIGNMENT_LEFT
+	button.add_theme_constant_override("h_separation", 5)
 
 
 func _build_entry(parent: Control, entry: Dictionary, index: int) -> void:
@@ -461,21 +634,20 @@ func _build_entry(parent: Control, entry: Dictionary, index: int) -> void:
 	button.tooltip_text = String(entry.get("description", ""))
 	button.focus_mode = Control.FOCUS_ALL
 	button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-	var rect := Rect2(48, 252 if primary else 347 + (index - 1) * 64, 286, 70 if primary else 50)
+	var rect: Rect2 = [Rect2(997, 610, 244, 65), Rect2(1053, 178, 188, 54), Rect2(1053, 245, 188, 54), Rect2(1117, 24, 113, 48), Rect2(1010, 24, 96, 48)][index]
+	if entry_id == &"briefing": button.text = "出发整备"
+	if entry_id == &"long_term": button.text = "回收员成长"
+	if entry_id == &"exit_game": button.text = "退出"
 	_set_rect(button, rect)
 	StationSkin.style_button(button, &"primary" if primary else &"normal")
 	button.add_theme_font_size_override("font_size", 31 if primary else 21)
 	button.focus_entered.connect(func() -> void: _set_focus_state(entry_id))
 	button.pressed.connect(func() -> void: _activate_entry(entry))
 	parent.add_child(button)
-	var icon_id: StringName = {
-		&"deploy": &"launch",
-		&"long_term": &"archive",
-		&"settings": &"settings",
-		&"exit_game": &"exit",
-	}.get(entry_id, &"")
-	if not icon_id.is_empty():
-		StationSkin.add_trim(button, icon_id, Color("#50391f") if primary else StationSkin.JADE)
+	_hall_skin(button, String(entry_id))
+	if entry_id in [&"briefing", &"long_term"]:
+		_add_clips(button)
+	_set_hall_insignia(button, String(entry_id), 49 if primary else (34 if index < 3 else 25))
 	entry_nodes[entry_id] = {"button": button}
 
 
@@ -526,7 +698,7 @@ func _index_entries() -> void:
 
 
 func _connect_focus_neighbors() -> void:
-	var order: Array[StringName] = [&"deploy", &"long_term", &"settings", &"exit_game"]
+	var order: Array[StringName] = [&"deploy", &"briefing", &"long_term", &"settings", &"exit_game"]
 	for index in range(order.size()):
 		var id := order[index]
 		if not entry_nodes.has(id):
@@ -560,11 +732,6 @@ func _set_focus_state(entry_id: StringName) -> void:
 func _update_character_focus_texture() -> void:
 	if character_texture == null or transition_token > 0:
 		return
-	if not reduced_motion and character_focus_pose_remaining > 0.0:
-		if current_focus == &"deploy" and _apply_character_clip_pose(&"focus_deploy"):
-			return
-		if current_focus == &"long_term" and _apply_character_clip_pose(&"focus_long_term"):
-			return
 	_apply_lobby_frame(0.0 if reduced_motion else idle_elapsed)
 
 
@@ -604,7 +771,7 @@ func _process(delta: float) -> void:
 		return
 	if not reduced_motion:
 		character_focus_pose_remaining = maxf(0.0, character_focus_pose_remaining - delta)
-		idle_elapsed += delta
+		idle_elapsed += delta * (1.0 + 0.35 * smoothstep(0.0, 0.65, character_focus_pose_remaining))
 		_update_character_focus_texture()
 		_update_ambient_motion(delta)
 	else:
@@ -812,7 +979,7 @@ func _load_character_clip(clip_id: StringName) -> void:
 		clip_id
 	)
 	character_clip_descriptors[clip_id] = descriptor
-	character_clip_frames[clip_id] = CharacterPresentationCatalogScript.load_frames(descriptor, StationCharacterFrames.front_frame)
+	character_clip_frames[clip_id] = CharacterPresentationCatalogScript.load_frames(descriptor, StationCharacterFrames.front_frame.bind(displayed_weapon))
 
 
 func _apply_character_clip_pose(clip_id: StringName, step: int = 0) -> bool:
@@ -952,8 +1119,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		if _emit_shortcut_index(0):
 			get_viewport().set_input_as_handled()
 	elif event.is_action_pressed("menu_shortcut_secondary"):
-		if _emit_shortcut_index(1):
-			get_viewport().set_input_as_handled()
+		inventory_window.display("warehouse",current_snapshot)
+		get_viewport().set_input_as_handled()
 
 
 func _emit_shortcut_index(index: int) -> bool:

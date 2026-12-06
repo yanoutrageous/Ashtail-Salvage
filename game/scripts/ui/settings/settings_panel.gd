@@ -48,6 +48,9 @@ var close_button: Button
 var _content: VBoxContainer
 var _fields_scroll: ScrollContainer
 var _fields_grid: GridContainer
+var _section_bar := HBoxContainer.new()
+var _section := "画面"
+var _row_sections: Dictionary = {}
 var _built := false
 var _opened := false
 var _committing_controls := false
@@ -86,6 +89,8 @@ func get_ui_scale_factor() -> float:
 
 func open_panel() -> bool:
 	_build_once()
+	if not _opened:
+		_select_section("画面")
 	set_ui_scale_factor(Art10UISkinKitScript.runtime_ui_scale_factor())
 	if settings_manager == null or not settings_manager.has_method("begin_transaction"):
 		return false
@@ -183,9 +188,22 @@ func _build_once() -> void:
 
 	var title := Label.new()
 	title.name = "SettingsTitle"
-	title.text = "设置"
-	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_content.add_child(title)
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	title.text = "基地设置"
+	var mast := HBoxContainer.new()
+	mast.add_theme_constant_override("separation",12)
+	_content.add_child(mast)
+	var gear := TextureRect.new()
+	gear.texture = preload("res://assets/ui/salvage_skin/settings.png")
+	gear.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	gear.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	gear.custom_minimum_size = Vector2(46,46)
+	gear.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	mast.add_child(gear)
+	mast.add_child(title)
+	_section_bar.name = "SettingsSections"
+	_section_bar.add_theme_constant_override("separation",7)
+	_content.add_child(_section_bar)
 	_fields_scroll = ScrollContainer.new()
 	_fields_scroll.name = "SettingsFieldScroll"
 	_fields_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
@@ -314,12 +332,76 @@ func _build_once() -> void:
 	actions.add_child(close_button)
 	confirmation_box.hide()
 	_apply_material_and_safe_zones(title)
+	_install_console()
 	_refresh_ui_scale_metrics()
+
+
+func _install_console() -> void:
+	var sections := ["画面", "声音与反馈"]
+	if test_room_button != null: sections.append("测试")
+	for caption: String in sections:
+		var tab := Button.new()
+		tab.text = caption
+		tab.toggle_mode = true
+		tab.custom_minimum_size = Vector2(108,38)
+		tab.pressed.connect(_select_section.bind(caption))
+		_section_bar.add_child(tab)
+		_console_button(tab)
+	for b in [window_mode_option,resolution_option,vsync_option,frame_limit_option,ui_scale_option,haptics_enabled_check,reduce_motion_check,apply_button,reset_button,close_button,revert_button,confirm_button,test_room_button]:
+		if b != null: _console_button(b,b == apply_button or b == confirm_button)
+	var hardware := ShaderMaterial.new()
+	hardware.shader = preload("res://scripts/ui/settings/console_finish.gdshader")
+	hardware.set_shader_parameter("control_hardware", true)
+	for control in [window_mode_option, resolution_option, vsync_option, frame_limit_option, ui_scale_option, haptics_enabled_check, reduce_motion_check, master_volume_slider, effects_volume_slider]:
+		control.material = hardware
+	for slider in [master_volume_slider,effects_volume_slider]:
+		for part in ["slider","grabber_area","grabber_area_highlight"]:
+			var rail := StyleBoxFlat.new()
+			rail.bg_color = Color("#242a25") if part == "slider" else Color("#c79a57")
+			rail.content_margin_top = 4
+			rail.content_margin_bottom = 4
+			slider.add_theme_stylebox_override(part,rail)
+	_select_section("画面")
+
+
+func _console_button(button: Button, primary := false) -> void:
+	button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	for state in ["normal","pressed","hover","hover_pressed","focus","disabled"]:
+		var plate := StyleBoxFlat.new()
+		plate.set_corner_radius_all(3)
+		plate.content_margin_left = 11
+		plate.content_margin_right = 11
+		plate.content_margin_top = 4
+		plate.content_margin_bottom = 4
+		plate.bg_color = Color("#59442f") if primary else Color("#27352f")
+		if state in ["pressed","hover_pressed"]: plate.bg_color = Color("#775736")
+		if state == "hover": plate.bg_color = Color("#4a5040")
+		if state == "disabled": plate.bg_color = Color("#323630")
+		plate.border_color = Color("#dfb975") if state == "focus" or primary else Color("#776a50")
+		plate.set_border_width_all(2 if state == "focus" else 1)
+		plate.draw_center = state != "focus"
+		button.add_theme_stylebox_override(state,plate)
+	for role in ["font_color","font_pressed_color","font_hover_color","font_focus_color","font_hover_pressed_color"]:
+		button.add_theme_color_override(role,Color("#f1e1bd"))
+
+
+func _select_section(caption: String) -> void:
+	_section = caption
+	for row: Control in _row_sections:
+		row.visible = _row_sections[row] == _section
+	for tab: Button in _section_bar.get_children():
+		tab.set_pressed_no_signal(tab.text == _section)
+	if _fields_scroll != null:
+		_fields_scroll.scroll_vertical = 0
 
 
 func _add_field_row(label_text: String, control: Control) -> VBoxContainer:
 	var row := VBoxContainer.new()
 	row.name = "%sField" % control.name
+	var section := "画面"
+	if label_text in ["主音量","效果音量","震动","减少动态效果"]: section = "声音与反馈"
+	elif label_text == "开发与测试": section = "测试"
+	_row_sections[row] = section
 	row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row.add_theme_constant_override("separation", 3)
 	_fields_grid.add_child(row)
@@ -373,7 +455,7 @@ func _apply_material_and_safe_zones(title: Label) -> void:
 				value_label,
 				&"status",
 				15,
-				Art10UISkinKitScript.color(&"accent")
+				Color("#d4b77e")
 			)
 	for toggle in [haptics_enabled_check, reduce_motion_check]:
 		if toggle != null:
@@ -621,6 +703,7 @@ func _refresh_from_manager() -> void:
 	_display_confirmation_active = pending
 	var read_only := bool(snapshot.get("read_only", false))
 	confirmation_box.visible = pending
+	_section_bar.visible = not pending
 	_fields_scroll.visible = not pending
 	_fields_grid.visible = not pending
 	var action_row := apply_button.get_parent() as HBoxContainer

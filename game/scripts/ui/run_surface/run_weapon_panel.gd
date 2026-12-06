@@ -7,6 +7,11 @@ const RunVectorSkin := preload("res://scripts/ui/run_surface/run_vector_skin.gd"
 const FieldWeapons := preload("res://scripts/gameplay/combat/field_weapons.gd")
 const ItemRarity := preload("res://scripts/presentation/item_rarity_descriptor.gd")
 const SkinKit := preload("res://scripts/presentation/art10_ui_skin_kit.gd")
+const MODEL_ICONS := {
+	FieldWeapons.AXE: preload("res://assets/ui/outfitter/axe_model.webp"),
+	FieldWeapons.RIFLE: preload("res://assets/ui/outfitter/rifle_model.webp"),
+	FieldWeapons.SCATTER: preload("res://assets/ui/outfitter/scattergun_model.webp"),
+}
 const WEAPON_KEYS := {
 	FieldWeapons.AXE: "1 战斧",
 	FieldWeapons.RIFLE: "2 卡宾",
@@ -20,17 +25,21 @@ var weapon_name: Label
 var weapon_rarity: Label
 var weapon_icon: TextureRect
 var ammunition: Label
-var passive_name: Label
+var info_button: Button
+var info_card: PanelContainer
+var info_text: Label
 var skill_hint: Label
 var reload_button: Button
 var weapon_buttons: Dictionary = {}
+var extra_weapons: MenuButton
+var listed_unlocks: Array = []
 var details: VBoxContainer
 var last_projection: Array = []
 
 
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
-	add_theme_stylebox_override(&"panel", RunVectorSkin.frame(RunVectorSkin.STATUS, Vector4(10, 6, 10, 6)))
+	add_theme_stylebox_override(&"panel", RunVectorSkin.frame(RunVectorSkin.PANEL, Vector4(10, 6, 10, 6)))
 
 	details = VBoxContainer.new()
 	details.name = "Details"
@@ -56,8 +65,33 @@ func _ready() -> void:
 	details.add_child(weapon_stats)
 	ammunition = _add_label("WeaponAmmunition", TEXT, weapon_stats)
 	ammunition.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	passive_name = _add_label("WeaponPassive", GOLD, weapon_stats)
-	passive_name.mouse_filter = Control.MOUSE_FILTER_PASS
+	info_button = Button.new()
+	info_button.name = "WeaponInformation"
+	info_button.text = "!"
+	info_button.accessibility_name = "武器详情"
+	info_button.custom_minimum_size = Vector2(26, 0)
+	info_button.toggle_mode = true
+	heading.add_child(info_button)
+	info_card = PanelContainer.new()
+	info_card.name = "WeaponInformationCard"
+	info_card.z_index = 8
+	info_card.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	info_card.add_theme_stylebox_override(&"panel", RunVectorSkin.frame(RunVectorSkin.PANEL, Vector4(12, 10, 12, 10)))
+	info_card.hide()
+	# A plain Control parent keeps the hover card out of the weapon panel layout.
+	var overlay := Control.new()
+	overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(overlay)
+	overlay.add_child(info_card)
+	info_text = _add_label("WeaponInformationText", TEXT, info_card)
+	info_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	info_text.custom_minimum_size.x = 195
+	info_button.mouse_entered.connect(_update_information_card)
+	info_button.mouse_exited.connect(_update_information_card)
+	info_button.focus_entered.connect(_update_information_card)
+	info_button.focus_exited.connect(_clear_information_pin)
+	info_button.toggled.connect(func(_pressed: bool) -> void: _update_information_card())
+	resized.connect(_update_information_card)
 	var actions := HBoxContainer.new()
 	actions.name = "WeaponActions"
 	actions.add_theme_constant_override(&"separation", 6)
@@ -70,7 +104,7 @@ func _ready() -> void:
 	reload_button = Button.new()
 	reload_button.name = "ReloadWeapon"
 	reload_button.pressed.connect(func() -> void: reload_requested.emit())
-	RunVectorSkin.set_icon(reload_button, RunVectorSkin.RELOAD)
+	reload_button.custom_minimum_size.x = 70
 	actions.add_child(reload_button)
 
 	var slots := HBoxContainer.new()
@@ -88,6 +122,18 @@ func _ready() -> void:
 		button.pressed.connect(_request_weapon.bind(weapon))
 		slots.add_child(button)
 		weapon_buttons[weapon] = button
+	var ids := FieldWeapons.weapon_ids()
+	if ids.size() > WEAPON_KEYS.size():
+		extra_weapons = MenuButton.new()
+		extra_weapons.name = "OtherWeapons"
+		extra_weapons.text = "…"
+		extra_weapons.tooltip_text = "其他武器"
+		extra_weapons.accessibility_name = "其他武器"
+		slots.add_child(extra_weapons)
+		var menu := extra_weapons.get_popup()
+		extra_weapons.hide()
+		menu.index_pressed.connect(func(index: int):
+			_request_weapon(StringName(menu.get_item_metadata(index))))
 	apply_scale(1.0)
 
 
@@ -99,11 +145,12 @@ func _request_weapon(weapon: StringName) -> void:
 
 
 func apply_scale(scale_factor: float) -> void:
-	weapon_icon.custom_minimum_size = Vector2.ONE * roundf(18.0 * scale_factor)
+	weapon_icon.custom_minimum_size = Vector2(62, 34) * scale_factor
 	weapon_name.add_theme_font_size_override(&"font_size", SkinKit.scaled_font_size(16, scale_factor))
 	weapon_rarity.add_theme_font_size_override(&"font_size", SkinKit.scaled_font_size(12, scale_factor))
 	ammunition.add_theme_font_size_override(&"font_size", SkinKit.scaled_font_size(13, scale_factor))
-	passive_name.add_theme_font_size_override(&"font_size", SkinKit.scaled_font_size(12, scale_factor))
+	info_text.add_theme_font_size_override(&"font_size", SkinKit.scaled_font_size(12, scale_factor))
+	_style_button(info_button, SkinKit.scaled_font_size(15, scale_factor))
 	skill_hint.add_theme_font_size_override(&"font_size", SkinKit.scaled_font_size(12, scale_factor))
 	var font_size := SkinKit.scaled_font_size(13, scale_factor)
 	for button: Button in weapon_buttons.values():
@@ -125,6 +172,17 @@ func apply_runtime_snapshot(snapshot: Dictionary) -> void:
 	var skill_state: Dictionary = snapshot.get("field_skill", {})
 	var skill_ticks := ceili(float(skill_state.get("cooldown", 0.0)) * 10.0)
 	var skill_block := StringName(skill_state.get("block", &""))
+	if extra_weapons != null:
+		var unlocks: Array = snapshot.get("unlocked_weapon_ids", [])
+		if unlocks != listed_unlocks:
+			listed_unlocks = unlocks.duplicate()
+			var menu := extra_weapons.get_popup()
+			menu.clear()
+			for id in FieldWeapons.owned_ids(unlocks):
+				if not WEAPON_KEYS.has(id):
+					menu.add_item(FieldWeapons.profile(id).name)
+					menu.set_item_metadata(menu.item_count-1,id)
+			extra_weapons.visible = menu.item_count > 0
 	var projection := [weapon, rounds, reserve, reload_ticks, busy, skill_ticks, skill_block]
 	if projection == last_projection:
 		return
@@ -132,13 +190,18 @@ func apply_runtime_snapshot(snapshot: Dictionary) -> void:
 
 	var rarity := ItemRarity.describe(profile["rarity"])
 	weapon_name.text = String(profile["name"])
-	weapon_rarity.text = String(rarity["label"])
+	weapon_rarity.hide()
+	weapon_name.tooltip_text = "%s · %s" % [profile["name"], rarity["label"]]
 	weapon_rarity.add_theme_color_override(&"font_color", Color(rarity["color"]))
-	weapon_icon.texture = RunVectorSkin.WEAPON_ICONS[weapon]
-	ammunition.text = "近战 · 无需弹药" if capacity == 0 else "弹匣 %d / %d  备弹 %d" % [rounds, capacity, reserve]
+	var visual := FieldWeapons.visual_id(weapon)
+	weapon_icon.texture = MODEL_ICONS.get(visual)
+	if weapon_icon.texture == null:
+		weapon_icon.texture = load("res://assets/ui/outfitter/%s_model.webp" % visual)
+	ammunition.get_parent().visible = capacity > 0
+	ammunition.text = "弹匣 %d/%d   备弹 %d" % [rounds, capacity, reserve]
 	ammunition.add_theme_color_override(&"font_color", WARNING if capacity > 0 and rounds == 0 else TEXT)
 	_apply_trait_hint(weapon, skill_block, skill_ticks)
-	reload_button.visible = capacity > 0
+	reload_button.visible = capacity > 0 and (rounds < capacity or reload_ticks > 0)
 	reload_button.disabled = busy or rounds >= capacity or reserve == 0
 	if reload_ticks > 0:
 		reload_button.text = "装填中 %.1fs" % (reload_ticks / 10.0)
@@ -152,6 +215,8 @@ func apply_runtime_snapshot(snapshot: Dictionary) -> void:
 		reload_button.text = "R 空弹"
 	else:
 		reload_button.text = "R 装填"
+	if extra_weapons != null:
+		extra_weapons.disabled = busy
 	for option: StringName in weapon_buttons:
 		var button: Button = weapon_buttons[option]
 		button.set_pressed_no_signal(option == weapon)
@@ -160,12 +225,22 @@ func apply_runtime_snapshot(snapshot: Dictionary) -> void:
 
 func _apply_trait_hint(weapon: StringName, skill_block: StringName, skill_ticks: int) -> void:
 	var passive := FieldWeapons.passive(weapon)
-	passive_name.visible = not passive.is_empty()
-	passive_name.text = String(passive.get("name", ""))
-	passive_name.tooltip_text = "" if passive.is_empty() else "被动  %s\n%s" % [passive["name"], passive["description"]]
 	var ability := FieldWeapons.skill(weapon)
+	var lines: Array[String] = [weapon_name.tooltip_text]
+	if int(FieldWeapons.profile(weapon).get("magazine", 0)) == 0:
+		lines.append("近战 · 无需弹药")
+	if not passive.is_empty():
+		lines.append("被动  %s\n%s" % [passive["name"], passive["description"]])
+	if not ability.is_empty():
+		lines.append("主动  %s\n%s\n消耗 %d 发 · 冷却 %.1f 秒" % [
+			ability["name"], ability["description"], ability["ammo_cost"], ability["cooldown_seconds"],
+		])
+	info_button.visible = not lines.is_empty()
+	info_text.text = "\n\n".join(lines)
+	_update_information_card()
+	skill_hint.visible = not ability.is_empty()
 	if ability.is_empty():
-		skill_hint.text = "无主动技能"
+		skill_hint.text = ""
 		skill_hint.tooltip_text = ""
 		skill_hint.add_theme_color_override(&"font_color", TEXT)
 		return
@@ -182,6 +257,35 @@ func _apply_trait_hint(weapon: StringName, skill_block: StringName, skill_ticks:
 		ability["description"], ability["ammo_cost"], ability["cooldown_seconds"],
 	]
 	skill_hint.add_theme_color_override(&"font_color", GOLD if skill_block == &"" else TEXT)
+
+
+func _update_information_card() -> void:
+	if info_card == null:
+		return
+	info_card.visible = info_button.visible and (info_button.is_hovered() or info_button.has_focus() or info_button.button_pressed)
+	if not info_card.visible:
+		return
+	info_card.size = Vector2(maxf(218.0, size.x - 12.0), 0.0)
+	var bounds := get_viewport_rect()
+	var anchor := get_global_rect()
+	var x := clampf(anchor.end.x - info_card.size.x, bounds.position.x + 4, bounds.end.x - info_card.size.x - 4)
+	var y := anchor.position.y - info_card.size.y - 6
+	if y < bounds.position.y + 4:
+		y = minf(anchor.end.y + 6, bounds.end.y - info_card.size.y - 4)
+	info_card.global_position = Vector2(x,y)
+
+
+# Space belongs to field locomotion. Release only this HUD control so the
+# normal modal and gameplay routers decide whether jumping is legal.
+func _input(event: InputEvent) -> void:
+	if info_button != null and info_button.has_focus() and event is InputEventKey:
+		if event.pressed and (event.physical_keycode == KEY_SPACE or event.keycode == KEY_SPACE):
+			info_button.release_focus()
+
+
+func _clear_information_pin() -> void:
+	info_button.set_pressed_no_signal(false)
+	_update_information_card()
 
 
 func _add_label(node_name: String, color: Color, parent: Container = null) -> Label:

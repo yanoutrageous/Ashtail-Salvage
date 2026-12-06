@@ -16,6 +16,7 @@ var layout_profile: Dictionary = {}
 var marker_size: Vector2 = Vector2(28, 28)
 var marker_font_size: int = 13
 var visible_map_rect: Rect2i = Rect2i()
+var _last_scan_position := Vector2i(-1, -1)
 const LEGACY_MINIMAP_VALIDATION_MARKER := "MiniMap: icons fallback to text"
 const G10_MINIMAP_CLICK_VALIDATION_MARKER := "MiniMapPanel click opens MapOverlay"
 const UNKNOWN_CELL_ASSET_ID := &"ui.art21.map.cell.unknown"
@@ -38,6 +39,8 @@ func apply_view_model(next_view_model: MiniMapViewModel) -> void:
 
 
 func apply_layout_profile(profile: Dictionary) -> void:
+	if layout_profile == profile:
+		return
 	layout_profile = profile.duplicate(true)
 	var is_low := bool(layout_profile.get("is_low_resolution", false))
 	var is_high := bool(layout_profile.get("is_high_resolution", false))
@@ -85,6 +88,15 @@ func _draw() -> void:
 		draw_rect(Rect2(Vector2(1.0, 1.0), size - Vector2(2.0, 2.0)), Color(0.88, 0.64, 0.24, 0.95), false, 2.0)
 
 
+var _next_cell_index := 0
+
+func _trim_grid(grid: GridContainer) -> void:
+	while grid.get_child_count() > _next_cell_index:
+		var child := grid.get_child(-1)
+		grid.remove_child(child)
+		child.queue_free()
+
+
 func _rebuild_grid() -> void:
 	var grid := get_node_or_null("Grid") as GridContainer
 	var placeholder := get_node_or_null("PlaceholderLabel") as Label
@@ -93,9 +105,7 @@ func _rebuild_grid() -> void:
 	_apply_child_layout()
 	grid.mouse_filter = Control.MOUSE_FILTER_IGNORE
 
-	for child in grid.get_children():
-		grid.remove_child(child)
-		child.queue_free()
+	_next_cell_index = 0
 
 	if view_model == null:
 		visible_map_rect = Rect2i()
@@ -104,6 +114,7 @@ func _rebuild_grid() -> void:
 			placeholder.add_theme_color_override("font_color", PresentationTheme.color_for_key(&"ui.accent"))
 			placeholder.add_theme_font_size_override("font_size", marker_font_size)
 			placeholder.text = "点击展开地图"
+		_trim_grid(grid)
 		return
 
 	if view_model.room_markers.is_empty():
@@ -124,12 +135,14 @@ func _rebuild_grid() -> void:
 					}, marker_size)
 			if placeholder != null:
 				placeholder.visible = false
+			_trim_grid(grid)
 			return
 		if placeholder != null:
 			placeholder.visible = true
 			placeholder.add_theme_color_override("font_color", PresentationTheme.color_for_key(&"ui.muted"))
 			placeholder.add_theme_font_size_override("font_size", marker_font_size)
 			placeholder.text = "地图未公开"
+		_trim_grid(grid)
 		return
 
 	visible_map_rect = Rect2i(Vector2i.ZERO, Vector2i(view_model.width, view_model.height))
@@ -152,6 +165,45 @@ func _rebuild_grid() -> void:
 		placeholder.add_theme_color_override("font_color", PresentationTheme.color_for_key(&"ui.muted"))
 		placeholder.add_theme_font_size_override("font_size", marker_font_size)
 		placeholder.text = ""
+	_trim_grid(grid)
+	_paint_scan_neighbors(false)
+
+
+func show_scan_neighbors(center: Vector2i) -> void:
+	if center == _last_scan_position:
+		return
+	var animate := not Art10UISkinKitScript.reduce_motion_enabled()
+	_last_scan_position = center
+	_paint_scan_neighbors(animate)
+
+
+func _paint_scan_neighbors(animate: bool) -> void:
+	var grid := get_node_or_null("Grid") as GridContainer
+	if grid == null:
+		return
+	var center := _last_scan_position
+	for cell in grid.get_children():
+		var existing := cell.get_node_or_null("ScanNeighbor") as Panel
+		if existing != null:
+			cell.remove_child(existing)
+			existing.queue_free()
+		var offset: Vector2i = cell.get_meta("scan_cell_pos", Vector2i(-9, -9)) - center
+		if not visible_map_rect.has_point(center) or offset == Vector2i.ZERO or absi(offset.x) > 1 or absi(offset.y) > 1:
+			continue
+		var outline := Panel.new()
+		outline.name = "ScanNeighbor"
+		outline.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		outline.z_index = 39
+		var style := StyleBoxFlat.new()
+		style.bg_color = Color(0.23, 0.72, 0.63, 0.14)
+		style.border_color = Color(0.53, 0.94, 0.79, 0.78)
+		style.set_border_width_all(2)
+		outline.add_theme_stylebox_override("panel", style)
+		cell.add_child(outline)
+		MapCellLayerLayoutScript.apply_rect(outline, Rect2(Vector2.ONE, marker_size - Vector2.ONE * 2))
+		if animate:
+			outline.modulate.a = 0.0
+			outline.create_tween().tween_property(outline, "modulate:a", 1.0, 0.22).set_delay(float(offset.x + offset.y + 2) * 0.054)
 
 
 func _apply_marker_scale_for_view_model(grid_size: Vector2i) -> void:
@@ -171,11 +223,26 @@ func _apply_marker_scale_for_view_model(grid_size: Vector2i) -> void:
 
 
 func _add_marker_node(grid: GridContainer, marker: Dictionary, size: Vector2) -> void:
-	var state := PresentationMapping.map_marker_state(marker)
-	var theme_key := StringName(marker.get("theme_key", &"mini.normal"))
 	var pos: Vector2i = marker.get("pos", Vector2i.ZERO)
+	var cell_name := "MiniMapCell_%d_%d" % [pos.x, pos.y]
+	var index := _next_cell_index
+	_next_cell_index += 1
+	var existing := grid.get_node_or_null(NodePath(cell_name)) as Control
+	if existing != null:
+		if existing.custom_minimum_size == size and existing.get_meta("marker_font") == marker_font_size and existing.get_meta("public_marker") == marker:
+			if existing.get_index() != index:
+				grid.move_child(existing, index)
+			return
+		grid.remove_child(existing)
+		existing.queue_free()
+	var state := PresentationMapping.map_marker_state(marker)
+	var asset_ref := RunVectorSkin.map_tile(state)
+	var theme_key := StringName(marker.get("theme_key", &"mini.normal"))
 	var cell := Control.new()
-	cell.name = "MiniMapCell_%d_%d" % [pos.x, pos.y]
+	cell.name = cell_name
+	cell.set_meta("marker_font", marker_font_size)
+	cell.set_meta("public_marker", marker.duplicate(true))
+	cell.set_meta("scan_cell_pos", pos)
 	cell.set_meta("map_marker_state", PresentationMapping.map_marker_state(marker))
 	cell.custom_minimum_size = size
 	cell.clip_contents = true
@@ -194,29 +261,19 @@ func _add_marker_node(grid: GridContainer, marker: Dictionary, size: Vector2) ->
 			var count_size := Vector2(count_font.get_string_size(str(adjacent), HORIZONTAL_ALIGNMENT_LEFT, -1, count_font_size).x + 2.0, count_font.get_height(count_font_size)).ceil()
 			layer_layout["count_rect"] = Rect2(size - count_size, count_size)
 			layer_layout["count_font_size"] = count_font_size
-	elif adjacent >= 0:
-		layer_layout["count_font_size"] = clampi(roundi(size.y * 0.40), 13, 19)
 	cell.set_meta("map_cell_layer_layout", layer_layout.duplicate(true))
 	cell.set_meta("map_cell_clip_contract", true)
-	var base := Panel.new()
-	base.name = "CellBase"
-	base.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var base_style := StyleBoxFlat.new()
-	base_style.bg_color = Color("#345458") if state != &"unknown" else Color("#0e2429")
-	base_style.border_color = Color("#597675") if state != &"unknown" else Color("#2c484b")
-	base_style.set_border_width_all(1)
-	base.add_theme_stylebox_override("panel", base_style)
-	MapCellLayerLayoutScript.apply_rect(base, Rect2(layer_layout["base_rect"]))
-	cell.add_child(base)
-	var eligibility: Dictionary = marker.get("return_eligibility", {})
-	if not bool(marker.get("is_current", false)) and bool(eligibility.get("eligible", eligibility.get("fast_return", false))):
-		var dot := ColorRect.new()
-		dot.name = "ReturnDot"
-		dot.color = Color("#f2d69f")
-		dot.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		dot.z_index = 32
-		MapCellLayerLayoutScript.apply_rect(dot, Rect2(3.0, 3.0, 4.0, 4.0))
-		cell.add_child(dot)
+	if asset_ref is Texture2D:
+		var base_icon := TextureRect.new()
+		base_icon.name = "CellBase"
+		base_icon.texture = asset_ref
+		base_icon.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+		base_icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		base_icon.stretch_mode = TextureRect.STRETCH_SCALE
+		MapCellLayerLayoutScript.apply_rect(base_icon, Rect2(layer_layout.get("base_rect", Rect2())))
+		base_icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		base_icon.z_index = int(layer_layout.get("base_z", 0))
+		cell.add_child(base_icon)
 	var overlay_ref := RunVectorSkin.map_symbol(state)
 	if overlay_ref is Texture2D:
 		var overlay_icon := TextureRect.new()
@@ -229,7 +286,7 @@ func _add_marker_node(grid: GridContainer, marker: Dictionary, size: Vector2) ->
 		overlay_icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		overlay_icon.z_index = int(layer_layout.get("semantic_z", 20))
 		cell.add_child(overlay_icon)
-	elif state not in [&"unknown", &"scanned", &"explored"]:
+	elif not (asset_ref is Texture2D) or PresentationMapping.map_marker_state(marker) not in [&"unknown", &"scanned", &"explored"]:
 		var label := Label.new()
 		label.name = "SemanticFallback"
 		var label_text := String(marker.get("label", "?"))
@@ -259,6 +316,8 @@ func _add_marker_node(grid: GridContainer, marker: Dictionary, size: Vector2) ->
 		MapCellLayerLayoutScript.apply_rect(current_ring, Rect2(layer_layout["focus_rect"]))
 		cell.add_child(current_ring)
 	grid.add_child(cell)
+	if cell.get_index() != index:
+		grid.move_child(cell, index)
 
 
 func _add_adjacent_mine_count(cell: Control, marker: Dictionary, layer_layout: Dictionary = {}) -> void:

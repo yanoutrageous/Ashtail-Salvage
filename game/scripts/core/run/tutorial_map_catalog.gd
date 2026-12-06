@@ -4,6 +4,7 @@ class_name TutorialMapCatalog
 const SupplyCatalog := preload("res://scripts/core/content/z1_supply_catalog.gd")
 const MAP_ID := "tutorial_5x5"
 const FIXED_SEED := 777
+const FIRST_RECOVERY_ORIGIN := &"first_recovery_drill"
 const EVENT_ROOMS := {Vector2i(0, 1): "information", Vector2i(0, 3): "first_aid",
 	Vector2i(2, 4): "relief", Vector2i(3, 4): "recycle"}
 

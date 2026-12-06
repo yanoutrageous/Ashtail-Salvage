@@ -208,8 +208,8 @@ func set_context_ui_suppressed(suppressed: bool) -> void:
 		_update_focus(last_player_local_pos)
 
 
-func request_nearest_interaction(player_local_pos: Vector2, allow_visible_focus_grace: bool = false) -> Dictionary:
-	var nearest = _nearest_actionable_interactable(player_local_pos, allow_visible_focus_grace)
+func request_nearest_interaction(player_local_pos: Vector2, allow_visible_focus_grace: bool = false, kinds: Array = []) -> Dictionary:
+	var nearest = _nearest_actionable_interactable(player_local_pos, allow_visible_focus_grace, kinds)
 	if nearest == null:
 		return {
 			"accepted": false,
@@ -247,6 +247,22 @@ func show_context_result(result: Dictionary) -> void:
 
 func activate_context_primary() -> bool:
 	return context_popup != null and context_popup.activate_primary()
+
+
+func activate_pickup_at(player_local_pos: Vector2) -> bool:
+	if context_ui_suppressed or context_popup == null:
+		return false
+	var target = _nearest_actionable_interactable(player_local_pos, false, [&"chest", &"ground_loot"])
+	if target == null:
+		return false
+	if target == chest and not chest.is_opened():
+		return false
+	focused_interaction_id = target.interaction_id
+	focus_residence_elapsed = 0.0
+	focus_lost_elapsed = 0.0
+	_refresh_context_popup(player_local_pos, target)
+	var instance_id := str(target.payload.get("instance_id", "")) if target != chest else ""
+	return context_popup.activate_pickup(instance_id)
 
 
 func apply_chest_search_result(result: Dictionary, snapshot: Dictionary) -> void:
@@ -1175,6 +1191,10 @@ func _refresh_context_popup(player_local_pos: Vector2, nearest = null) -> void:
 	if popup_parent_control != null and popup_parent_control.size.x > 0.0 and popup_parent_control.size.y > 0.0:
 		overlay_size = popup_parent_control.size
 	var reserved_rects := G41RuntimeLayout.context_reserved_rects_for_viewport(overlay_size)
+	for control in get_tree().get_nodes_in_group(&"run_popup_exclusion"):
+		if control is Control and control.is_visible_in_tree() and control.get_viewport() == get_viewport():
+			var to_popup := popup_parent.get_global_transform().affine_inverse() if popup_parent != null else Transform2D.IDENTITY
+			reserved_rects.append((to_popup * control.get_global_rect()).grow(6.0))
 	if popup_parent_control != null and is_inside_tree():
 		for control in get_tree().get_nodes_in_group(G41RuntimeLayout.CONTEXT_RESERVED_UI_GROUP):
 			if control is Control and control.is_visible_in_tree():
@@ -1222,7 +1242,7 @@ func _nearest_interactable(player_local_pos: Vector2):
 	return nearest
 
 
-func _nearest_actionable_interactable(player_local_pos: Vector2, allow_visible_focus_grace: bool = false):
+func _nearest_actionable_interactable(player_local_pos: Vector2, allow_visible_focus_grace: bool = false, kinds: Array = []):
 	# The proximity surface may focus read-only hazards, but an explicit input
 	# must never turn that observation into an implicit room command.
 	var locked = _interactable_by_id(focused_interaction_id)
@@ -1233,6 +1253,7 @@ func _nearest_actionable_interactable(player_local_pos: Vector2, allow_visible_f
 	# default strict radius so stale UI cannot bypass proximity authority.
 	if (
 		_is_actionable_interactable(locked)
+		and (kinds.is_empty() or locked.interaction_kind in kinds)
 		and (
 			locked.can_interact_from(player_local_pos)
 			or (
@@ -1257,6 +1278,8 @@ func _nearest_actionable_interactable(player_local_pos: Vector2, allow_visible_f
 		if special != null and not bool(special.payload.get("display_only", false)):
 			candidates.append(special)
 	for candidate in candidates:
+		if not kinds.is_empty() and candidate.interaction_kind not in kinds:
+			continue
 		var distance: float = float(candidate.distance_to_local(player_local_pos))
 		if not candidate.can_interact_from(player_local_pos) or distance >= nearest_distance:
 			continue
