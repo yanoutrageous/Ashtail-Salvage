@@ -27,6 +27,7 @@ func _run() -> void:
 	_check_active_behaviors()
 	_check_guard_counter_repair_and_echo()
 	_check_timing_obstacles_and_control()
+	_check_charge_and_jump_contact()
 	_check_return_projectile_boundary()
 	_check_death_pause_and_determinism()
 	_check_echo_survives_the_triggering_hit()
@@ -390,6 +391,59 @@ func _check_midair_death_and_mixed_encounter() -> void:
 			_require(false, "mixed encounter position at tick %d was (%.9f, %.9f)" % [tick, position.x, position.y])
 			break
 	_require(mixed.enemies.size() >= 14, "mixed encounter lost its registered enemy roster")
+
+
+func _check_charge_and_jump_contact() -> void:
+	for type: StringName in [&"z1_monster_m03", &"field_rush"]:
+		for dodge in [false, true]:
+			var sim := CombatSimulation.new()
+			sim.start({"monster_types": [type], "player_pos": Vector2(0.53, 0.50), "player_hp": 100, "player_max_hp": 100})
+			sim.enemies[0].merge({"pos": Vector2(0.70, 0.50), "state": &"idle", "entry_grace_remaining": 0.0}, true)
+			var behavior := StringName(sim.enemies[0]["behavior_id"])
+			var warning := _await_hazard(sim, behavior)
+			if warning.is_empty():
+				continue
+			if dodge:
+				sim.set_player_input(Vector2.DOWN)
+				sim.advance_ticks(38)
+				sim.set_player_input(Vector2.ZERO)
+			var contacts: Array[Dictionary] = []
+			for tick in range(80):
+				sim.advance_ticks(1)
+				for event in sim.drain_events():
+					if event.get("event_type") == &"charge_contact":
+						contacts.append(event)
+				if sim.enemies[0]["state"] == &"cooldown":
+					break
+			if dodge:
+				_require(contacts.is_empty() and int(sim.player.hp) == 100, "%s followed or damaged a sidestepping player" % type)
+				_require(float(sim.enemies[0].pos.x) < float(sim.player.pos.x), "%s did not continue down the empty lane" % type)
+			else:
+				_require(contacts.size() == 1 and int(sim.player.hp) == 100 - int(sim.enemies[0].damage), "%s did not resolve exactly one contact hit" % type)
+				var stopped := Vector2(sim.enemies[0].pos)
+				var gap := stopped.distance_to(sim.player.pos)
+				_require(stopped.x > float(sim.player.pos.x) and is_equal_approx(gap, CombatSimulation.PLAYER_RADIUS + float(sim.enemies[0].body_radius)), "%s did not stop at the front of the player" % type)
+				_require(sim.hazards.is_empty(), "%s kept the charge hazard after braking" % type)
+				var saved := sim.export_transaction_state()
+				_require(sim.validate_transaction_state(saved), "%s stop state is invalid for resume" % type)
+				sim.import_transaction_state(saved)
+				sim.advance_ticks(8)
+				_require(stopped.is_equal_approx(sim.enemies[0].pos), "%s moved after stopping or resuming cooldown" % type)
+	var leap = _fixture(13, 0.23)
+	var leap_warning := _await_hazard(leap, &"marked_jump")
+	if not leap_warning.is_empty():
+		var hero := Vector2(leap.player.pos)
+		leap.advance_ticks(63)
+		_require(_has_event(leap.drain_events(), &"jump_landed"), "M13 did not land")
+		_require(Vector2(leap.enemies[0].pos).distance_to(hero) >= 0.045, "M13 landed inside the player footprint")
+		_require(Vector2(leap.player.pos).is_equal_approx(hero) and int(leap.player.hp) < 1000, "M13 landing displaced the player or missed its marked damage area")
+	var covered_leap = _fixture(13, 0.24)
+	covered_leap.set_arena_obstacles([Rect2(0.55, 0.30, 0.03, 0.40)])
+	var covered_warning := _await_hazard(covered_leap, &"marked_jump")
+	if not covered_warning.is_empty():
+		covered_leap.advance_ticks(63)
+		_require(_has_event(covered_leap.drain_events(), &"jump_landed"), "M13 did not complete its leap beside cover")
+		_require(float(covered_leap.enemies[0].pos.x) > 0.58 and int(covered_leap.player.hp) == 1000, "M13 jumped or dealt damage through solid cover")
 
 
 func _await_hazard(simulation, behavior: StringName) -> Dictionary:

@@ -1,0 +1,17 @@
+Game VFX artwork sources
+
+Reactorcore - Gun Muzzle Flash Effects (Fire and Ion and Melee)
+https://opengameart.org/content/gun-muzzle-flash-effects-fire-and-ion-and-melee
+Source archive: rc_art_-_muzzle_effects.zip
+28 Fire.png -> rifle_flash.png; Muzzle Mega Fire_1.png -> volley_flash.png;
+39 Fire.png -> tracer.png. Cropped and neutralised tracer colours for in-game tint.
+
+Cethiel - Weapon Slash - Effect
+https://opengameart.org/content/weapon-slash-effect
+Classic.zip, Classic_21.png / Classic_22.png.
+axe_drybrush.png is a cropped and straightened strike texture; contact_chip.png
+is a cropped monochrome impact accent.
+
+Both source artworks are offered under CC0 1.0 Universal.
+https://creativecommons.org/publicdomain/zero/1.0/
+https://creativecommons.org/publicdomain/zero/1.0/legalcode

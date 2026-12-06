@@ -3,12 +3,14 @@ extends Node3D
 
 const Art := preload("res://scripts/presentation/voxel_a1/voxel_enemy_art.gd")
 const Dust := preload("res://scripts/presentation/voxel_a1/voxel_hostile_dust.gdshader")
-const COLD := Color("#49ddfc")
-const AMETHYST := Color("#ba64f3")
+const Palette := preload("res://scripts/presentation/voxel_a1/voxel_enemy_palette.gd")
+const COLD := Palette.SCOUT
 const GEL := Color("#91cd52")
 const HOT := Color("#ff993d")
 const IVORY := Color("#fff0ca")
 const GROUND := 0.093
+const GROUND_LAYER_INDEX := 19
+const GROUND_LAYER := 1 << GROUND_LAYER_INDEX
 
 var rng := RandomNumberGenerator.new()
 var terrain: Array[Rect2] = []
@@ -17,18 +19,32 @@ var items: Array[Dictionary] = []
 var lights: Array[Dictionary] = []
 var dust: Array[Dictionary] = []
 var scars: Array[Dictionary] = []
-var beam_mesh: ArrayMesh
+var ribbons: Array[Dictionary] = []
 var tip_mesh: ArrayMesh
 var spark_mesh: ArrayMesh
 var rock_mesh: ArrayMesh
+var ground_active := false
+var clock := 0.0
 
 
 func build() -> void:
 	rng.seed = 62371
-	beam_mesh = _make_beam()
 	tip_mesh = _shape([Vector3(0, 0, -0.52), Vector3(0.43, 0, -0.16), Vector3(0, 0, 0.6)], false)
 	spark_mesh = _shape([Vector3(0, 0, -0.55), Vector3(0.44, 0, -0.23), Vector3(0, 0, 0.53)], true)
 	rock_mesh = Art.voxel_mass("slag")
+	var ribbon_material := StandardMaterial3D.new()
+	ribbon_material.vertex_color_use_as_albedo = true
+	ribbon_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	ribbon_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	ribbon_material.cull_mode = BaseMaterial3D.CULL_DISABLED
+	for i in 3:
+		var ribbon := MeshInstance3D.new()
+		ribbon.mesh = ImmediateMesh.new()
+		ribbon.material_override = ribbon_material
+		ribbon.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(ribbon)
+		ribbon.hide()
+		ribbons.append({"node": ribbon, "owner": "", "samples": []})
 	for i in 96:
 		var node := MeshInstance3D.new()
 		var material := StandardMaterial3D.new()
@@ -54,6 +70,7 @@ func build() -> void:
 	for i in 3:
 		var light := OmniLight3D.new()
 		light.omni_attenuation = 2.0
+		light.layers = 1 | GROUND_LAYER
 		light.shadow_enabled = false
 		light.light_energy = 0.0
 		add_child(light)
@@ -61,77 +78,87 @@ func build() -> void:
 
 
 func clear() -> void:
+	ground_active = false
 	for slot: Dictionary in items + dust + lights:
 		slot["left"] = -1.0
 		(slot["node"] as Node3D).hide()
 	for scar in scars:
 		(scar["node"] as MeshInstance3D).queue_free()
 	scars.clear()
+	for ribbon in ribbons:
+		ribbon["samples"].clear()
+		ribbon["owner"] = ""
+		(ribbon["node"] as MeshInstance3D).hide()
+
+
+func weapon_ribbon(owner: String, blade: PackedVector3Array) -> void:
+	if blade[0].distance_squared_to(blade[1]) < 0.012:
+		return
+	var available: Dictionary = {}
+	for ribbon in ribbons:
+		if ribbon["owner"] == owner:
+			available = ribbon
+			break
+		if available.is_empty() and ribbon["samples"].is_empty():
+			available = ribbon
+	if available.is_empty():
+		return
+	available["owner"] = owner
+	var samples: Array = available["samples"]
+	if not samples.is_empty() and blade[1].distance_squared_to(samples.back()["blade"][1]) > 1.21:
+		samples.clear()
+	samples.append({"blade": blade, "at": clock})
+
+
+func _draw_weapon_ribbon(ribbon: Dictionary) -> bool:
+	var mesh_node := ribbon["node"] as MeshInstance3D
+	var mesh := mesh_node.mesh as ImmediateMesh
+	var samples: Array = ribbon["samples"]
+	while not samples.is_empty() and clock - float(samples[0]["at"]) >= 0.19:
+		samples.pop_front()
+	mesh_node.visible = samples.size() >= 2
+	if not mesh_node.visible:
+		return false
+	mesh.clear_surfaces()
+	mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLES)
+	var band := [0.0, 0.52, 0.86, 1.0]
+	var colors := [Color("#8d3222", 0.04), Color("#d85f2a", 0.50), Color("#ffab55", 0.85), Color("#fff0c1", 0.97)]
+	for i in range(1, samples.size()):
+		var old: PackedVector3Array = samples[i - 1]["blade"]
+		var next: PackedVector3Array = samples[i]["blade"]
+		var tail := 1.0 - smoothstep(0.0, 0.19, clock - float(samples[i - 1]["at"]))
+		var head := 1.0 - smoothstep(0.0, 0.19, clock - float(samples[i]["at"]))
+		for j in 3:
+			var o0 := old[0].lerp(old[1], band[j])
+			var o1 := old[0].lerp(old[1], band[j + 1])
+			var n0 := next[0].lerp(next[1], band[j])
+			var n1 := next[0].lerp(next[1], band[j + 1])
+			var dark: Color = colors[j]
+			var light: Color = colors[j + 1]
+			var vertices := [o0, n0, n1, o0, n1, o1]
+			var tints := [Color(dark, dark.a * tail), Color(dark, dark.a * head), Color(light, light.a * head),
+				Color(dark, dark.a * tail), Color(light, light.a * head), Color(light, light.a * tail)]
+			for k in 6:
+				mesh.surface_set_color(tints[k])
+				mesh.surface_add_vertex(vertices[k])
+	mesh.surface_end()
+	return true
 
 
 func release(kind: StringName, origin: Vector3, finish: Vector3, heading: Vector3, radius: float, fists: PackedVector3Array, half_angle := PI) -> void:
 	match kind:
 		&"slam":
-			_slam(origin, heading, radius, fists, half_angle)
+			_slam(origin, heading, radius, fists, half_angle, 1)
+		&"ground_slam":
+			_slam(origin, heading, radius, fists, half_angle, GROUND_LAYER)
 		&"charge":
 			_contact(origin + Vector3.UP * 0.32, heading, HOT, 0.65, 10)
 		&"laser":
 			_contact(origin, heading, COLD, 0.70, 13)
-		&"spread":
-			for i in 3:
-				var angle := (i - 1) * 0.366
-				_contact(origin + heading * 0.21, heading.rotated(Vector3.UP, angle), AMETHYST, 0.45, 4)
-			_plume(origin - heading * 0.04, -heading * 0.38, Color("#654882"), 0.82, 0.37, 0.38)
 		&"gel_lunge":
 			_gel(origin, finish, heading, radius, false)
 		&"gel_splash":
 			_gel(origin, finish, heading, radius, true)
-
-
-func laser_view(parent: Node3D) -> Node3D:
-	var group := Node3D.new()
-	parent.add_child(group)
-	var beam := MeshInstance3D.new()
-	beam.mesh = beam_mesh
-	var material := StandardMaterial3D.new()
-	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	material.vertex_color_use_as_albedo = true
-	material.cull_mode = BaseMaterial3D.CULL_DISABLED
-	material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	beam.material_override = material
-	beam.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	group.add_child(beam)
-	for i in 4:
-		var glint := MeshInstance3D.new()
-		glint.mesh = tip_mesh
-		glint.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		glint.scale = Vector3(0.22, 0.12, 0.062)
-		var glint_material := StandardMaterial3D.new()
-		glint_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		glint_material.albedo_color = Color("#a1f3ff")
-		glint_material.cull_mode = BaseMaterial3D.CULL_DISABLED
-		glint.material_override = glint_material
-		group.add_child(glint)
-	return group
-
-
-func bolt_view(parent: Node3D) -> Node3D:
-	var root := Node3D.new()
-	parent.add_child(root)
-	for i in 4:
-		var bolt := MeshInstance3D.new()
-		bolt.mesh = tip_mesh if i == 0 else spark_mesh
-		bolt.position.z = -i * 0.19
-		bolt.scale = Vector3(0.25, 0.20, 0.49) if i == 0 else Vector3(0.18 - i * 0.037, 0.14 - i * 0.028, 0.24)
-		var mat := StandardMaterial3D.new()
-		mat.albedo_color = Color("#f4dbff") if i == 0 else AMETHYST.lerp(Color("#503c88"), float(i) / 5.0)
-		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		mat.vertex_color_use_as_albedo = true
-		mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-		bolt.material_override = mat
-		bolt.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		root.add_child(bolt)
-	return root
 
 
 func beam_contact(at: Vector3, heading: Vector3, first: bool) -> void:
@@ -142,9 +169,30 @@ func beam_contact(at: Vector3, heading: Vector3, first: bool) -> void:
 		Vector3(0.055, 0.075, 0.38), 0.21, COLD, -heading, true)
 
 
-func bolt_contact(at: Vector3, heading: Vector3) -> void:
-	_contact(at, -heading, AMETHYST, 0.64, 9)
-	_plume(at, -heading * 0.36, Color("#9065b4"), 0.54, 0.35, 0.26)
+func spread_flash(origin: Vector3, heading: Vector3, color: Color, count: int) -> void:
+	var rays := clampi(count, 1, 3)
+	for i in rays:
+		var angle := (i - (rays - 1) * 0.5) * 0.366
+		_contact(origin + heading * 0.21, heading.rotated(Vector3.UP, angle), color, 0.45, 4)
+	_plume(origin - heading * 0.04, -heading * 0.38, color.darkened(0.43), 0.82, 0.37, 0.38)
+
+
+func bolt_contact(at: Vector3, heading: Vector3, color: Color) -> void:
+	_contact(at, -heading, color, 0.64, 9)
+	_plume(at, -heading * 0.36, color.darkened(0.31), 0.54, 0.35, 0.26)
+
+
+func floor_burst(at: Vector3, heading: Vector3, tint: Color, pulling: bool = false) -> void:
+	if not _walkable(at):
+		return
+	if not pulling:
+		_contact(at + Vector3.UP * 0.09, heading, tint, 0.72, 7, GROUND_LAYER)
+	for i in 7:
+		var outward := heading.rotated(Vector3.UP, lerpf(-0.94, 0.94, float(i) / 6.0))
+		var from := _floor_end(at, at + outward * rng.randf_range(0.54, 1.09)) if pulling else at
+		var velocity := (-outward * 2.4 if pulling else outward * 2.8) + Vector3.UP * 0.74
+		_emit(tip_mesh, from + Vector3.UP * 0.12, velocity, Vector3(0.12, 0.07, 0.30),
+			0.26 + float(i % 3) * 0.035, tint.lerp(IVORY, 0.15 * (i % 3)), outward, true, float(i % 3) * 0.013, GROUND_LAYER)
 
 
 func charge_step(from: Vector3, to: Vector3, facing: Vector3) -> void:
@@ -157,20 +205,20 @@ func charge_step(from: Vector3, to: Vector3, facing: Vector3) -> void:
 		if not _walkable(spot):
 			continue
 		_emit(rock_mesh, spot, -facing * 1.35 + side * sign_value * 0.46 + Vector3.UP * 1.48,
-			Vector3(0.21, 0.19, 0.30), 0.48, Color("#827061"), facing, false)
+			Vector3(0.21, 0.19, 0.30), 0.48, Color("#827061"), facing, false, 0.0, GROUND_LAYER)
 		_emit(spark_mesh, spot + Vector3.UP * 0.1, -facing * 1.6 + Vector3.UP * 0.62,
-			Vector3(0.051, 0.062, 0.56), 0.20, HOT, -facing, true)
-		_plume(spot, -facing * 0.72, Color("#a37f61"), 0.82, 0.43, 0.48)
+			Vector3(0.051, 0.062, 0.56), 0.20, HOT, -facing, true, 0.0, GROUND_LAYER)
+		_plume(spot, -facing * 0.72, Color("#a37f61"), 0.82, 0.43, 0.48, GROUND_LAYER)
 
 
-func _slam(origin: Vector3, heading: Vector3, radius: float, fists: PackedVector3Array, half_angle: float) -> void:
+func _slam(origin: Vector3, heading: Vector3, radius: float, fists: PackedVector3Array, half_angle: float, render_layer: int) -> void:
 	var side := heading.cross(Vector3.UP)
 	for i in 2:
 		var at := fists[i] if i < fists.size() else origin + side * (i * 1.04 - 0.52) + heading * 0.57
 		at.y = GROUND
 		if not _walkable(at):
 			at = origin
-		_contact(at + Vector3.UP * 0.08, heading, HOT, 0.83, 13)
+		_contact(at + Vector3.UP * 0.08, heading, HOT, 0.83, 13, render_layer)
 	var triangles := SurfaceTool.new()
 	triangles.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var direction_count := 8
@@ -199,12 +247,13 @@ func _slam(origin: Vector3, heading: Vector3, radius: float, fists: PackedVector
 		for j in 2:
 			var span := rng.randf_range(0.24, 0.42)
 			_emit(rock_mesh, rubble - forward * j * 0.17, forward * rng.randf_range(0.4, 1.45) + Vector3.UP * rng.randf_range(2.95, 4.6),
-				Vector3(span * 1.12, span * 1.38, span * 1.29), rng.randf_range(0.41, 0.65), Color("#a37853").lerp(Color("#bca181"), rng.randf()), forward, false, j * 0.041 + reach * 0.012)
-		_plume(rubble, forward * 0.93, Color("#a87b58"), 1.46, 0.61, 0.59)
+				Vector3(span * 1.12, span * 1.38, span * 1.29), rng.randf_range(0.41, 0.65), Color("#a37853").lerp(Color("#bca181"), rng.randf()), forward, false, j * 0.041 + reach * 0.012, render_layer)
+		_plume(rubble, forward * 0.93, Color("#a87b58"), 1.46, 0.61, 0.59, render_layer)
 	var mesh := triangles.commit()
 	if mesh != null:
 		var node := MeshInstance3D.new()
 		node.mesh = mesh
+		node.layers = render_layer
 		node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		var mat := StandardMaterial3D.new()
 		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
@@ -213,7 +262,7 @@ func _slam(origin: Vector3, heading: Vector3, radius: float, fists: PackedVector
 		mat.vertex_color_use_as_albedo = true
 		node.material_override = mat
 		add_child(node)
-		scars.append({"node": node, "left": 0.77})
+		scars.append({"node": node, "left": 0.77, "born": clock})
 	_lamp(origin + Vector3.UP * 0.32, HOT, 3.35, 3.6, 0.24)
 
 
@@ -233,15 +282,15 @@ func _gel(origin: Vector3, finish: Vector3, heading: Vector3, radius: float, spl
 	_contact(center + Vector3.UP * 0.17, heading, GEL, 0.60, 8)
 
 
-func _contact(at: Vector3, heading: Vector3, color: Color, size: float, count: int) -> void:
-	_emit(tip_mesh, at, Vector3.ZERO, Vector3(0.27, 0.29, 0.62) * size, 0.11, IVORY.lerp(color, 0.24), heading, true)
+func _contact(at: Vector3, heading: Vector3, color: Color, size: float, count: int, render_layer := 1) -> void:
+	_emit(tip_mesh, at, Vector3.ZERO, Vector3(0.27, 0.29, 0.62) * size, 0.11, IVORY.lerp(color, 0.24), heading, true, 0.0, render_layer)
 	for i in count:
 		var d := heading.rotated(Vector3.UP, rng.randf_range(-1.6, 1.6) + (PI if i % 4 == 0 else 0.0))
 		var rise := rng.randf_range(0.38, 1.65)
 		var v := (d + Vector3.UP * rise).normalized()
 		var length := rng.randf_range(0.25, 0.88) * size
 		_emit(spark_mesh, at + v * 0.11, v * rng.randf_range(1.8, 4.9), Vector3(length * 0.21, length * 0.17, length),
-			rng.randf_range(0.11, 0.27), color.lerp(IVORY, 0.64 if i % 3 == 0 else 0.15), v, true)
+			rng.randf_range(0.11, 0.27), color.lerp(IVORY, 0.64 if i % 3 == 0 else 0.15), v, true, 0.0, render_layer)
 	_lamp(at + Vector3.UP * 0.13, color, 0.71 + size * 1.6, 1.3 + size, 0.143)
 
 
@@ -283,10 +332,11 @@ func _pick(pool: Array[Dictionary]) -> Dictionary:
 	return slot
 
 
-func _emit(mesh: ArrayMesh, at: Vector3, velocity: Vector3, dims: Vector3, life: float, tint: Color, along: Vector3, luminous: bool, delay := 0.0) -> void:
+func _emit(mesh: ArrayMesh, at: Vector3, velocity: Vector3, dims: Vector3, life: float, tint: Color, along: Vector3, luminous: bool, delay := 0.0, render_layer := 1) -> void:
 	var slot := _pick(items)
 	var n := slot["node"] as MeshInstance3D
 	n.mesh = mesh
+	n.layers = render_layer
 	n.position = at
 	n.scale = Vector3.ONE
 	var up := Vector3.RIGHT if absf(along.normalized().dot(Vector3.UP)) > 0.94 else Vector3.UP
@@ -296,12 +346,13 @@ func _emit(mesh: ArrayMesh, at: Vector3, velocity: Vector3, dims: Vector3, life:
 	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED if luminous else BaseMaterial3D.SHADING_MODE_PER_PIXEL
 	mat.albedo_color = tint
 	n.visible = delay <= 0.0
-	slot.merge({"left": life + delay, "life": life, "at": at, "v": velocity, "size": dims, "color": tint, "lit": luminous}, true)
+	slot.merge({"left": life + delay, "life": life, "at": at, "v": velocity, "size": dims, "color": tint, "lit": luminous, "born": clock}, true)
 
 
-func _plume(at: Vector3, velocity: Vector3, tint: Color, width: float, height: float, life: float) -> void:
+func _plume(at: Vector3, velocity: Vector3, tint: Color, width: float, height: float, life: float, render_layer := 1) -> void:
 	var slot := _pick(dust)
 	var n := slot["node"] as MeshInstance3D
+	n.layers = render_layer
 	var material := n.material_override as ShaderMaterial
 	material.set_shader_parameter("dust_color", Color(tint, 0.51))
 	material.set_shader_parameter("seed", rng.randf_range(0.0, 17.0))
@@ -309,7 +360,7 @@ func _plume(at: Vector3, velocity: Vector3, tint: Color, width: float, height: f
 	n.position = at + Vector3.UP * height * 0.32
 	n.scale = Vector3(width, height, 1.0)
 	n.show()
-	slot.merge({"left": life, "life": life, "at": n.position, "v": velocity, "size": n.scale}, true)
+	slot.merge({"left": life, "life": life, "at": n.position, "v": velocity, "size": n.scale, "born": clock}, true)
 
 
 func _lamp(at: Vector3, tint: Color, energy: float, reach: float, life: float) -> void:
@@ -320,27 +371,36 @@ func _lamp(at: Vector3, tint: Color, energy: float, reach: float, life: float) -
 	light.omni_range = reach
 	light.light_energy = energy
 	light.show()
-	slot.merge({"left": life, "life": life, "energy": energy}, true)
+	slot.merge({"left": life, "life": life, "energy": energy, "born": clock}, true)
+
+
+func begin_frame(delta: float) -> void:
+	clock += delta
 
 
 func step(delta: float, camera: Camera3D) -> bool:
 	var drawing := false
+	ground_active = false
+	for ribbon in ribbons:
+		drawing = _draw_weapon_ribbon(ribbon) or drawing
 	for slot in items:
 		if float(slot["left"]) <= 0.0:
 			continue
-		slot["left"] = float(slot["left"]) - delta
+		var elapsed := delta if slot["born"] < clock else 0.0
+		slot["left"] = float(slot["left"]) - elapsed
 		var n := slot["node"] as MeshInstance3D
 		var age := float(slot["life"]) - float(slot["left"])
 		n.visible = age >= 0.0 and float(slot["left"]) > 0.0
 		if not n.visible:
 			continue
-		drawing = true
+		drawing = drawing or n.layers != GROUND_LAYER
+		ground_active = ground_active or n.layers == GROUND_LAYER
 		var u := age / float(slot["life"])
 		var v: Vector3 = slot["v"]
 		var p: Vector3 = slot["at"] + v * age
 		if not bool(slot["lit"]):
 			p.y = maxf(GROUND, p.y - age * age * 5.3)
-			n.rotate_x(delta * 4.7)
+			n.rotate_x(elapsed * 4.7)
 		n.position = p
 		n.scale = (slot["size"] as Vector3) * (1.0 - smoothstep(0.26, 1.0, u) * 0.55)
 		var tint: Color = slot["color"]
@@ -348,11 +408,12 @@ func step(delta: float, camera: Camera3D) -> bool:
 	for slot in dust:
 		if float(slot["left"]) <= 0.0:
 			continue
-		slot["left"] = float(slot["left"]) - delta
+		slot["left"] = float(slot["left"]) - (delta if slot["born"] < clock else 0.0)
 		var plume := slot["node"] as MeshInstance3D
 		plume.visible = float(slot["left"]) > 0.0
 		if plume.visible:
-			drawing = true
+			drawing = drawing or plume.layers != GROUND_LAYER
+			ground_active = ground_active or plume.layers == GROUND_LAYER
 			var age := float(slot["life"]) - float(slot["left"])
 			plume.position = slot["at"] + (slot["v"] as Vector3) * age + Vector3.UP * age * 0.24
 			plume.basis = camera.basis
@@ -361,20 +422,21 @@ func step(delta: float, camera: Camera3D) -> bool:
 	for slot in lights:
 		if float(slot["left"]) <= 0.0:
 			continue
-		slot["left"] = float(slot["left"]) - delta
+		slot["left"] = float(slot["left"]) - (delta if slot["born"] < clock else 0.0)
 		var light := slot["node"] as OmniLight3D
 		light.light_energy = float(slot["energy"]) * pow(maxf(0.0, float(slot["left"])) / float(slot["life"]), 2.0)
 		light.visible = float(slot["left"]) > 0.0
 	for i in range(scars.size() - 1, -1, -1):
 		var scar := scars[i]
-		scar["left"] = float(scar["left"]) - delta
+		scar["left"] = float(scar["left"]) - (delta if scar["born"] < clock else 0.0)
 		var mesh := scar["node"] as MeshInstance3D
 		if float(scar["left"]) <= 0.0:
 			mesh.hide()
 			mesh.queue_free()
 			scars.remove_at(i)
 		else:
-			drawing = true
+			drawing = drawing or mesh.layers != GROUND_LAYER
+			ground_active = ground_active or mesh.layers == GROUND_LAYER
 			(mesh.material_override as StandardMaterial3D).albedo_color = Color(1, 1, 1, minf(1.0, float(scar["left"]) * 2.2))
 	return drawing
 
@@ -393,30 +455,6 @@ func _shape(profile: Array, flare: bool) -> ArrayMesh:
 		_face(surface, [a, rim[i], rim[next], c, rim[next], rim[i]], tones[i])
 	surface.generate_normals()
 	return surface.commit()
-
-
-func _make_beam() -> ArrayMesh:
-	var s := SurfaceTool.new()
-	s.begin(Mesh.PRIMITIVE_TRIANGLES)
-	for i in 13:
-		var t := float(i) / 13.0
-		var u := float(i + 1) / 13.0
-		var span := 0.070 if i in [0, 12] else 0.094 + 0.035 * absf(sin(i * 2.399))
-		var k := span * (1.65 if i % 3 == 0 else 1.38)
-		var core := 0.023 + float(i % 2) * 0.009
-		for face_index in 4:
-			var a := TAU * face_index / 4.0
-			var b := a + TAU / 4.0
-			var offset_a := Vector3(cos(a), sin(a), 0)
-			var offset_b := Vector3(cos(b), sin(b), 0)
-			var p := Vector3(0, 0, t)
-			var q := Vector3(0, 0, (u + t) * 0.50)
-			var r := Vector3(0, 0, u)
-			var shell := Color(COLD.lerp(Color("#2087bf"), 0.33 + 0.14 * (face_index % 3)), 0.67)
-			_face(s, [p + offset_a * span, q + offset_a * k, q + offset_b * k, p + offset_a * span, q + offset_b * k, p + offset_b * span], shell)
-			_face(s, [q + offset_a * k, r + offset_a * span, r + offset_b * span, q + offset_a * k, r + offset_b * span, q + offset_b * k], shell.lightened(0.18))
-			_face(s, [p + offset_a * core, r + offset_a * core, r + offset_b * core, p + offset_a * core, r + offset_b * core, p + offset_b * core], Color("#e5faff"))
-	return s.commit()
 
 
 func _face(s: SurfaceTool, points: Array, tint: Color) -> void:

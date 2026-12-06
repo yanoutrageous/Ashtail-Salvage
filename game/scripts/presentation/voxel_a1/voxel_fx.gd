@@ -1,10 +1,38 @@
 extends Node3D
 ## A trail section is a diamond cross-section following the real blade in world space.
 
-const TTL := 0.15
+const WeaponInk := preload("res://scripts/presentation/voxel_a1/weapon_ink.gd")
+const DRYBRUSH := preload("res://assets/voxel_a1/weapon_ink/axe_drybrush.png")
+var ink: WeaponInk
+
+const TTL := 0.18
 const SECTIONS := 19
+const BLADE_PAINT := """
+shader_type canvas_item;
+varying vec4 ribbon_color;
+void vertex() {
+	ribbon_color = COLOR;
+}
+void fragment() {
+	float ink = texture(TEXTURE, UV).a;
+	float shape = smoothstep(0.01, 0.29, UV.y) * (1.0 - smoothstep(0.67, 0.99, UV.y));
+	float grain = ink * ink;
+	COLOR = vec4(ribbon_color.rgb * (0.77 + 0.32 * grain),
+		ribbon_color.a * shape * (0.46 + 0.54 * ink));
+}
+"""
+var crop_center := Vector3.ZERO
+var draw_radius := 0.0
 var clock := 0.0
 var samples: Array[Dictionary] = []
+var blade_canvas: Array[MeshInstance2D] = []
+var blade_projection_y := Vector3.ZERO
+var blade_pixels := 1.0
+var has_particles := false
+var batchable := true
+var flat_particles: Node2D
+var flat_meshes: Dictionary = {}
+var flat_parts: Array[Dictionary] = []
 var trails: Array[MeshInstance3D] = []
 var pools: Dictionary = {}
 var rng := RandomNumberGenerator.new()
@@ -21,8 +49,13 @@ func build() -> void:
 	tint.vertex_color_use_as_albedo = true
 	for _i in 2:
 		var layer := MeshInstance3D.new()
-		layer.mesh = ImmediateMesh.new()
-		layer.material_override = tint
+		layer.mesh = _trail_mesh()
+		layer.hide()
+		var layer_tint := tint.duplicate() as StandardMaterial3D
+		layer_tint.render_priority = _i - 1
+		if _i == 0:
+			layer_tint.albedo_texture = DRYBRUSH
+		layer.material_override = layer_tint
 		layer.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		add_child(layer)
 		trails.append(layer)
@@ -44,6 +77,8 @@ func build() -> void:
 			add_child(n)
 			pool.append({"node": n})
 		pools[spec[0]] = pool
+		var arrays: Array = spec[2].get_mesh_arrays() if spec[2] is PrimitiveMesh else spec[2].surface_get_arrays(0)
+		flat_meshes[spec[0]] = [arrays[Mesh.ARRAY_VERTEX], arrays[Mesh.ARRAY_INDEX]]
 	flash = OmniLight3D.new()
 	flash.light_color = Color("#ffbe73")
 	flash.omni_range = 2.2
@@ -51,14 +86,41 @@ func build() -> void:
 	add_child(flash)
 
 
-func trace(edge: PackedVector3Array, variation: int = 0) -> void:
+func attach_blade_canvas(parent: Node2D, center: Vector2, pixels: float, elevation: float) -> void:
+	blade_pixels = pixels
+	blade_projection_y = Vector3(0.0, -cos(elevation), sin(elevation)) * pixels
+	for layer in trails.size():
+		var surface := MeshInstance2D.new()
+		surface.mesh = _trail_mesh(true)
+		if layer == 0:
+			surface.texture = DRYBRUSH
+			var shader := Shader.new()
+			shader.code = BLADE_PAINT
+			var paint := ShaderMaterial.new()
+			paint.shader = shader
+			surface.material = paint
+		surface.position = center
+		parent.add_child(surface)
+		surface.hide()
+		blade_canvas.append(surface)
+	flat_particles = Node2D.new()
+	parent.add_child(flat_particles)
+	flat_particles.position = center
+	flat_particles.draw.connect(_draw_flat_particles)
+	flat_particles.hide()
+	ink = WeaponInk.new()
+	parent.add_child(ink)
+	ink.configure(center, pixels, elevation)
+
+
+func trace(edge: PackedVector3Array, variation: int = 0, age := 0.0) -> void:
 	trail_style = clampi(variation, 0, 2)
 	if edge.size() < 5:
 		return
 	var lip := edge[1].lerp(edge[2], 0.32)
 	if not samples.is_empty() and lip.distance_squared_to(samples.back()["lip"]) < 0.0001:
 		return
-	samples.append({"t": clock, "lip": lip, "heel": edge[4]})
+	samples.append({"t": clock - age, "lip": lip, "heel": edge[4]})
 
 
 func prime_render_pipeline() -> void:
@@ -71,6 +133,8 @@ func prime_render_pipeline() -> void:
 
 func impact(point: Vector3, heading: Vector3, accent: Color = Color("#eda760"), surface: StringName = &"body") -> void:
 	var armored := surface == &"armor"
+	if ink != null:
+		ink.impact(point, heading, accent, armored)
 	var gel := surface == &"gel"
 	_cue("metal_hit" if armored else ("gel_hit" if gel else "hit"))
 	var front := heading.normalized()
@@ -100,6 +164,8 @@ func shot(muzzle: Vector3, port: Vector3, endpoints: PackedVector3Array, heading
 	var hot := Color("#ffe0a4") if scatter else Color("#d1f5fa")
 	var warm := Color("#cb743a") if scatter else Color("#6db9d6")
 	var empowered := skill != &""
+	if ink != null:
+		ink.shot(muzzle, endpoints, heading, scatter, empowered)
 	if empowered:
 		hot = Color("#fff2c5") if scatter else Color("#b3fff5")
 		warm = Color("#f9954f") if scatter else Color("#3cb4b5")
@@ -108,10 +174,13 @@ func shot(muzzle: Vector3, port: Vector3, endpoints: PackedVector3Array, heading
 	flash.light_color = Color("#ffc77f") if scatter else Color("#a2d9ea")
 	flash.light_energy = 1.14 if empowered else (0.92 if scatter else 0.66)
 	flash_until = clock + 0.07
-	for i in (6 if scatter else 4):
+	for i in (3 if scatter else 2):
 		var direction := (heading + Vector3.UP * rng.randf_range(-0.47, 0.45) + side * rng.randf_range(-0.52, 0.52)).normalized()
 		_emit("spark", muzzle + direction * 0.07, direction * 2.9, Vector3(rng.randf_range(0.27, 0.48), 0.09, 0.095), 0.075, hot if i % 2 == 0 else warm)
+	# Standalone 3D previews have no room canvas; keep their world-space tracers.
 	for end in endpoints:
+		if ink != null:
+			break
 		var span := end - muzzle
 		if span.dot(heading) <= 0.06:
 			continue
@@ -127,6 +196,8 @@ func shot(muzzle: Vector3, port: Vector3, endpoints: PackedVector3Array, heading
 
 
 func obstruction_hit(point: Vector3, outward: Vector3) -> void:
+	if ink != null:
+		ink.impact(point, outward, Color("#ffc981"), true)
 	for i in 5:
 		var direction := (outward.rotated(Vector3.UP, rng.randf_range(-0.68, 0.68)) + Vector3.UP * rng.randf_range(0.25, 0.85)).normalized()
 		var tint := Color("#c6b89b") if i % 3 == 0 else Color("#877b66")
@@ -206,27 +277,42 @@ func footstep(point: Vector3, heading: Vector3, burst: bool) -> void:
 
 
 func clear() -> void:
+	if ink != null:
+		ink.reset()
 	samples.clear()
 	if flash != null:
 		flash.light_energy = 0.0
 	for t in trails:
 		t.visible = false
+	for surface in blade_canvas:
+		surface.hide()
 	for pool in pools.values():
 		for item in pool:
 			item["node"].visible = false
 
 
-func step(delta: float) -> bool:
+func begin_frame(delta: float) -> void:
 	clock += delta
+	if ink != null:
+		ink.advance(delta)
 	flash.light_energy = move_toward(flash.light_energy, 0.0, delta * (8.0 if clock > flash_until else 2.0))
+
+
+func step(delta: float) -> bool:
 	while not samples.is_empty() and clock - float(samples.front()["t"]) > TTL:
 		samples.pop_front()
+	draw_radius = 0.0
+	for sample: Dictionary in samples:
+		draw_radius = maxf(draw_radius, crop_center.distance_to(sample["lip"]) + 1.0)
+	has_particles = false
+	batchable = true
+	flat_parts.clear()
 	var drawing := samples.size() > 1
 	for i in trails.size():
 		var t := trails[i]
 		t.visible = drawing
 		if t.visible:
-			_make_trail(t.mesh as ImmediateMesh, i)
+			_make_trail(t.mesh as ArrayMesh, i)
 	for key in pools:
 		for item in pools[key]:
 			var n := item["node"] as MeshInstance3D
@@ -238,6 +324,7 @@ func step(delta: float) -> bool:
 				n.visible = false
 				continue
 			drawing = true
+			has_particles = true
 			var velocity: Vector3 = item["vel"]
 			var start: Vector3 = item["pos"]
 			var p := start + velocity * age
@@ -246,15 +333,96 @@ func step(delta: float) -> bool:
 				n.rotate_z(delta * 8.0)
 			n.position = p
 			n.scale = (item["size"] as Vector3) * (1.0 + 1.6 * u if key == "smoke" else (1.0 if key == "beam" else 1.0 - 0.54 * u))
+			draw_radius = maxf(draw_radius, crop_center.distance_to(p) + n.scale.length())
+			if key not in ["stone", "spark", "wind"]:
+				batchable = false
 			var color: Color = item["color"]
 			color.a *= 1.0 - smoothstep(0.24, 1.0, u)
 			(n.material_override as StandardMaterial3D).albedo_color = color
+			flat_parts.append({"type": key, "pose": n.transform, "color": color, "depth": p.dot(Vector3(0, blade_projection_y.z, -blade_projection_y.y))})
 	return drawing
 
 
-func _make_trail(mesh: ImmediateMesh, layer: int) -> void:
-	var rings: Array[PackedVector3Array] = []
-	var shades: Array[PackedColorArray] = []
+# The local impact materials are unlit. Orthographic projection lets the
+# canvas draw their original mesh triangles without an extra render target.
+func _draw_flat_particles() -> void:
+	if flat_parts.is_empty():
+		return
+	flat_parts.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a.depth < b.depth)
+	var points := PackedVector2Array()
+	var colors := PackedColorArray()
+	var indices := PackedInt32Array()
+	for item in flat_parts:
+		var geometry: Array = flat_meshes[item.type]
+		var vertices: PackedVector3Array = geometry[0]
+		var base := points.size()
+		var pose: Transform3D = item.pose
+		for vertex in vertices:
+			var world := pose * vertex
+			points.append(Vector2(world.x * blade_pixels, world.dot(blade_projection_y)))
+			colors.append(item.color)
+		if geometry[1] != null and not geometry[1].is_empty():
+			for index in geometry[1]:
+				indices.append(base + index)
+		else:
+			for index in vertices.size():
+				indices.append(base + index)
+	RenderingServer.canvas_item_add_triangle_array(flat_particles.get_canvas_item(), indices, points, colors)
+
+
+func _trail_mesh(planar := false) -> ArrayMesh:
+	var vertices := PackedVector3Array()
+	var colors := PackedColorArray()
+	vertices.resize(SECTIONS * 4)
+	colors.resize(vertices.size())
+	var indices := PackedInt32Array()
+	for i in SECTIONS - 1:
+		for j in 4:
+			var a := i * 4 + j
+			var b := i * 4 + (j + 1) % 4
+			indices.append_array(PackedInt32Array([a, a + 4, b, b, a + 4, b + 4]))
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	if planar:
+		var points := PackedVector2Array()
+		points.resize(vertices.size())
+		arrays[Mesh.ARRAY_VERTEX] = points
+	else:
+		arrays[Mesh.ARRAY_VERTEX] = vertices
+	var uvs := PackedVector2Array()
+	for i in SECTIONS:
+		var u := float(i) / float(SECTIONS - 1)
+		for v: float in [0.0, 0.43, 1.0, 0.58]:
+			uvs.append(Vector2(u, v))
+	arrays[Mesh.ARRAY_TEX_UV] = uvs
+	arrays[Mesh.ARRAY_COLOR] = colors
+	arrays[Mesh.ARRAY_INDEX] = indices
+	var mesh := ArrayMesh.new()
+	var flags := Mesh.ARRAY_FLAG_USE_DYNAMIC_UPDATE
+	if planar:
+		flags |= Mesh.ARRAY_FLAG_USE_2D_VERTICES
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays, [], {}, flags)
+	var format := mesh.surface_get_format(0)
+	var stride := RenderingServer.mesh_surface_get_format_attribute_stride(format, vertices.size())
+	var uv_offset := RenderingServer.mesh_surface_get_format_offset(format, vertices.size(), Mesh.ARRAY_TEX_UV)
+	var buffer := PackedByteArray()
+	buffer.resize(vertices.size() * stride)
+	for i in uvs.size():
+		buffer.encode_float(i * stride + uv_offset, uvs[i].x)
+		buffer.encode_float(i * stride + uv_offset + 4, uvs[i].y)
+	mesh.set_meta("blade_layout", buffer)
+	mesh.set_meta("blade_stride", stride)
+	# Blade coordinates are in room space. Dynamic region uploads do not
+	# recompute the renderer's culling box.
+	mesh.custom_aabb = AABB(Vector3(-1024, -1024, -1), Vector3(2048, 2048, 2)) if planar else AABB(Vector3(-12, -4, -12), Vector3(24, 16, 24))
+	return mesh
+
+
+func _make_trail(mesh: ArrayMesh, layer: int) -> void:
+	var vertices := PackedVector3Array()
+	# Godot interleaves colour and UVs in the dynamic attribute stream.
+	var colors: PackedByteArray = mesh.get_meta("blade_layout")
+	var stride: int = mesh.get_meta("blade_stride")
 	for i in SECTIONS:
 		var u := float(i) / float(SECTIONS - 1)
 		var f := u * float(samples.size() - 1)
@@ -266,33 +434,34 @@ func _make_trail(mesh: ImmediateMesh, layer: int) -> void:
 		inward.y *= 0.50
 		inward = inward.normalized()
 		var taper := pow(maxf(0.0, sin(PI * u)), 0.73)
-		var width := (0.016 + 0.51 * taper) * (1.0 + 0.16 * sin(i * 2.8) + 0.08 * cos(i * 1.51))
+		var width := (0.016 + 0.59 * taper) * (1.0 + 0.16 * sin(i * 2.8) + 0.08 * cos(i * 1.51))
 		var fade := 1.0 - smoothstep(0.015, TTL, clock - lerpf(float(a["t"]), float(b["t"]), fposmod(f, 1.0)))
 		width *= 0.62 + 0.38 * fade
 		var center := p + inward * width * (0.49 if layer == 0 else 0.28)
 		center.y += 0.037 if layer == 1 else 0.0
-		var half_width := width * (0.64 if layer == 0 else 0.23)
+		var half_width := width * (1.02 if layer == 0 else 0.105)
 		var ridge := Vector3.UP * (0.012 + 0.055 * taper)
-		rings.append(PackedVector3Array([center - inward * half_width, center + ridge, center + inward * half_width, center - ridge]))
-		var ember: Color = [Color("#a34e2a"), Color("#bb7839"), Color("#995747")][trail_style]
+		vertices.append_array(PackedVector3Array([center - inward * half_width, center + ridge, center + inward * half_width, center - ridge]))
+		var ember: Color = [Color("#bf552b"), Color("#c67332"), Color("#b95338")][trail_style]
 		var edge: Color = [Color("#f0b475"), Color("#efd39b"), Color("#f7d5a0")][trail_style]
-		var color_a := ember if layer == 0 else edge
-		var color_b := edge if layer == 0 else Color("#fff0cc")
-		var colors := PackedColorArray()
+		var color_a := ember.lerp(edge, 0.16 + 0.37 * u) if layer == 0 else edge
+		var color_b := ember.lerp(edge, 0.58) if layer == 0 else Color("#fff0cc")
 		for j in 4:
 			var color := color_a.lerp(color_b, [0.66, 1.0, 0.44, 0.28][j])
-			color.a = fade * (0.70 + 0.30 * taper)
-			colors.append(color)
-		shades.append(colors)
-	mesh.clear_surfaces()
-	mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLES)
-	for i in SECTIONS - 1:
-		for j in 4:
-			var k := (j + 1) % 4
-			for v in [Vector2i(i, j), Vector2i(i + 1, j), Vector2i(i, k), Vector2i(i, k), Vector2i(i + 1, j), Vector2i(i + 1, k)]:
-				mesh.surface_set_color(shades[v.x][v.y])
-				mesh.surface_add_vertex(rings[v.x][v.y])
-	mesh.surface_end()
+			color.a = fade * (0.45 + 0.55 * taper) * (1.0 if layer == 0 else smoothstep(0.03, 0.61, u))
+			colors.encode_u32((i * 4 + j) * stride, color.to_abgr32())
+	mesh.surface_update_vertex_region(0, 0, vertices.to_byte_array())
+	mesh.surface_update_attribute_region(0, 0, colors)
+	if layer < blade_canvas.size():
+		# Project the same 76 ring vertices along the orthographic camera axes.
+		# The isolated blade needs no depth interaction with other effects.
+		var points := PackedVector2Array()
+		points.resize(vertices.size())
+		for i in vertices.size():
+			points[i] = Vector2(vertices[i].x * blade_pixels, blade_projection_y.dot(vertices[i]))
+		var surface := blade_canvas[layer].mesh as ArrayMesh
+		surface.surface_update_vertex_region(0, 0, points.to_byte_array())
+		surface.surface_update_attribute_region(0, 0, colors)
 
 
 func _emit(key: String, p: Vector3, vel: Vector3, size: Vector3, life: float, color: Color) -> MeshInstance3D:

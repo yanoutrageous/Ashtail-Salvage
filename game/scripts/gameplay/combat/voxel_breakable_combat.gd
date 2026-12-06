@@ -9,13 +9,21 @@ static func room_health(context: RunContext) -> Dictionary:
 	return rooms.get(context.cell_key(context.get_current_pos()), {})
 
 
+static func intact_bounds(props: Array[Dictionary], health: Dictionary) -> Array[Rect2]:
+	var result: Array[Rect2] = []
+	for prop in props:
+		if int(health.get(prop.id, prop.max_hp)) > 0:
+			result.append(Rect2(prop.rect))
+	return result
+
+
 static func breakable_hits(context: RunContext, fact: Dictionary, obstacles: Array) -> Dictionary:
 	if not context.run_active or context.mode == &"tutorial":
 		return {}
 	var event_type := EventService.get_event_type(context, context.get_current_pos()) if context.current_room_type == &"Event" else &""
 	var health := room_health(context)
 	var impacted := {}
-	for prop: Dictionary in Layout.for_room(context.current_room_type, event_type, context.cell_key(context.get_current_pos())):
+	for prop: Dictionary in Layout.for_room(context.current_room_type, event_type):
 		var id: String = prop["id"]
 		var hp := int(health.get(id, prop["max_hp"]))
 		if hp > 0 and _contact(fact, prop["rect"], obstacles):

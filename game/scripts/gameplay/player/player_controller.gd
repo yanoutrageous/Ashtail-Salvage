@@ -40,6 +40,7 @@ var local_move_speed_multiplier := 1.0
 var facing_vector := Vector2.RIGHT
 var visual_state: StringName = &"idle"
 var logical_obstacles: Array[Rect2] = []
+var furniture_footprints: Array[Rect2] = []
 var door_projections: Array[Dictionary] = []
 var room_rect := DEFAULT_ROOM_RECT
 var facing: StringName = &"down"
@@ -576,6 +577,9 @@ func _resolve_obstacle_motion(from: Vector2, to: Vector2) -> Vector2:
 
 
 func _position_hits_obstacle(test_pos: Vector2) -> bool:
+	for prop in furniture_footprints:
+		if prop.grow(preload("res://scripts/gameplay/rooms/voxel_room_breakables.gd").FOOT_CLEARANCE).has_point(test_pos):
+			return true
 	for obstacle in logical_obstacles:
 		var inflated := obstacle.grow(PLAYER_RADIUS)
 		if inflated.has_point(test_pos):

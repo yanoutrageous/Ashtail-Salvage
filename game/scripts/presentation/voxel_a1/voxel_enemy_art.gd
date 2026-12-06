@@ -2,6 +2,7 @@ extends RefCounted
 ## Faceted bodies, wings and ground markers use the same units as the encounter.
 
 const WORN_METAL := preload("res://scripts/presentation/voxel_a1/voxel_worn_metal.gdshader")
+const Palette := preload("res://scripts/presentation/voxel_a1/voxel_enemy_palette.gd")
 
 const TEAL := Color("#57c2b0")
 const VIOLET := Color("#a286e0")
@@ -233,7 +234,7 @@ static func drone_parts(body: Node3D, rotor: Node3D) -> MeshInstance3D:
 	armor(body, Vector3(0, 0.28, 0.36), Vector3(0.58, 0.43, 0.16), COPPER)
 	armor(body, Vector3(0, 0.28, 0.445), Vector3(0.44, 0.31, 0.10), DARK)
 	armor(body, Vector3(0, 0.28, 0.49), Vector3(0.29, 0.22, 0.067), Color("#416a7e"))
-	var lens := faceted(body, Vector3(0, 0.28, 0.532), Vector3(0.177, 0.139, 0.055), Color("#7adceb"), "gem", true)
+	var lens := faceted(body, Vector3(0, 0.28, 0.532), Vector3(0.177, 0.139, 0.055), Palette.SCOUT, "gem", true)
 	var glass := faceted(body, Vector3(-0.048, 0.315, 0.557), Vector3(0.072, 0.039, 0.014), Color("#a0d6df"), "plate")
 	var glass_material := glass.material_override as StandardMaterial3D
 	glass_material.roughness = 0.19
@@ -254,6 +255,71 @@ static func drone_parts(body: Node3D, rotor: Node3D) -> MeshInstance3D:
 		armor(pivot, Vector3(0, 0.026, 0.62), Vector3(0.23, 0.048, 0.36), STEEL)
 		armor(pivot, Vector3(0, 0.035, 0.75), Vector3(0.217, 0.035, 0.09), COPPER)
 	return lens
+
+
+static func pylon_parts(body: Node3D) -> Dictionary:
+	var shell := Color("#4d4942")
+	var brass := Color("#9a794a")
+	armor(body, Vector3(0, 0.07, 0), Vector3(0.99, 0.14, 0.94), DARK)
+	armor(body, Vector3(0, 0.20, 0), Vector3(0.78, 0.29, 0.73), shell)
+	armor(body, Vector3(0, 0.37, 0), Vector3(0.58, 0.18, 0.53), brass)
+	armor(body, Vector3(0, 0.48, 0), Vector3(0.40, 0.11, 0.37), DARK)
+	var lamps: Array[MeshInstance3D] = []
+	var sockets: Array[Node3D] = []
+	lamps.append(faceted(body, Vector3(0, 0.56, 0), Vector3(0.25, 0.20, 0.25), Palette.PYLON, "gem", true))
+	for dir: Vector3 in [Vector3.FORWARD, Vector3.RIGHT, Vector3.BACK, Vector3.LEFT]:
+		var port := Node3D.new()
+		port.rotation.y = atan2(dir.x, dir.z)
+		port.position = dir * 0.36
+		body.add_child(port)
+		armor(port, Vector3(0, 0.23, 0.09), Vector3(0.33, 0.25, 0.29), brass)
+		armor(port, Vector3(0, 0.22, 0.20), Vector3(0.24, 0.20, 0.12), Color("#756a51"))
+		var socket := faceted(port, Vector3(0, 0.22, 0.27), Vector3(0.135, 0.10, 0.07), Palette.PYLON, "gem", true)
+		lamps.append(socket)
+		sockets.append(socket)
+	return {"emitters": sockets, "energy_parts": lamps}
+
+
+static func reel_parts(body: Node3D) -> Dictionary:
+	var rust := Color("#91533d")
+	var plate := Color("#55545a")
+	armor(body, Vector3(0, 0.34, 0), Vector3(1.10, 0.26, 0.58), plate)
+	armor(body, Vector3(0, 0.15, -0.03), Vector3(0.79, 0.22, 0.46), DARK)
+	var winch := Node3D.new()
+	winch.position = Vector3(0, 0.28, 0.22)
+	body.add_child(winch)
+	armor(winch, Vector3.ZERO, Vector3(0.64, 0.31, 0.32), Color("#32282b"))
+	for ring in 6:
+		armor(winch, Vector3((ring - 2.5) * 0.10, 0, 0), Vector3(0.060, 0.36, 0.36), rust if ring % 2 == 0 else COPPER)
+	for side in [-1.0, 1.0]:
+		armor(body, Vector3(side * 0.43, 0.33, 0.16), Vector3(0.25, 0.42, 0.48), rust)
+		armor(body, Vector3(side * 0.43, 0.51, 0.16), Vector3(0.26, 0.09, 0.49), STEEL)
+	var lamp := faceted(body, Vector3(0.42, 0.35, 0.42), Vector3(0.14, 0.115, 0.09), Palette.CABLE, "gem", true)
+	var status := faceted(body, Vector3(0.41, 0.568, 0.16), Vector3(0.16, 0.055, 0.085), Palette.CABLE, "plate", true)
+	var tip := Node3D.new()
+	tip.position = Vector3(0, 0.10, 0.29)
+	body.add_child(tip)
+	return {"emitters": [tip], "energy_parts": [lamp, status], "winch": winch}
+
+
+static func magnet_parts(body: Node3D) -> Dictionary:
+	var shell := Color("#514b5b")
+	var rim := Color("#716779")
+	armor(body, Vector3(0, 0.14, -0.08), Vector3(1.06, 0.27, 0.81), DARK)
+	armor(body, Vector3(0, 0.31, -0.22), Vector3(0.83, 0.39, 0.46), shell)
+	var lamps: Array[MeshInstance3D] = []
+	for side in [-1.0, 1.0]:
+		var x: float = side * 0.36
+		armor(body, Vector3(x, 0.40, 0.12), Vector3(0.26, 0.47, 0.61), shell)
+		armor(body, Vector3(x, 0.55, 0.29), Vector3(0.28, 0.18, 0.35), rim)
+		armor(body, Vector3(x, 0.35, 0.43), Vector3(0.26, 0.29, 0.22), STEEL)
+		lamps.append(faceted(body, Vector3(x, 0.43, 0.54), Vector3(0.12, 0.11, 0.06), Palette.MAGNET, "plate", true))
+	for ring in 4:
+		lamps.append(faceted(body, Vector3((ring - 1.5) * 0.11, 0.36, 0.05), Vector3(0.068, 0.23, 0.23), Palette.MAGNET, "plate", true))
+	var core := Node3D.new()
+	core.position = Vector3(0, 0.27, 0.35)
+	body.add_child(core)
+	return {"emitters": [core], "energy_parts": lamps}
 
 
 static func bat_face(body: Node3D) -> MeshInstance3D:
