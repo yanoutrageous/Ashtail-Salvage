@@ -15,6 +15,7 @@ func _initialize() -> void:
 
 
 func _run() -> void:
+	_test_room_entrances()
 	_test_cage_victory_and_locks()
 	_test_cage_defeat()
 	_test_cage_navigation_locked()
@@ -32,15 +33,42 @@ func _run() -> void:
 		quit(1)
 
 
+func _test_room_entrances() -> void:
+	for cage in [true, false]:
+		for direction: Vector2i in [Vector2i.RIGHT, Vector2i.LEFT, Vector2i.DOWN, Vector2i.UP]:
+			var controller = _cage_controller() if cage else _controller()
+			if not cage:
+				var context: RunContext = controller.context
+				context.player_pos = Vector2i(2, 2)
+				context.current_pos = context.player_pos
+				controller.command_bus.room_resolver.enter_room(context)
+			controller.sync_room_transition(direction)
+			var sim = controller.in_run_runtime.simulation
+			var key := "%s_%s" % ["cage" if cage else "room", direction]
+			_check(sim != null and sim.enemies.size() > 0, "entered_" + key)
+			if sim != null and sim.enemies.size() > 0:
+				var foe: Dictionary = sim.enemies[0]
+				var msg := key + " %s → %s" % [sim.player.pos, foe.pos]
+				_check(sim.player.pos.distance_to(foe.pos) >= 0.225, "clear_arrival_" + msg)
+				_check(not sim._position_hits_obstacle(foe.pos, foe.body_radius), "legal_spawn_" + msg)
+				if cage:
+					_check(not sim._line_occluded(sim.player.pos, foe.pos), "cage_has_open_side_" + msg)
+				var before: Vector2 = foe.pos
+				controller.in_run_runtime.sync_room(sim.player.pos)
+				_check(sim.enemies[0].pos == before, "stable_spawn_" + key)
+			_release(controller)
+
+
 func _test_cage_victory_and_locks() -> void:
 	var controller = _cage_controller()
 	var context: RunContext = controller.context
 	var runtime = controller.in_run_runtime
 	var cage := EventServiceScript.cage_state(context, context.get_current_pos())
-	runtime.sync_room(Vector2(0.5, 0.36))
+	runtime.sync_room(Vector2(0.5, 0.43))
 	_check(runtime.has_active_combat(), "cage_creates_live_simulation")
 	_check(runtime.simulation.arena_obstacles == G41WorldObjectProjection.room_solid_rects(&"Event", &"z1_event_e24"), "cage_uses_visible_event_obstacles")
-	_check(runtime.get_player_local_position(Vector2.ZERO).distance_to(Vector2(0.5, 0.36)) < 0.001, "cage_preserves_valid_entry_position")
+	_check(runtime.get_player_local_position(Vector2.ZERO).distance_to(Vector2(0.5, 0.43)) < 0.001, "cage_preserves_valid_entry_position")
+	_check(not runtime.simulation._line_occluded(runtime.simulation.player.pos, runtime.simulation.enemies[0].pos), "opponent_inside_when_player_inside")
 	_check(runtime.is_door_locked(), "cage_locks_door")
 	if not runtime.has_active_combat():
 		_release(controller)

@@ -7,7 +7,8 @@ const DeployPrepModelScript := preload("res://scripts/ui/deploy_prep/deploy_prep
 const DeployTabModelScript := preload("res://scripts/ui/deploy_prep/deploy_tab_model.gd")
 const DeployPrepCardViewScript := preload("res://scripts/ui/deploy_prep/deploy_prep_card_view.gd")
 const DeployPrepLayoutContractScript := preload("res://scripts/ui/deploy_prep/deploy_prep_layout_contract.gd")
-const DeployMapSplitViewScript := preload("res://scripts/ui/deploy_prep/deploy_map_split_view.gd")
+const DeployMapSplitViewScript := preload("res://scripts/ui/deploy_prep/route_preview.gd")
+const RouteRelief := preload("res://scripts/ui/deploy_prep/route_preview_relief.gd")
 const RunStartRouteAdapterScript := preload("res://scripts/core/run/run_start_route_adapter.gd")
 const MetaActionRequestIdScript := preload("res://scripts/core/progression/meta_action_request_id.gd")
 const UILayerContractScript := preload("res://scripts/ui/shell/ui_layer_contract.gd")
@@ -17,37 +18,16 @@ const Art10UISkinKitScript := preload("res://scripts/presentation/art10_ui_skin_
 const Art21MainMenuAssetContractScript := preload("res://scripts/presentation/art21_main_menu_asset_contract.gd")
 const Art21UIPlacementContractScript := preload("res://scripts/presentation/art21_ui_placement_contract.gd")
 const Art22DeployPrepAssetContractScript := preload("res://scripts/presentation/art22_deploy_prep_asset_contract.gd")
-const Art25ContentAssetContractScript := preload("res://scripts/presentation/art25_content_asset_contract.gd")
+const PlatformView := preload("res://scripts/presentation/station/platform_view.gd")
 const StationCharacterFrames := preload("res://scripts/ui/shell/station_character_frames.gd")
 
+const Desk := preload("res://scripts/ui/deploy_prep/dispatch_desk_art.gd")
 const StationSkin := preload("res://scripts/ui/shell/station_ui_skin.gd")
-const ItemArt := preload("res://scripts/presentation/art24/art24_item_visual_catalog.gd")
-const EQUIPMENT_SLOTS := {
-	"head": "头部", "armor": "护甲", "gear": "护具",
-	"tool": "工具", "rig": "背具", "device": "装置",
-}
-
-const EQUIPMENT_SLOT_ART := {
-	"head": preload("res://assets/ui/art20/deploy/icons/deploy_equipment_slot_item_equipment_goggles.png"),
-	"armor": preload("res://assets/ui/art20/deploy/icons/deploy_equipment_slot_ui_icon_armor.png"),
-	"gear": preload("res://assets/items/z1/eq_insulated_sleeve.png"),
-	"tool": preload("res://assets/ui/run_vector/icon_axe.svg"),
-	"rig": preload("res://assets/ui/art20/deploy/icons/deploy_equipment_slot_ui_icon_backpack.png"),
-	"device": preload("res://assets/ui/art20/deploy/icons/deploy_equipment_slot_item_equipment_flashlight.png"),
-}
-
 signal deploy_start_intent_requested(intent: Dictionary)
 signal navigation_intent_requested(intent: Dictionary)
 signal meta_action_requested(action: Dictionary)
 
-const SUMMARY_PAGES := [
-	{"id": &"overview", "label": "速览"},
-	{"id": &"config", "label": "携带"},
-	{"id": &"effect", "label": "本局"},
-	{"id": &"objective", "label": "目标"},
-]
-const META_DETAIL_ACTION_IDS := [&"purchase", &"sell", &"confirm_batch_sell", &"claim_initial_supplies"]
-const SUMMARY_INITIAL_ROWS := 8
+const META_DETAIL_ACTION_IDS := [&"purchase", &"sell", &"confirm_batch_sell", &"claim_initial_supplies", &"opening_prepare", &"opening_refresh", &"opening_choose", &"opening_skip"]
 
 var current_model: Dictionary = {}
 var current_snapshot: Dictionary = {}
@@ -57,11 +37,13 @@ var texture_cache: Dictionary = {}
 var tab_buttons: Dictionary = {}
 var filter_buttons: Dictionary = {}
 var card_views: Array = []
-var summary_buttons: Dictionary = {}
 var primary_tab_button_group := ButtonGroup.new()
 var filter_button_group := ButtonGroup.new()
-var summary_button_group := ButtonGroup.new()
 
+var contract_entry := false
+var contract_banner: Label
+var page_heading: Label
+var contract_notice: Control
 var parchment_group: Control
 var filter_scroll: ScrollContainer
 var filter_row: HBoxContainer
@@ -78,33 +60,37 @@ var detail_gold_panel: Panel
 var detail_gold_icon: TextureRect
 var detail_gold_label: Label
 var detail_artwork: TextureRect
+var detail_heading: Label
+var detail_key := ""
 var detail_title_label: Label
 var detail_badge_label: Label
 var detail_body_scroll: ScrollContainer
 var detail_body_content: VBoxContainer
 var detail_description_label: Label
 var detail_fact_labels: Array[Label] = []
+var detail_fact_names: Array[Label] = []
 var detail_feedback_panel: Panel
 var detail_feedback_label: Label
 var detail_primary_action_button: Button
 var detail_secondary_action_button: Button
 var detail_actions: Array[Dictionary] = []
 var pending_meta_action: Dictionary = {}
+var opening_submitted_request: Dictionary = {}
+var opening_input_locked := false
+var opening_retry_request: Dictionary = {}
 var last_meta_action_result: Dictionary = {}
 var meta_request_sequence := 0
 var result_hint_panel: Panel
 var result_hint_label: Label
-var collapse_button: Button
-var equipment_tiles: Dictionary = {}
-var equipment_heading: Label
 var primary_action_button: Button
+var destination_label: Label
 var cancel_action_button: Button
-var summary_body_label: Label
 var summary_message_label: Label
 var summary_row_labels: Array[Label] = []
 var summary_scroll: ScrollContainer
 var summary_scroll_content: VBoxContainer
 var modal_layer: Control
+var modal_body: Label
 var modal_cancel_button: Button
 var modal_confirm_button: Button
 var warehouse_batch_modal_layer: Control
@@ -112,17 +98,18 @@ var warehouse_batch_modal_body: Label
 var warehouse_batch_modal_cancel_button: Button
 var warehouse_batch_modal_confirm_button: Button
 var character_texture: TextureRect
+var loading_platform: PlatformView
 var character_frames: Array[Texture2D] = []
 var ambient_animations: Array[Dictionary] = []
 var ambient_particles: Array[CPUParticles2D] = []
 var summary_chain_bases: Dictionary = {}
 var modal_focus_stack = ModalFocusStackScript.new()
 
-var active_summary_page: StringName = &"overview"
 var parchment_collapsed := false
 var reduced_motion := false
 var ui_scale_factor := 1.0
 var scene_elapsed := 0.0
+var launch_frame := -1
 var collapse_tween: Tween
 var page_active := true
 var warehouse_batch_active := false
@@ -141,6 +128,7 @@ func build(model: Dictionary = {}, initial_snapshot: Dictionary = {}) -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	current_model = model.duplicate(true) if not model.is_empty() else DeployPrepModelScript.build(current_snapshot)
 	reduced_motion = Art10UISkinKitScript.reduce_motion_enabled()
+	displayed_weapon = StationCharacterFrames.equipped_weapon(current_snapshot)
 	_create_layer_roots()
 	_build_background()
 	_build_ambient_motion()
@@ -149,7 +137,6 @@ func build(model: Dictionary = {}, initial_snapshot: Dictionary = {}) -> void:
 	_build_parchment_content()
 	_build_summary_board()
 	_build_primary_actions()
-	_build_equipment_strip()
 	_build_cancel_modal()
 	_build_warehouse_batch_confirm_modal()
 	_refresh_all(true)
@@ -158,15 +145,25 @@ func build(model: Dictionary = {}, initial_snapshot: Dictionary = {}) -> void:
 	call_deferred("_grab_initial_focus")
 
 
+var displayed_weapon: StringName = &"axe"
+
 func apply_snapshot(snapshot: Dictionary) -> void:
-	var previous_message := str(current_model.get("action_message", ""))
+	var next_weapon := StationCharacterFrames.equipped_weapon(snapshot)
+	if next_weapon != displayed_weapon:
+		displayed_weapon = next_weapon
+		if loading_platform != null:
+			loading_platform.held = displayed_weapon
+			loading_platform.pose(0.0)
+		else:
+			character_frames = StationCharacterFrames.lobby_frames(false,displayed_weapon)
+
+	var was_active := _has_active_run()
 	_save_active_view_state()
 	current_snapshot = snapshot.duplicate(true)
-	var previous_tab := _active_tab()
+	# The refreshed model already retains the tab, filter and exact visible card.
 	current_model = DeployPrepModelScript.refresh_from_snapshot(current_model, current_snapshot)
-	current_model = DeployPrepModelScript.model_with_tab(current_model, previous_tab)
-	_restore_model_state(previous_tab)
-	current_model = DeployPrepModelScript.model_with_action_message(current_model, previous_message)
+	if was_active != _has_active_run():
+		current_model["action_message"] = ""
 	_refresh_all(true)
 
 
@@ -182,6 +179,8 @@ func apply_meta_action_result(envelope: Dictionary) -> bool:
 	if str(envelope.get("target_id", "")) != str(pending_meta_action.get("target_id", "")):
 		return false
 	var completed_action := StringName(envelope.get("action", &""))
+	if String(completed_action).begins_with("opening_"):
+		opening_retry_request = opening_submitted_request.duplicate(true) if String(envelope.get("status", "")) == "save_failed" else {}
 	pending_meta_action.clear()
 	last_meta_action_result = envelope.duplicate(true)
 	var player_message := _meta_result_player_message(envelope)
@@ -271,6 +270,9 @@ func set_reduced_motion_enabled(value: bool) -> void:
 				particles.emitting = page_active and not reduced_motion
 		return
 	reduced_motion = value
+	if loading_platform != null:
+		loading_platform.still = value
+		loading_platform.pose(0.0)
 	if map_split_view != null:
 		map_split_view.call("set_reduced_motion_enabled", value)
 	if collapse_tween != null and collapse_tween.is_valid():
@@ -297,6 +299,7 @@ func is_reduced_motion_enabled() -> bool:
 
 
 func set_ui_scale_factor(value: float) -> void:
+	var previous := ui_scale_factor
 	ui_scale_factor = Art10UISkinKitScript.normalize_runtime_ui_scale_factor(value)
 	set_meta("runtime_ui_scale_factor", ui_scale_factor)
 	_refresh_ui_scale_metrics()
@@ -305,30 +308,49 @@ func set_ui_scale_factor(value: float) -> void:
 	for view in card_views:
 		if view != null and is_instance_valid(view) and view.has_method("set_ui_scale_factor"):
 			view.call("set_ui_scale_factor", ui_scale_factor)
+	if not is_equal_approx(previous, ui_scale_factor) and not filter_buttons.is_empty():
+		_rebuild_filters()
+		call_deferred("_focus_active_filter")
 	if not current_model.is_empty():
 		_refresh_wallet()
 		_refresh_detail_projection()
 		_refresh_workspace_visibility(_active_tab() == DeployTabModelScript.TAB_MAP)
 		_refresh_summary()
 		_refresh_actions()
+		_wire_focus_neighbors()
 
 
 func get_ui_scale_factor() -> float:
 	return ui_scale_factor
 
 
-func show_tab(tab_id: StringName) -> void:
+func show_tab(tab_id: StringName, first_supplies := false) -> void:
+	var next_lens := _normalize_tab_id(tab_id) == DeployTabModelScript.TAB_OBJECTIVE
+	if contract_entry != next_lens:
+		contract_entry = next_lens
+		if _normalize_tab_id(tab_id) == _active_tab() and not first_supplies:
+			_refresh_all(true)
+	_set_workspace_tab(tab_id, first_supplies)
+
+
+func _set_workspace_tab(tab_id: StringName, first_supplies := false) -> void:
+	if _modal_open():
+		return
 	var normalized := _normalize_tab_id(tab_id)
 	if current_model.is_empty():
 		current_model = DeployPrepModelScript.build(current_snapshot)
-	if normalized == _active_tab():
+	if normalized == _active_tab() and not first_supplies:
 		return
 	if warehouse_batch_active:
 		_cancel_warehouse_batch_sell(false)
 	_save_active_view_state()
-	current_model = DeployPrepModelScript.model_with_tab(current_model, normalized)
-	_restore_model_state(normalized)
+	var state := _state_for_tab(normalized)
+	var filter_id := DeployTabModelScript.FILTER_CLAIM_RECEIVE if first_supplies else StringName(state.get("filter", &""))
+	var card_id := &"claim_initial_supplies" if first_supplies else StringName(state.get("card", &""))
+	current_model = DeployPrepModelScript.model_with_tab(current_model, normalized, filter_id, card_id)
 	_refresh_all(true)
+	if page_active and is_visible_in_tree():
+		get_tree().call_group(&"station_score", &"turn_page")
 	if page_active and not reduced_motion and card_scroll != null:
 		Art10UISkinKitScript.play_panel_open(card_scroll)
 
@@ -351,11 +373,6 @@ func set_parchment_collapsed(value: bool, animate: bool = true) -> void:
 		collapse_tween = create_tween()
 		collapse_tween.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 		collapse_tween.tween_property(parchment_group, "position", target, duration)
-	if collapse_button != null:
-		collapse_button.text = "展开内容" if value else "收起内容"
-		_apply_image_button_surface(collapse_button, &"handle", &"normal")
-	if value and _focus_is_inside(parchment_group) and collapse_button != null:
-		collapse_button.grab_focus()
 
 
 func _clear_children() -> void:
@@ -366,9 +383,6 @@ func _clear_children() -> void:
 	tab_buttons.clear()
 	filter_buttons.clear()
 	card_views.clear()
-	summary_buttons.clear()
-	equipment_tiles.clear()
-	equipment_heading = null
 	character_frames.clear()
 	ambient_animations.clear()
 	ambient_particles.clear()
@@ -389,10 +403,13 @@ func _clear_children() -> void:
 	detail_gold_icon = null
 	detail_gold_label = null
 	detail_artwork = null
+	detail_heading = null
+	detail_key = ""
 	detail_title_label = null
 	detail_badge_label = null
 	detail_description_label = null
 	detail_fact_labels.clear()
+	detail_fact_names.clear()
 	detail_feedback_panel = null
 	detail_feedback_label = null
 	detail_primary_action_button = null
@@ -402,10 +419,9 @@ func _clear_children() -> void:
 	last_meta_action_result.clear()
 	result_hint_panel = null
 	result_hint_label = null
-	collapse_button = null
 	primary_action_button = null
+	destination_label = null
 	cancel_action_button = null
-	summary_body_label = null
 	summary_message_label = null
 	summary_row_labels.clear()
 	modal_layer = null
@@ -419,6 +435,7 @@ func _clear_children() -> void:
 	warehouse_batch_selected_ids.clear()
 	warehouse_batch_feedback = ""
 	character_texture = null
+	loading_platform = null
 	scene_elapsed = 0.0
 
 
@@ -439,10 +456,14 @@ func _root(root_name: StringName) -> Control:
 func _build_background() -> void:
 	var root := _root(&"BackgroundRoot")
 	_add_color_rect(root, "DeployPrepBackdrop", Rect2(Vector2.ZERO, DeployPrepLayoutContractScript.LOGICAL_SIZE), Color(0.025, 0.035, 0.04, 1.0))
-	_add_texture_from_texture(
+	var station := _add_texture_from_texture(
 		root, "DeployPrepSceneCleanPlate", Rect2(Vector2.ZERO, DeployPrepLayoutContractScript.LOGICAL_SIZE),
 		load("res://assets/ui/station/deploy_station.png") as Texture2D, 0, false
 	)
+	if PlatformView.available():
+		loading_platform = PlatformView.new()
+		loading_platform.held = displayed_weapon
+		loading_platform.mount(station, &"dispatch", reduced_motion)
 	_add_color_rect(root, "DeployPrepReadableVignette", Rect2(0, 0, 1280, 720), Color(0.01, 0.015, 0.02, 0.055))
 
 
@@ -465,20 +486,22 @@ func _build_ambient_motion() -> void:
 
 
 func _build_character() -> void:
+	if loading_platform != null:
+		return
 	var root := _root(&"CharacterRoot")
 	var shadow := _add_texture_from_texture(root, "DeployCharacterShadow", DeployPrepLayoutContractScript.CHARACTER_SHADOW, StationCharacterFrames.floor_shadow(), 0, false)
 	shadow.modulate.a = 0.68
-	character_frames = StationCharacterFrames.lobby_frames(false)
+	character_frames = StationCharacterFrames.lobby_frames(false,displayed_weapon)
 	var initial := character_frames[StationCharacterFrames.lobby_frame_index(0.0)]
 	character_texture = _add_texture_from_texture(root, "DeployCharacter", DeployPrepLayoutContractScript.CHARACTER, initial, 1, true)
 
 
 func _build_navigation() -> void:
 	var root := _root(&"PrimaryActionRoot")
-	_add_image_button(root, "DeployNavMain", DeployPrepLayoutContractScript.NAV_MAIN, "返回主菜单", &"nav", _request_back_to_main, 17)
-	_add_image_button(root, "DeployNavLongTerm", DeployPrepLayoutContractScript.NAV_LONG_TERM, "长期系统", &"nav", _request_long_term, 17)
-	_add_image_button(root, "DeployAppearanceButton", DeployPrepLayoutContractScript.APPEARANCE_BUTTON, "外观", &"handle", _request_appearance, 15)
-	_add_image_button(root, "DeployCharacterButton", DeployPrepLayoutContractScript.CHARACTER_BUTTON, "时装", &"handle", _request_appearance, 15)
+	var sign := Desk.panel(root, "DeployDeskSign", Rect2(28, 107, 214, 54), Desk.surface(Desk.WOOD))
+	_add_texture_from_texture(sign, "ContractInsignia", Rect2(13, 9, 35, 35), preload("res://assets/ui/salvage_skin/contract.png"), 0, false)
+	page_heading = _add_label(sign, "DeskPageTitle", Rect2(54, 4, 148, 46), "出发整备", 24, Desk.LIGHT, HORIZONTAL_ALIGNMENT_LEFT, VERTICAL_ALIGNMENT_CENTER, 1)
+	_add_image_button(root, "DeployNavMain", DeployPrepLayoutContractScript.NAV_MAIN, "返回大厅", &"nav", _request_back_to_main, 17)
 
 
 func _build_parchment_content() -> void:
@@ -489,15 +512,15 @@ func _build_parchment_content() -> void:
 	parchment_group.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(parchment_group)
 	var surface := _add_image_panel(parchment_group, "DeployWorkspaceSurface", DeployPrepLayoutContractScript.PARCHMENT, &"surface", &"normal", 0)
-	StationSkin.add_trim(surface, &"fascia", StationSkin.JADE, Rect2(18, 599, 628, 14))
+	surface.add_theme_stylebox_override("panel", Desk.surface(Desk.IRON, 12))
 	_add_color_rect(parchment_group, "DeployWorkspaceTabRule", Rect2(282, 97, 632, 1), StationSkin.EDGE).z_index = 1
+	contract_banner = _add_label(parchment_group, "ContractDeskHeading", Rect2(286, 46, 614, 48), "委托面板", 22, Desk.LIGHT, HORIZONTAL_ALIGNMENT_LEFT, VERTICAL_ALIGNMENT_CENTER, 1)
 	_build_primary_tabs()
 	_build_filter_row()
 	_build_card_list()
 	_build_warehouse_batch_controls()
 	_build_map_split_view()
 	_build_detail_panel()
-	collapse_button = _add_image_button(root, "DeployCollapseHandle", DeployPrepLayoutContractScript.COLLAPSE_HANDLE, "收起内容", &"handle", _toggle_parchment, 15)
 
 
 func _build_primary_tabs() -> void:
@@ -512,7 +535,7 @@ func _build_primary_tabs() -> void:
 			Vector2(DeployPrepLayoutContractScript.TAB_WIDTH, base.size.y)
 		)
 		var captured := tab_id
-		var button := _add_image_button(parchment_group, "DeployTab_%s" % String(tab_id), rect, String(tab.get("label", tab_id)), &"tab", func() -> void: show_tab(captured), 16)
+		var button := _add_image_button(parchment_group, "DeployTab_%s" % String(tab_id), rect, String(tab.get("label", tab_id)), &"tab", func() -> void: _set_workspace_tab(captured), 16)
 		button.toggle_mode = true
 		button.button_group = primary_tab_button_group
 		StationSkin.add_trim(button, &"tab", StationSkin.BRASS)
@@ -537,6 +560,7 @@ func _build_filter_row() -> void:
 	var bar := filter_scroll.get_h_scroll_bar()
 	if bar != null:
 		bar.value_changed.connect(func(_value: float) -> void: _update_filter_navigation())
+		bar.changed.connect(_update_filter_navigation, CONNECT_DEFERRED)
 
 
 func _build_card_list() -> void:
@@ -552,11 +576,25 @@ func _build_card_list() -> void:
 	well.add_theme_stylebox_override("panel", well_style)
 	_set_rect(well, DeployPrepLayoutContractScript.CARD_SCROLL)
 	parchment_group.add_child(well)
+	contract_notice = Control.new()
+	contract_notice.name = "EmptyContractIllustration"
+	contract_notice.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_set_rect(contract_notice, Rect2(298, 228, 278, 300))
+	parchment_group.add_child(contract_notice)
+	_add_texture_from_texture(contract_notice, "Docket", Rect2(35, 0, 208, 166), preload("res://assets/ui/salvage_skin/contract.png"), 0, true)
+	for x in [27, 158]:
+		_add_color_rect(contract_notice, "EtchedLine", Rect2(x, 183, 93, 1), Color("#ab8851"))
+	_add_color_rect(contract_notice, "BrassPin", Rect2(136, 181, 6, 5), StationSkin.BRASS)
+	_add_label(contract_notice, "DispatchNotice", Rect2(5, 195, 268, 45), "", 22, Desk.LIGHT, HORIZONTAL_ALIGNMENT_CENTER, VERTICAL_ALIGNMENT_CENTER, 1)
+	var hint := _add_label(contract_notice, "EmptyHint", Rect2(5, 245, 268, 38), "", 15, StationSkin.MUTED, HORIZONTAL_ALIGNMENT_CENTER, VERTICAL_ALIGNMENT_CENTER, 1)
+	hint.add_theme_color_override("font_color", Color("#bfd2c8"))
 	card_scroll = ScrollContainer.new()
 	card_scroll.name = "DeployCardScroll"
 	card_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	card_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
 	card_scroll.clip_contents = true
+	card_scroll.follow_focus = true
+	_style_scroll(card_scroll, false, false)
 	_set_rect(card_scroll, DeployPrepLayoutContractScript.CARD_SCROLL)
 	parchment_group.add_child(card_scroll)
 	card_list = VBoxContainer.new()
@@ -584,8 +622,8 @@ func _build_warehouse_batch_controls() -> void:
 		parchment_group,
 		"DeployWarehouseBatchEntry",
 		DeployPrepLayoutContractScript.WAREHOUSE_BATCH_ENTRY,
-		"快捷多选售卖",
-		&"action",
+		"批量出售藏品",
+		&"nav",
 		_enter_warehouse_batch_sell,
 		14
 	)
@@ -622,6 +660,11 @@ func _build_map_split_view() -> void:
 
 func _build_detail_panel() -> void:
 	detail_panel = _add_image_panel(parchment_group, "DeployDetailPane", DeployPrepLayoutContractScript.DETAIL_PANE, &"slot", &"normal", 1)
+	detail_heading = _add_label(detail_panel, "DetailSection", Rect2(19, 5, 149, 37), "", 17, Desk.OCHRE, HORIZONTAL_ALIGNMENT_LEFT, VERTICAL_ALIGNMENT_CENTER, 1)
+	detail_heading.add_theme_color_override("font_color", Desk.OCHRE)
+	for y in [45, 164]:
+		_add_color_rect(detail_panel, "DetailRule", Rect2(17, y, 276, 1), Color("#754b2766"))
+		_add_color_rect(detail_panel, "DetailPin", Rect2(15, y - 2, 5, 5), Color("#744723"))
 	_add_image_panel(parchment_group, "DeployDetailArtFrame", DeployPrepLayoutContractScript.DETAIL_ART_FRAME, &"slot", &"normal", 2)
 	detail_artwork = TextureRect.new()
 	detail_artwork.name = "DeployDetailArtwork"
@@ -633,6 +676,7 @@ func _build_detail_panel() -> void:
 	_set_rect(detail_artwork, DeployPrepLayoutContractScript.DETAIL_ART)
 	parchment_group.add_child(detail_artwork)
 	detail_title_label = _add_label(parchment_group, "DeployDetailTitle", DeployPrepLayoutContractScript.DETAIL_TITLE, "", 20, Color(0.96, 0.83, 0.56), HORIZONTAL_ALIGNMENT_LEFT, VERTICAL_ALIGNMENT_CENTER, 3)
+	detail_title_label.set_meta("deploy_text_padding", Vector2(2, 2))
 	detail_badge_label = _add_label(parchment_group, "DeployDetailBadges", DeployPrepLayoutContractScript.DETAIL_BADGE, "", 13, Color(0.70, 0.83, 0.78), HORIZONTAL_ALIGNMENT_LEFT, VERTICAL_ALIGNMENT_TOP, 3)
 	detail_badge_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_add_image_panel(parchment_group, "DeployDetailBodyPanel", DeployPrepLayoutContractScript.DETAIL_BODY_PANEL, &"slot", &"normal", 2)
@@ -640,7 +684,7 @@ func _build_detail_panel() -> void:
 	detail_body_scroll.name = "DeployDetailBodyScroll"
 	detail_body_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	detail_body_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
-	detail_body_scroll.focus_mode = Control.FOCUS_ALL
+	_style_scroll(detail_body_scroll, true)
 	detail_body_scroll.z_index = 3
 	_set_rect(detail_body_scroll, Rect2(620, 282, 278, 236))
 	parchment_group.add_child(detail_body_scroll)
@@ -648,23 +692,44 @@ func _build_detail_panel() -> void:
 	detail_body_content.name = "DeployDetailBodyContent"
 	detail_body_content.custom_minimum_size = Vector2(270, 0)
 	detail_body_content.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	detail_body_content.add_theme_constant_override("separation", 6)
+	detail_body_content.add_theme_constant_override("separation", 7)
 	detail_body_scroll.add_child(detail_body_content)
 	detail_description_label = _add_label(detail_body_content, "DeployDetailDescription", Rect2(0, 0, 270, 64), "", 14, Color(0.91, 0.86, 0.75), HORIZONTAL_ALIGNMENT_LEFT, VERTICAL_ALIGNMENT_TOP, 0)
-	detail_description_label.custom_minimum_size = Vector2(270, 64)
+	detail_description_label.custom_minimum_size = Vector2(270, 52)
+	detail_description_label.add_theme_constant_override("line_spacing", 1)
 	detail_description_label.set_meta("deploy_scroll_content", true)
 	_apply_label_flow_policy(detail_description_label)
 	for index in range(DeployPrepLayoutContractScript.DETAIL_FACT_RECTS.size()):
-		var rect := DeployPrepLayoutContractScript.DETAIL_FACT_RECTS[index] as Rect2
-		var label := _add_label(detail_body_content, "DeployDetailFact%d" % index, Rect2(0, 0, 270, rect.size.y), "", 13, Color(0.74, 0.72, 0.64), HORIZONTAL_ALIGNMENT_LEFT, VERTICAL_ALIGNMENT_CENTER, 0)
-		label.custom_minimum_size = Vector2(270, rect.size.y)
-		label.set_meta("deploy_scroll_content", true)
-		_apply_label_flow_policy(label)
-		detail_fact_labels.append(label)
+		var row := HBoxContainer.new()
+		row.name = "DetailStatRow%d" % index
+		row.add_theme_constant_override("separation", 9)
+		row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		detail_body_content.add_child(row)
+		var key := _add_label(row, "DeployDetailFactName%d" % index, Rect2(0, 0, 86, 34), "", 13, Desk.OCHRE, HORIZONTAL_ALIGNMENT_LEFT, VERTICAL_ALIGNMENT_TOP, 0)
+		var value := _add_label(row, "DeployDetailFact%d" % index, Rect2(0, 0, 175, 34), "", 16, Desk.INK, HORIZONTAL_ALIGNMENT_LEFT, VERTICAL_ALIGNMENT_TOP, 0)
+		key.custom_minimum_size.x = 99
+		key.set_meta("deploy_text_bounds", Vector2(99, 38))
+		value.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		value.set_meta("deploy_text_bounds", Vector2(162, 38))
+		row.custom_minimum_size.y = 34
+		row.draw.connect(func() -> void:
+			row.draw_line(Vector2(0, row.size.y + 3), Vector2(row.size.x, row.size.y + 3), Color("#74462448"))
+		)
+		for part in [key, value]:
+			part.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+			part.add_theme_constant_override("line_spacing", 0)
+			part.set_meta("deploy_scroll_content", true)
+			part.set_meta("deploy_compact_line", true)
+			_apply_label_flow_policy(part)
+		key.add_theme_color_override("font_color", Desk.OCHRE)
+		detail_fact_names.append(key)
+		detail_fact_labels.append(value)
 	detail_feedback_panel = _add_image_panel(parchment_group, "DeployDetailFeedbackPanel", DeployPrepLayoutContractScript.DETAIL_FEEDBACK, &"slot", &"normal", 2)
-	detail_feedback_label = _add_label(parchment_group, "DeployDetailFeedback", DeployPrepLayoutContractScript.DETAIL_FEEDBACK, "", 12, Color(0.58, 0.86, 0.80), HORIZONTAL_ALIGNMENT_CENTER, VERTICAL_ALIGNMENT_CENTER, 3)
+	detail_feedback_label = _add_label(parchment_group, "DeployDetailFeedback", DeployPrepLayoutContractScript.DETAIL_FEEDBACK.grow(-2), "", 13, Color(0.58, 0.86, 0.80), HORIZONTAL_ALIGNMENT_CENTER, VERTICAL_ALIGNMENT_CENTER, 3)
 	detail_primary_action_button = _add_image_button(parchment_group, "DeployDetailPrimaryAction", DeployPrepLayoutContractScript.DETAIL_PRIMARY_ACTION, "", &"action", func() -> void: _on_detail_action_pressed(0), 16)
 	detail_secondary_action_button = _add_image_button(parchment_group, "DeployDetailSecondaryAction", DeployPrepLayoutContractScript.DETAIL_SECONDARY_ACTION, "", &"nav", func() -> void: _on_detail_action_pressed(1), 14)
+	detail_primary_action_button.gui_input.connect(_guard_transaction_double_click.bind(0))
+	detail_secondary_action_button.gui_input.connect(_guard_transaction_double_click.bind(1))
 
 	detail_gold_panel = _add_image_panel(parchment_group, "DeployGoldPanel", DeployPrepLayoutContractScript.DETAIL_GOLD_PANEL, &"slot", &"normal", 5)
 	var gold_ref := Art09ManifestAssetMappingScript.asset_ref(&"ui.common.gold_icon", &"icon.minimap.explored", &"currency", &"gold")
@@ -674,26 +739,26 @@ func _build_detail_panel() -> void:
 
 func _build_summary_board() -> void:
 	var root := _root(&"SideStatusRoot")
-	summary_button_group.allow_unpress = false
 	var surface := _add_image_panel(root, "DeploySummarySurface", DeployPrepLayoutContractScript.SUMMARY_BOARD, &"surface", &"normal", 0)
-	StationSkin.add_trim(surface, &"fascia", StationSkin.BRASS, Rect2(10, 470, 232, 14))
-	_add_label(root, "DeploySummaryTitle", Rect2(1006, 64, 208, 34), "出发摘要", 21, Color(0.96, 0.77, 0.38), HORIZONTAL_ALIGNMENT_CENTER, VERTICAL_ALIGNMENT_CENTER, 1)
-	var tab_rect := DeployPrepLayoutContractScript.SUMMARY_TABS
-	var width := tab_rect.size.x / float(SUMMARY_PAGES.size())
-	for index in range(SUMMARY_PAGES.size()):
-		var page := SUMMARY_PAGES[index] as Dictionary
-		var page_id := StringName(page.get("id", &"overview"))
-		var rect := Rect2(tab_rect.position + Vector2(index * width, 0), Vector2(width, tab_rect.size.y))
-		var captured := page_id
-		var button := _add_image_button(root, "DeploySummaryTab_%s" % String(page_id), rect, String(page.get("label", page_id)), &"filter", func() -> void: _show_summary_page(captured), 13)
-		button.toggle_mode = true
-		button.button_group = summary_button_group
-		summary_buttons[page_id] = button
+	surface.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
+	var board := _add_texture_from_texture(root, "HangingBoard", Rect2(968, 115, 284, 454),
+		preload("res://assets/ui/art22/deploy_prep/panels/summary_board.png"), 0, false)
+	# Continue the board's own iron links up to the ceiling, above the rings.
+	var links := AtlasTexture.new()
+	links.atlas = board.texture
+	links.region = Rect2(22, 6, 24, 46)
+	for x in [994, 1201]:
+		var chain := _add_texture_from_texture(root, "DispatchChain", Rect2(x, -20, 24, 138), links, 0, true)
+		chain.stretch_mode = TextureRect.STRETCH_TILE
+		root.move_child(chain, board.get_index())
+	_add_texture_from_texture(root, "DispatchSeal", Rect2(1002, 232, 37, 37), preload("res://assets/ui/hall_insignia/deploy.png"), 1, false)
+	_add_label(root, "DeploySummaryTitle", Rect2(1051, 230, 160, 43), "出发单", 24, Desk.LIGHT, HORIZONTAL_ALIGNMENT_LEFT, VERTICAL_ALIGNMENT_CENTER, 1)
+	_add_color_rect(root, "DispatchRule", Rect2(1000, 279, 220, 1), StationSkin.EDGE)
 	summary_scroll = ScrollContainer.new()
 	summary_scroll.name = "DeploySummaryScroll"
 	summary_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	summary_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
-	summary_scroll.focus_mode = Control.FOCUS_ALL
+	_style_scroll(summary_scroll)
 	summary_scroll.z_index = 1
 	_set_rect(summary_scroll, DeployPrepLayoutContractScript.SUMMARY_BODY)
 	root.add_child(summary_scroll)
@@ -701,84 +766,28 @@ func _build_summary_board() -> void:
 	summary_scroll_content.name = "DeploySummaryScrollContent"
 	summary_scroll_content.custom_minimum_size = Vector2(208, 0)
 	summary_scroll_content.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	summary_scroll_content.add_theme_constant_override("separation", 4)
+	summary_scroll_content.add_theme_constant_override("separation", 1)
 	summary_scroll.add_child(summary_scroll_content)
-	for index in range(SUMMARY_INITIAL_ROWS):
-		_append_summary_row(index)
 	_add_image_panel(root, "DeploySummaryMessagePanel", DeployPrepLayoutContractScript.SUMMARY_MESSAGE_PANEL, &"slot", &"normal", 1)
-	summary_message_label = _add_label(root, "DeploySummaryMessage", DeployPrepLayoutContractScript.SUMMARY_MESSAGE, "", 13, Color(0.56, 0.87, 0.83), HORIZONTAL_ALIGNMENT_LEFT, VERTICAL_ALIGNMENT_CENTER, 2)
+	summary_message_label = _add_label(root, "DeploySummaryMessage", DeployPrepLayoutContractScript.SUMMARY_MESSAGE, "", 14, Color(0.56, 0.87, 0.83), HORIZONTAL_ALIGNMENT_CENTER, VERTICAL_ALIGNMENT_CENTER, 2)
 	summary_message_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	summary_message_label.clip_text = true
+	summary_message_label.mouse_filter = Control.MOUSE_FILTER_PASS
+	summary_message_label.add_theme_constant_override("line_spacing", 0)
 
 
 func _build_primary_actions() -> void:
 	var root := _root(&"PrimaryActionRoot")
 	primary_action_button = _add_image_button(root, "DeployPrimaryAction", DeployPrepLayoutContractScript.PRIMARY_ACTION, "确认出发", &"action", _on_primary_action_pressed, 22)
 	StationSkin.add_trim(primary_action_button, &"launch", Color("#50391f"))
-	cancel_action_button = _add_image_button(root, "DeployCancelAction", DeployPrepLayoutContractScript.CANCEL_ACTION, "取消当前探索", &"danger", _show_cancel_modal, 16)
+	destination_label = _add_label(primary_action_button, "DepartureTarget", Rect2(46, 41, 192, 25), "", 15, Desk.INK, HORIZONTAL_ALIGNMENT_CENTER, VERTICAL_ALIGNMENT_CENTER, 1)
+	destination_label.add_theme_color_override("font_color", Desk.INK)
+	destination_label.set_meta("deploy_text_padding", Vector2(1, 0))
+	primary_action_button.set_meta("deploy_text_bounds", Vector2(192, 38))
+	primary_action_button.set_meta("deploy_text_padding", Vector2(1, 0))
+	primary_action_button.set_meta("deploy_max_font_size", 25)
+	cancel_action_button = _add_image_button(root, "DeployCancelAction", DeployPrepLayoutContractScript.CANCEL_ACTION, "放弃本次探索", &"danger", _show_cancel_modal, 16)
 	cancel_action_button.visible = false
-
-
-func _build_equipment_strip() -> void:
-	equipment_tiles.clear()
-	var host := _root(&"PrimaryActionRoot")
-	var dock := _add_image_panel(host, "DeployEquipmentDock", Rect2(24, 642, 471, 59), &"surface", &"normal", 1)
-	dock.add_theme_stylebox_override("panel", Art10UISkinKitScript.panel_style(&"summary"))
-	_add_color_rect(host, "DeployEquipmentDivider", Rect2(147, 653, 1, 36), StationSkin.EDGE).z_index = 2
-	equipment_heading = _add_label(host, "DeployEquipmentHeading", Rect2(36, 649, 116, 44), "装备", 15, StationSkin.BRASS, HORIZONTAL_ALIGNMENT_LEFT, VERTICAL_ALIGNMENT_CENTER, 2)
-	var index := 0
-	for slot: String in EQUIPMENT_SLOTS:
-		var tile := PanelContainer.new()
-		tile.name = "DeployEquipment_%s" % slot
-		tile.z_index = 2
-		tile.mouse_filter = Control.MOUSE_FILTER_PASS
-		tile.add_theme_stylebox_override("panel", StationSkin.panel(StationSkin.DEEP))
-		_set_rect(tile, Rect2(158 + index * 54, 649, 48, 44))
-		host.add_child(tile)
-		var label := Label.new()
-		label.text = EQUIPMENT_SLOTS[slot]
-		label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		StationSkin.apply_label(label, StationSkin.MUTED)
-		label.add_theme_font_size_override("font_size", 12)
-		tile.add_child(label)
-		var icon := TextureRect.new()
-		icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-		icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-		icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		icon.hide()
-		tile.add_child(icon)
-		equipment_tiles[slot] = {"tile": tile, "label": label, "icon": icon}
-		index += 1
-
-
-func _refresh_equipment_strip() -> void:
-	if equipment_heading == null:
-		return
-	var config := _dictionary_from(current_model.get("config", {}))
-	var projection := _dictionary_from(current_model.get("map_projection", {}))
-	var map_detail := _dictionary_from(projection.get("selected_detail", {}))
-	var tutorial := bool(map_detail.get("tutorial_map", false)) and not _has_active_run()
-	equipment_heading.text = "训练装备" if tutorial else "装备"
-	var selected := {}
-	if not tutorial:
-		for raw in config.get("selected_equipment_items", []):
-			var item := _dictionary_from(raw)
-			selected[str(item.get("equipment_slot", ""))] = item
-	for slot: String in EQUIPMENT_SLOTS:
-		var nodes: Dictionary = equipment_tiles[slot]
-		var tile: PanelContainer = nodes.tile
-		var label: Label = nodes.label
-		var icon: TextureRect = nodes.icon
-		var item := _dictionary_from(selected.get(slot, {}))
-		var occupied := not item.is_empty()
-		icon.texture = ItemArt.texture_for(item) if occupied else EQUIPMENT_SLOT_ART.get(slot)
-		icon.modulate = Color.WHITE if occupied else Color(0.76, 0.88, 0.89, 0.47)
-		icon.visible = icon.texture != null
-		label.visible = not icon.visible
-		label.text = EQUIPMENT_SLOTS[slot]
-		label.add_theme_font_size_override("font_size", mini(15, Art10UISkinKitScript.scaled_font_size(12, ui_scale_factor)))
-		tile.tooltip_text = str(item.get("display_name", EQUIPMENT_SLOTS[slot])) if occupied else ("由教程预设" if tutorial else "%s · 未装备" % EQUIPMENT_SLOTS[slot])
 
 
 func _build_cancel_modal() -> void:
@@ -791,13 +800,14 @@ func _build_cancel_modal() -> void:
 	var scrim := _add_color_rect(modal_layer, "DeployCancelModalScrim", Rect2(0, 0, 1280, 720), Color(0.01, 0.015, 0.02, 0.76))
 	scrim.mouse_filter = Control.MOUSE_FILTER_STOP
 	_add_image_panel(modal_layer, "DeployCancelModalBoard", DeployPrepLayoutContractScript.MODAL_BOARD, &"surface", &"normal", 1)
-	_add_label(modal_layer, "DeployCancelModalTitle", DeployPrepLayoutContractScript.MODAL_TITLE, "取消当前探索", 26, Color(0.97, 0.72, 0.38), HORIZONTAL_ALIGNMENT_CENTER, VERTICAL_ALIGNMENT_CENTER, 2)
-	var body := _add_label(modal_layer, "DeployCancelModalBody", DeployPrepLayoutContractScript.MODAL_BODY, "放弃后，本局黑色资源与全部物品都会失去；已直接获得的金色资源保留。\n该操作不可撤销。", 16, Color(0.94, 0.88, 0.76), HORIZONTAL_ALIGNMENT_CENTER, VERTICAL_ALIGNMENT_CENTER, 2)
-	body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_add_label(modal_layer, "DeployCancelModalTitle", DeployPrepLayoutContractScript.MODAL_TITLE, "放弃本次探索？", 26, Color(0.97, 0.72, 0.38), HORIZONTAL_ALIGNMENT_CENTER, VERTICAL_ALIGNMENT_CENTER, 2)
+	var body_rect := DeployPrepLayoutContractScript.MODAL_BODY.grow_individual(36, 0, 36, 0)
+	modal_body = _add_label(modal_layer, "DeployCancelModalBody", body_rect, "", 16, Color(0.94, 0.88, 0.76), HORIZONTAL_ALIGNMENT_CENTER, VERTICAL_ALIGNMENT_CENTER, 2)
+	modal_body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	modal_confirm_button = _add_image_button(modal_layer, "DeployCancelModalConfirm", DeployPrepLayoutContractScript.MODAL_CONFIRM, "确认放弃", &"danger", _confirm_cancel_active_run, 16)
 	modal_confirm_button.disabled = false
 	_apply_image_button_surface(modal_confirm_button, &"danger", &"normal")
-	modal_cancel_button = _add_image_button(modal_layer, "DeployCancelModalBack", DeployPrepLayoutContractScript.MODAL_CANCEL, "返回", &"nav", _hide_cancel_modal, 16)
+	modal_cancel_button = _add_image_button(modal_layer, "DeployCancelModalBack", DeployPrepLayoutContractScript.MODAL_CANCEL, "返回整备", &"nav", _hide_cancel_modal, 16)
 
 
 func _build_warehouse_batch_confirm_modal() -> void:
@@ -851,8 +861,16 @@ func _build_warehouse_batch_confirm_modal() -> void:
 func _refresh_all(rebuild_lists: bool) -> void:
 	if current_model.is_empty() or parchment_group == null:
 		return
+	var previous := get_viewport().gui_get_focus_owner() as Button if is_inside_tree() else null
+	page_heading.text = "出勤委托" if contract_entry else "出发整备"
+	contract_banner.visible = contract_entry
+	var side_title := get_node("SideStatusRoot/DeploySummaryTitle") as Label
+	side_title.text = "本次加成" if _active_tab() == DeployTabModelScript.TAB_LOADOUT else "出发单"
+	_apply_scaled_control_font(side_title)
+	contract_notice.visible = _active_tab() in [DeployTabModelScript.TAB_OBJECTIVE, DeployTabModelScript.TAB_WAREHOUSE, DeployTabModelScript.TAB_CLAIM] and current_model.get("selection_rows", []).is_empty()
 	_sanitize_warehouse_batch_selection()
-	_refresh_tab_buttons()
+	if rebuild_lists:
+		_refresh_tab_buttons()
 	var map_active := _active_tab() == DeployTabModelScript.TAB_MAP
 	if map_active:
 		_clear_generic_selection()
@@ -860,7 +878,6 @@ func _refresh_all(rebuild_lists: bool) -> void:
 		_rebuild_filters()
 		_rebuild_cards()
 	else:
-		_refresh_filter_buttons()
 		_refresh_card_selection()
 	_refresh_map_workspace()
 	_refresh_wallet()
@@ -868,10 +885,33 @@ func _refresh_all(rebuild_lists: bool) -> void:
 	_refresh_detail_projection()
 	_refresh_workspace_visibility(map_active)
 	_refresh_summary()
-	_refresh_equipment_strip()
 	_refresh_actions()
 	_refresh_modal_state()
 	_wire_focus_neighbors()
+	if previous != null and previous in [
+		warehouse_batch_entry_button, warehouse_batch_select_all_button, warehouse_batch_clear_button,
+		detail_primary_action_button, detail_secondary_action_button,
+	]:
+		if not previous.visible or previous.disabled:
+			call_deferred("_restore_action_focus", previous)
+
+
+func _restore_action_focus(previous: Button) -> void:
+	if not page_active or not is_visible_in_tree() or _modal_open() or not is_instance_valid(previous):
+		return
+	var owner_now := get_viewport().gui_get_focus_owner()
+	if owner_now != null and owner_now != previous:
+		return
+	# A synchronous receipt can re-enable the original button in this frame.
+	var batch := warehouse_batch_select_all_button if warehouse_batch_active else warehouse_batch_entry_button
+	for target: Button in [previous, batch]:
+		if target.is_visible_in_tree() and not target.disabled:
+			target.grab_focus()
+			return
+	if card_scroll.is_visible_in_tree() and not card_views.is_empty():
+		_restore_card_focus(NodePath())
+	else:
+		_grab_initial_focus()
 
 
 func _clear_generic_selection() -> void:
@@ -894,6 +934,16 @@ func _refresh_workspace_visibility(map_active: bool) -> void:
 	]:
 		if node is CanvasItem:
 			(node as CanvasItem).visible = not map_active
+	filter_scroll.visible = not map_active and filter_buttons.size() > 1
+	if not map_active and not filter_scroll.visible:
+		_set_rect(card_scroll, Rect2(286, 106, 302, 544))
+	# Show five whole warehouse rows or six manifest rows on the first screen.
+	var gap := DeployPrepLayoutContractScript.CARD_GAP
+	if not filter_scroll.visible:
+		gap = 15
+	elif _active_tab() == &"warehouse" and (warehouse_batch_active or warehouse_batch_entry_button.visible):
+		gap = 14
+	card_list.add_theme_constant_override("separation", gap)
 	if map_active:
 		for node in [filter_previous_button, filter_next_button, result_hint_panel, result_hint_label]:
 			if node is CanvasItem:
@@ -919,9 +969,9 @@ func _refresh_workspace_visibility(map_active: bool) -> void:
 		]:
 			if node is CanvasItem:
 				(node as CanvasItem).visible = true
+		detail_description_label.visible = not detail_description_label.text.is_empty()
 		for label in detail_fact_labels:
-			if label != null:
-				label.visible = true
+			label.get_parent().visible = not label.text.is_empty()
 	var transaction_context := _transaction_context_active()
 	if detail_gold_panel != null:
 		detail_gold_panel.visible = transaction_context
@@ -960,17 +1010,12 @@ func _generic_detail_nodes() -> Array[CanvasItem]:
 	]:
 		if node is CanvasItem:
 			result.append(node as CanvasItem)
-	for label in detail_fact_labels:
-		if label != null:
-			result.append(label)
 	return result
 
 
 func _refresh_map_workspace() -> void:
 	if map_split_view == null:
 		return
-	map_split_view.call("set_reduced_motion_enabled", reduced_motion)
-	map_split_view.call("set_ui_scale_factor", ui_scale_factor)
 	map_split_view.call("apply_projection", _dictionary_from(current_model.get("map_projection", {})))
 
 
@@ -988,23 +1033,24 @@ func _refresh_wallet() -> void:
 func _refresh_warehouse_batch_controls() -> void:
 	var warehouse_tab := _active_tab() == DeployTabModelScript.TAB_WAREHOUSE
 	var transaction_pending := not pending_meta_action.is_empty()
+	var projection := _warehouse_batch_projection() if warehouse_tab else {}
+	var show_batch := warehouse_tab and (warehouse_batch_active or int(projection.get("eligible_count", 0)) > 0)
 	if card_scroll != null:
 		_set_rect(
 			card_scroll,
 			DeployPrepLayoutContractScript.WAREHOUSE_CARD_SCROLL
-			if warehouse_tab
+			if show_batch
 			else DeployPrepLayoutContractScript.CARD_SCROLL
 		)
 	if warehouse_batch_entry_button != null:
-		warehouse_batch_entry_button.visible = warehouse_tab and not warehouse_batch_active
+		warehouse_batch_entry_button.visible = show_batch and not warehouse_batch_active
 		warehouse_batch_entry_button.disabled = _has_active_run() or transaction_pending
 		warehouse_batch_entry_button.tooltip_text = (
 			"探索进行中，仓库交易暂不可用"
 			if _has_active_run()
 			else ("正在等待上一项基地操作" if transaction_pending else "进入逐项勾选与批量售卖")
 		)
-		_apply_image_button_surface(warehouse_batch_entry_button, &"action", &"disabled" if warehouse_batch_entry_button.disabled else &"normal")
-	var projection := _warehouse_batch_projection()
+		_apply_image_button_surface(warehouse_batch_entry_button, &"nav", &"disabled" if warehouse_batch_entry_button.disabled else &"normal")
 	if warehouse_batch_select_all_button != null:
 		warehouse_batch_select_all_button.visible = warehouse_tab and warehouse_batch_active
 		warehouse_batch_select_all_button.disabled = transaction_pending or int(projection.get("eligible_count", 0)) == 0
@@ -1026,29 +1072,43 @@ func _refresh_detail_projection() -> void:
 		return
 	var detail := _dictionary_from(current_model.get("detail_projection", {}))
 	var empty := bool(detail.get("empty", detail.is_empty()))
+	var next_key := "%s/%s" % [_active_tab(), current_model.get("selected_card", "")]
+	if detail_key != next_key:
+		detail_body_scroll.scroll_vertical = 0
+		detail_key = next_key
+	match _active_tab():
+		&"warehouse": detail_heading.text = "仓库物资"
+		&"claim": detail_heading.text = "物资申领"
+		&"objective": detail_heading.text = "本局委托"
+		&"loadout": detail_heading.text = "携带清单"
 	_refresh_detail_artwork(empty)
 	detail_title_label.text = str(detail.get("title", "暂无可查看内容"))
 	var badges := PackedStringArray()
-	for value in [detail.get("rarity_label", ""), detail.get("subtitle", ""), _player_detail_state(StringName(detail.get("state", &"")))]:
+	var descriptors: Array = []
+	match StringName(detail.get("kind", &"")):
+		&"claim", &"claim_purchase", &"claim_receive", &"initial_supply", &"warehouse_item", &"loadout_item":
+			descriptors = [detail.get("rarity_label", ""), detail.get("subtitle", "")]
+		&"objective":
+			descriptors = ["本局已选" if detail.get("state") == "selected" else "委托预览"]
+		&"loadout_map", &"loadout_objective", &"loadout_capacity":
+			descriptors = [detail.get("subtitle", "")]
+		&"opening_offer":
+			descriptors = [detail.get("subtitle", "")]
+		_:
+			descriptors = [detail.get("subtitle", ""), _player_detail_state(StringName(detail.get("state", &"")))]
+	if _active_tab() == DeployTabModelScript.TAB_CLAIM:
+		descriptors = [detail.get("rarity_label", ""), detail.get("subtitle", "")]
+	for value in descriptors:
 		var text_value := Art10UISkinKitScript.sanitize_player_copy(str(value)).strip_edges()
 		if not text_value.is_empty() and not badges.has(text_value):
 			badges.append(text_value)
 	detail_badge_label.text = " · ".join(badges)
 	detail_description_label.text = Art10UISkinKitScript.sanitize_player_copy(str(detail.get("description", "")))
-	_resize_scroll_label(detail_description_label, 64.0, 18)
+	if _active_tab() == &"warehouse" and _config().get("map_config_id") == "tutorial_5x5" and not empty:
+		detail_heading.text = "正式探索物资"
+		detail_description_label.text += "\n演练使用配发装备，此处的携带设置仅用于正式探索。"
 	var facts := _array_from(detail, "facts")
-	for index in range(detail_fact_labels.size()):
-		var fact_label := detail_fact_labels[index]
-		if index >= facts.size():
-			fact_label.text = ""
-			fact_label.visible = false
-			continue
-		fact_label.visible = true
-		var fact := _dictionary_from(facts[index])
-		var fact_name := Art10UISkinKitScript.sanitize_player_copy(str(fact.get("label", ""))).strip_edges()
-		var fact_value := Art10UISkinKitScript.sanitize_player_copy(str(fact.get("value", ""))).strip_edges()
-		fact_label.text = "%s  %s" % [fact_name, fact_value] if not fact_name.is_empty() else fact_value
-		_resize_scroll_label(fact_label, 34.0, 20)
+	_show_detail_facts(facts)
 	var projected_actions: Array[Dictionary] = []
 	for raw_action in _array_from(detail, "actions"):
 		var action := _dictionary_from(raw_action)
@@ -1057,39 +1117,112 @@ func _refresh_detail_projection() -> void:
 	detail_actions = _detail_actions_for_display(projected_actions)
 	_refresh_detail_action_button(detail_primary_action_button, 0, &"action")
 	_refresh_detail_action_button(detail_secondary_action_button, 1, &"nav")
-	var message := Art10UISkinKitScript.short_summary(str(current_model.get("action_message", "")), 34)
-	var show_feedback := not message.is_empty()
-	detail_feedback_panel.visible = show_feedback and _active_tab() != DeployTabModelScript.TAB_MAP
-	detail_feedback_label.visible = show_feedback and _active_tab() != DeployTabModelScript.TAB_MAP
-	detail_feedback_label.text = message
+	_show_detail_feedback(str(current_model.get("action_message", "")))
 	if empty:
-		detail_description_label.text = ""
+		_show_empty_detail()
 	_refit_detail_controls()
+
+
+func _show_empty_detail() -> void:
+	var config := _config()
+	var filter := StringName(current_model.get("selected_filter", &"all"))
+	match _active_tab():
+		&"objective":
+			if config.get("map_config_id") == TutorialMapCatalog.MAP_ID:
+				detail_artwork.texture = preload("res://assets/ui/hall_insignia/deploy.png")
+		&"claim":
+			detail_artwork.texture = preload("res://assets/ui/hall_insignia/DepartureKit.png")
+			if filter == &"claim_locked":
+				detail_title_label.text = "没有锁定的物资"
+				detail_description_label.text = "已开放的物资可在「购买」中查看。"
+			else:
+				detail_title_label.text = "暂无可购物资"
+				detail_badge_label.text = "补给登记"
+				detail_description_label.text = "在「锁定」中查看开放条件。"
+				_show_detail_facts([
+					{"label": "领取", "value": "查看首次补给"},
+					{"label": "购买", "value": "花费金币购入"},
+					{"label": "入库后", "value": "在仓库选择携带"},
+				])
+		&"warehouse":
+			detail_artwork.texture = preload("res://assets/ui/hall_insignia/Warehouse.png")
+			if filter != &"all":
+				detail_title_label.text = "此分类暂无物品"
+				detail_description_label.text = "在「全部」查看其他物资。"
+				return
+			detail_title_label.text = "仓库空空如也"
+			detail_badge_label.text = "物资入库"
+			var supplies := DeployConfigScript.initial_supply_claim_state(config)
+			if supplies.claimed:
+				detail_description_label.text = "在正式探索中成功撤离，带回的物品会存入仓库。"
+			elif supplies.enabled:
+				detail_description_label.text = "首次补给已开放，前往「申领」领取。"
+			else:
+				detail_description_label.text = "完成演练并达到 Lv.1 后，可在「申领」领取首次补给。"
+			_show_detail_facts([
+				{"label": "装备", "value": "出发前选择穿戴"},
+				{"label": "补给", "value": "用加减键选数量"},
+				{"label": "藏品", "value": "可出售换金币", "tone": &"positive"},
+			])
+
+
+func _show_detail_feedback(message: String) -> void:
+	var copy := Art10UISkinKitScript.sanitize_player_copy(message)
+	var sale := copy.begins_with("再次点击确认出售")
+	if sale:
+		copy = "出售 1 件，获得 %d 金币。" % int(current_model.selected_card_detail.get("value", 0))
+	elif copy.begins_with("共享负重超限"):
+		copy = copy.get_slice("（", 0).replace("共享负重超限", "负重将超限")
+	var shown := not copy.is_empty() and _active_tab() != DeployTabModelScript.TAB_MAP
+	detail_feedback_panel.visible = shown
+	detail_feedback_label.visible = shown
+	detail_feedback_label.text = copy
+	detail_feedback_label.tooltip_text = copy
+	var warning := sale
+	for token in ["不可", "不能", "不足", "超限", "失败", "未发生", "未出售", "请先", "未完成"]:
+		if copy.contains(token):
+			warning = true
+			break
+	detail_feedback_panel.add_theme_stylebox_override("panel", StationSkin.panel(Color("#512920") if warning else Color("#183738"), Color("#976635") if warning else Color("#51847a")))
+	detail_feedback_label.add_theme_color_override("font_color", Color("#ffcf95") if warning else Color("#c2f3df"))
+
+
+func _show_detail_facts(facts: Array) -> void:
+	for index in range(detail_fact_labels.size()):
+		var value := detail_fact_labels[index]
+		var key := detail_fact_names[index]
+		var fact := _dictionary_from(facts[index]) if index < facts.size() else {}
+		key.text = Art10UISkinKitScript.sanitize_player_copy(str(fact.get("label", ""))).strip_edges()
+		value.text = Art10UISkinKitScript.sanitize_player_copy(str(fact.get("value", ""))).strip_edges()
+		key.visible = not key.text.is_empty()
+		key.size_flags_vertical = Control.SIZE_SHRINK_BEGIN if value.text.contains("\n") else Control.SIZE_SHRINK_CENTER
+		value.get_parent().visible = not value.text.is_empty()
+		var ink := Desk.INK
+		if fact.get("tone") == &"warning":
+			ink = Color("#8c351a")
+		elif fact.get("tone") == &"positive":
+			ink = Color("#16564d")
+		value.add_theme_color_override("font_color", ink)
 
 
 func _refresh_warehouse_batch_detail_projection() -> void:
 	var projection := _warehouse_batch_projection()
-	if detail_artwork != null:
-		detail_artwork.texture = null
-	detail_title_label.text = "快捷多选售卖"
-	detail_badge_label.text = "已选 %d 件 · 预计 %d 金币" % [
-		int(projection.get("selected_count", 0)),
-		int(projection.get("total_value", 0)),
-	]
-	detail_description_label.text = "逐项点击左侧物品进行勾选。当前出勤、唯一物品与不可售物不会加入交易；确认后整批一次提交。"
-	var fact_values := [
-		"可售且未出勤  %d 件" % int(projection.get("eligible_count", 0)),
-		"已勾选  %d 件" % int(projection.get("selected_count", 0)),
-		"预计获得  %d 金币" % int(projection.get("total_value", 0)),
-		"事务规则  全部成功或全部不变",
-	]
-	for index in range(detail_fact_labels.size()):
-		detail_fact_labels[index].text = fact_values[index] if index < fact_values.size() else ""
-		detail_fact_labels[index].visible = index < fact_values.size()
-		if index < fact_values.size():
-			_resize_scroll_label(detail_fact_labels[index], 34.0, 20)
-	_resize_scroll_label(detail_description_label, 64.0, 18)
+	detail_artwork.texture = preload("res://assets/ui/hall_insignia/gold.png")
+	detail_heading.text = "批量售卖"
+	if detail_key != "batch":
+		detail_body_scroll.scroll_vertical = 0
+		detail_key = "batch"
 	var selected_count := int(projection.get("selected_count", 0))
+	detail_title_label.text = "出售清单" if selected_count > 0 else "勾选藏品"
+	detail_badge_label.text = "已选 %d / 可售 %d" % [selected_count, int(projection.get("eligible_count", 0))]
+	detail_description_label.text = "全选覆盖仓库内所有可售藏品。\n用加减键调整每种藏品的数量。"
+	var facts := [
+		{"label": "出售所得", "value": "%d 金币" % int(projection.get("total_value", 0)), "tone": &"positive"},
+	]
+	if selected_count > 0:
+		detail_description_label.text = "出售后不可撤销。"
+		facts.append({"label": "待售藏品", "value": "\n".join(projection.selected_stacks)})
+	_show_detail_facts(facts)
 	var transaction_pending := not pending_meta_action.is_empty()
 	detail_actions = [
 		{
@@ -1113,10 +1246,7 @@ func _refresh_warehouse_batch_detail_projection() -> void:
 	]
 	_refresh_detail_action_button(detail_primary_action_button, 0, &"danger")
 	_refresh_detail_action_button(detail_secondary_action_button, 1, &"nav")
-	var message := Art10UISkinKitScript.short_summary(warehouse_batch_feedback, 38)
-	detail_feedback_panel.visible = not message.is_empty()
-	detail_feedback_label.visible = not message.is_empty()
-	detail_feedback_label.text = message
+	_show_detail_feedback(warehouse_batch_feedback)
 	_refit_detail_controls()
 
 
@@ -1136,13 +1266,15 @@ func _warehouse_batch_projection() -> Dictionary:
 		selected_lookup[instance_id] = true
 	var eligible_ids: Array[String] = []
 	var selected_items: Array[Dictionary] = []
+	var selected_stacks := PackedStringArray()
 	var reason_counts := {}
 	var total_value := 0
-	for row in _all_warehouse_rows():
+	for row: Dictionary in _all_warehouse_rows():
 		var eligible := bool(row.get("batch_sell_eligible", false))
 		var row_instance_ids := _normalized_string_ids(
 			row.get("instance_ids", [row.get("instance_id", "")])
 		)
+		var count := 0
 		for instance_id in row_instance_ids:
 			if eligible:
 				eligible_ids.append(instance_id)
@@ -1153,7 +1285,10 @@ func _warehouse_batch_projection() -> Dictionary:
 				var selected_item := row.duplicate(true)
 				selected_item["instance_id"] = instance_id
 				selected_items.append(selected_item)
+				count += 1
 				total_value += maxi(0, int(row.get("value", 0)))
+		if count > 0:
+			selected_stacks.append("%s ×%d" % [str(row.get("title", "藏品")), count])
 	eligible_ids.sort()
 	return {
 		"atomicity": &"all_or_nothing",
@@ -1161,25 +1296,22 @@ func _warehouse_batch_projection() -> Dictionary:
 		"eligible_count": eligible_ids.size(),
 		"selected_count": selected_items.size(),
 		"selected_items": selected_items,
+		"selected_stacks": selected_stacks,
 		"total_value": total_value,
 		"reason_counts": reason_counts,
 	}
 
 
-func _all_warehouse_rows() -> Array[Dictionary]:
-	var result: Array[Dictionary] = []
+func _all_warehouse_rows() -> Array:
 	if current_model.is_empty() or _active_tab() != DeployTabModelScript.TAB_WAREHOUSE:
-		return result
-	var all_model := DeployPrepModelScript.model_with_filter(current_model, DeployTabModelScript.FILTER_ALL)
-	for raw_row in _array_from(all_model, "selection_rows"):
-		var row := _dictionary_from(raw_row)
-		if StringName(row.get("detail_kind", &"")) == &"warehouse_item":
-			result.append(row)
-	return result
+		return []
+	if current_model.selected_filter == DeployTabModelScript.FILTER_ALL:
+		return current_model.selection_rows
+	return DeployPrepModelScript.warehouse_rows(_config(), DeployTabModelScript.FILTER_ALL)
 
 
 func _warehouse_row_for_instance(instance_id: String) -> Dictionary:
-	for row in _all_warehouse_rows():
+	for row: Dictionary in _all_warehouse_rows():
 		if _normalized_string_ids(
 			row.get("instance_ids", [row.get("instance_id", "")])
 		).has(instance_id):
@@ -1188,8 +1320,7 @@ func _warehouse_row_for_instance(instance_id: String) -> Dictionary:
 
 
 func _row_for_card_id(card_id: StringName) -> Dictionary:
-	for raw_row in _array_from(current_model, "selection_rows"):
-		var row := _dictionary_from(raw_row)
+	for row: Dictionary in current_model.get("selection_rows", []):
 		if StringName(row.get("id", &"")) == card_id:
 			return row
 	return {}
@@ -1199,7 +1330,7 @@ func _sanitize_warehouse_batch_selection() -> void:
 	if not warehouse_batch_active:
 		return
 	var eligible_lookup := {}
-	for row in _all_warehouse_rows():
+	for row: Dictionary in _all_warehouse_rows():
 		if bool(row.get("batch_sell_eligible", false)):
 			for instance_id in _normalized_string_ids(
 				row.get("instance_ids", [row.get("instance_id", "")])
@@ -1215,10 +1346,16 @@ func _sanitize_warehouse_batch_selection() -> void:
 
 func _apply_warehouse_batch_card_states() -> void:
 	var batch_visible := warehouse_batch_active and _active_tab() == DeployTabModelScript.TAB_WAREHOUSE
+	var rows_by_id := {}
+	for row: Dictionary in current_model.get("selection_rows", []):
+		rows_by_id[StringName(row.get("id", &""))] = row
 	for view in card_views:
 		if view == null or not is_instance_valid(view):
 			continue
-		var row := _dictionary_from(view.get("card_data"))
+		# Use the model so temporary transaction locks cannot feed back into the next refresh.
+		var row: Dictionary = rows_by_id.get(view.get("card_id"), {})
+		if row.is_empty():
+			continue
 		var instance_ids := _normalized_string_ids(
 			row.get("instance_ids", [row.get("instance_id", "")])
 		)
@@ -1249,7 +1386,8 @@ func _apply_warehouse_batch_card_states() -> void:
 					else int(row.get("quantity_limit", instance_ids.size()))
 				),
 				quantity_enabled and pending_meta_action.is_empty(),
-				str(row.get("quantity_category", row.get("category", "物品")))
+				str(row.get("quantity_category", row.get("category", "物品"))),
+				row.get("quantity_blockers", {})
 			)
 
 
@@ -1257,19 +1395,18 @@ func _refresh_detail_artwork(empty: bool) -> void:
 	if detail_artwork == null:
 		return
 	if empty:
-		detail_artwork.texture = null
+		detail_artwork.texture = preload("res://assets/ui/hall_insignia/briefing.png") if _active_tab() == DeployTabModelScript.TAB_OBJECTIVE else null
 		return
 	var row := _dictionary_from(current_model.get("selected_card_detail", {}))
-	var card_id := StringName(row.get("id", current_model.get("selected_card", &"")))
-	if row.has("item_id"):
-		detail_artwork.texture = DeployPrepCardViewScript.item_artwork(row)
-		return
-	var art_ref: Dictionary
-	if Art25ContentAssetContractScript.handles_deploy_card(card_id):
-		art_ref = Art25ContentAssetContractScript.deploy_card_ref(card_id)
+	if row.get("id") == &"loadout_map":
+		detail_artwork.texture = _loadout_map_texture()
 	else:
-		art_ref = Art22DeployPrepAssetContractScript.card_art_ref(_active_tab(), card_id, StringName(row.get("art_filter_id", row.get("filter_id", &""))))
-	detail_artwork.texture = Art09ManifestAssetMappingScript.resolve_texture(art_ref)
+		detail_artwork.texture = DeployPrepCardViewScript.card_artwork(row, _active_tab())
+
+
+func _loadout_map_texture() -> Texture2D:
+	var route: Dictionary = current_model.map_projection.selected_detail
+	return map_split_view.call("_resolve_map_texture", StringName(route.get("map_config_id", &"")), route)
 
 
 func _player_detail_state(state: StringName) -> String:
@@ -1284,6 +1421,8 @@ func _player_detail_state(state: StringName) -> String:
 
 
 func _detail_actions_for_display(projected_actions: Array[Dictionary]) -> Array[Dictionary]:
+	if not projected_actions.is_empty() and projected_actions[0].get("id") == &"opening_refresh":
+		return projected_actions
 	var result: Array[Dictionary] = []
 	for action in projected_actions:
 		if bool(action.get("enabled", false)) and not bool(action.get("destructive", false)):
@@ -1316,6 +1455,10 @@ func _refresh_detail_action_button(button: Button, index: int, control_id: Strin
 	button.disabled = not enabled
 	button.text = "处理中…" if meta_blocked and _pending_matches_detail_action(action_id) else str(action.get("label", "查看"))
 	button.tooltip_text = "正在等待基地确认" if meta_blocked else _detail_action_reason(action)
+	if action_id == &"opening_skip" and not meta_blocked:
+		button.text = "跳过"
+		if enabled:
+			button.tooltip_text = str(action.get("label", "跳过本次开局效果"))
 	_apply_image_button_surface(button, &"danger" if bool(action.get("destructive", false)) else control_id, &"normal" if enabled else &"disabled")
 
 
@@ -1323,7 +1466,8 @@ func _detail_action_reason(action: Dictionary) -> String:
 	if bool(action.get("enabled", false)):
 		return "需要确认" if bool(action.get("requires_confirm", false)) else ""
 	match StringName(action.get("reason_code", &"")):
-		&"active_run_locked": return "探索进行中，本局配置不可更改"
+		&"active_run_locked", &"missing_equipment_slot", &"occupied_equipment_slot":
+			return DeployPrepModelScript.validity_reason_text(action.reason_code)
 		&"already_selected": return "当前已采用"
 		&"map_locked", &"claim_locked": return "尚未解锁"
 		&"tutorial_required": return "完成教学并达到 Lv.1 后可领取"
@@ -1339,6 +1483,7 @@ func _detail_action_reason(action: Dictionary) -> String:
 		&"transaction_pending": return "上一项基地操作仍在确认"
 		&"only_available_in_run": return "只能在探索中使用"
 		&"equipment_overweight": return "共享负重不足"
+		&"opening_refresh_unavailable": return "刷新次数已用完" if str(action.get("label", "")).contains("用完") else "刷新所需金币不足"
 	return "当前不可操作"
 
 
@@ -1360,12 +1505,13 @@ func _refresh_tab_buttons() -> void:
 		if button == null:
 			continue
 		var selected := tab_id == active
+		button.visible = not contract_entry
 		button.set_pressed_no_signal(selected)
 		_apply_image_button_surface(button, &"tab", &"selected" if selected else &"normal")
 
 
 func _rebuild_filters() -> void:
-	var previous_scroll := filter_scroll.scroll_horizontal if filter_scroll != null else 0
+	var previous_scroll := int(_state_for_tab(_active_tab()).get("filter_scroll", 0))
 	if filter_scroll != null:
 		_set_rect(filter_scroll, DeployPrepLayoutContractScript.FILTER_SCROLL)
 	_clear_container(filter_row)
@@ -1377,48 +1523,22 @@ func _rebuild_filters() -> void:
 	var fitted_width := 0.0
 	if not filters.is_empty() and filters.size() <= 5:
 		fitted_width = floor((DeployPrepLayoutContractScript.FILTER_SCROLL.size.x - float((filters.size() - 1) * DeployPrepLayoutContractScript.FILTER_GAP)) / float(filters.size()))
-	var paged_button_width := 0.0
-	if fitted_width > 0.0:
-		var projected_width := (
-			float(filters.size())
-			* Art10UISkinKitScript.scaled_control_minimum(
-				Vector2(fitted_width, 0.0),
-				ui_scale_factor
-			).x
-			+ float(maxi(0, filters.size() - 1) * DeployPrepLayoutContractScript.FILTER_GAP)
-		)
-		if projected_width > DeployPrepLayoutContractScript.FILTER_SCROLL.size.x:
-			# The navigation viewport shows three complete choices per page.
-			# Deriving the base minimum from its final width prevents a fourth
-			# button from leaking into the clip region with its text removed.
-			var visible_count := mini(3, filters.size())
-			paged_button_width = floor(
-				(
-					DeployPrepLayoutContractScript.FILTER_SCROLL_WITH_NAV.size.x
-					- float((visible_count - 1) * DeployPrepLayoutContractScript.FILTER_GAP)
-				)
-				/ float(visible_count)
-			)
+	# These two-character filters fit at every supported scale. Keep the
+	# full row visible and reserve the arrows for actual content overflow.
 	for raw_filter in filters:
 		var filter := _dictionary_from(raw_filter)
 		var filter_id := StringName(filter.get("id", DeployTabModelScript.FILTER_ALL))
 		var filter_label := String(filter.get("label", filter_id))
 		var captured := filter_id
 		var resolved_width := fitted_width if fitted_width > 0.0 else _long_filter_width(filter_label)
-		if paged_button_width > 0.0:
-			resolved_width = paged_button_width / ui_scale_factor
-		var button := _add_container_image_button(filter_row, "DeployFilter_%s" % String(filter_id), Vector2(resolved_width, 34), filter_label, &"filter", func() -> void: _on_filter_pressed(captured), 12)
-		if paged_button_width > 0.0:
-			button.set_meta(
-				"deploy_max_minimum_size",
-				Vector2(
-					paged_button_width,
-					DeployPrepLayoutContractScript.FILTER_SCROLL.size.y
-				)
-			)
-			button.set_meta("deploy_text_bounds", Vector2(paged_button_width, 34))
+		var button := _add_container_image_button(filter_row, "DeployFilter_%s" % String(filter_id), Vector2(resolved_width, 34), filter_label, &"filter", func() -> void: _on_filter_pressed(captured), 14)
+		if fitted_width > 0:
+			button.set_meta("deploy_max_minimum_size", Vector2(fitted_width, DeployPrepLayoutContractScript.FILTER_SCROLL.size.y))
 			_apply_scaled_control_minimum(button)
-			_apply_scaled_control_font(button)
+		button.draw.connect(func() -> void:
+			if button.button_pressed:
+				button.draw_rect(Rect2(6, button.size.y - 3, button.size.x - 12, 2), StationSkin.BRASS)
+		)
 		button.toggle_mode = true
 		button.button_group = filter_button_group
 		button.focus_entered.connect(func() -> void: _ensure_filter_visible(button))
@@ -1444,11 +1564,18 @@ func _rebuild_cards() -> void:
 	var active := _active_tab()
 	var selected_card := StringName(current_model.get("selected_card", &""))
 	var target_scroll := _stored_scroll_for(active)
+	var focus := get_viewport().gui_get_focus_owner() if is_inside_tree() else null
+	var restore := NodePath()
+	if focus != null and card_list.is_ancestor_of(focus):
+		restore = card_list.get_path_to(focus)
 	_clear_container(card_list)
 	card_views.clear()
-	for raw_card in _array_from(current_model, "selection_rows"):
-		var card := _dictionary_from(raw_card)
+	for raw_card: Dictionary in current_model.get("selection_rows", []):
+		var card := raw_card
 		var card_id := StringName(card.get("id", &""))
+		if card_id == &"loadout_map":
+			card = card.duplicate()
+			card["route_texture"] = _loadout_map_texture()
 		var view := DeployPrepCardViewScript.new() as Control
 		view.name = "DeployCard_%s" % String(card_id)
 		card_list.add_child(view)
@@ -1458,11 +1585,46 @@ func _rebuild_cards() -> void:
 		view.connect("quantity_delta_requested", _on_card_quantity_delta_requested)
 		card_views.append(view)
 	if result_hint_panel != null and result_hint_label != null:
-		var show_hint := card_views.is_empty()
+		contract_notice.visible = card_views.is_empty() and active in [&"warehouse", &"objective", &"claim"]
+		if contract_notice.visible:
+			var key := StringName("station_%s" % active)
+			if not texture_cache.has(key):
+				texture_cache[key] = RouteRelief.new().render_station(active)
+			(contract_notice.get_node("Docket") as TextureRect).texture = texture_cache[key]
+			var notice := contract_notice.get_node("DispatchNotice") as Label
+			var hint := contract_notice.get_node("EmptyHint") as Label
+			match active:
+				&"warehouse":
+					notice.text = "回收仓库"
+					hint.text = "等待物资入库" if current_model.selected_filter == &"all" else "此分类暂无物品"
+				&"objective":
+					notice.text = "委托登记处"
+					hint.text = "演练无需接取委托" if _config().get("map_config_id") == TutorialMapCatalog.MAP_ID else "暂无可接委托"
+				&"claim":
+					notice.text = "矿站补给处"
+					hint.text = "此分类暂无物资"
+			_apply_scaled_control_font(notice)
+			_apply_scaled_control_font(hint)
+		var show_hint := card_views.is_empty() and not contract_notice.visible
 		result_hint_panel.visible = show_hint
 		result_hint_label.visible = show_hint
 		result_hint_label.text = str(_dictionary_from(current_model.get("active_tab_data", {})).get("empty_state", "暂无内容"))
 	call_deferred("_restore_card_scroll", target_scroll)
+	if not restore.is_empty():
+		call_deferred("_restore_card_focus", restore)
+
+
+func _restore_card_focus(path: NodePath) -> void:
+	if not page_active or not card_scroll.is_visible_in_tree() or _modal_open():
+		return
+	var target := card_list.get_node_or_null(path) as Button if not path.is_empty() else null
+	if target != null and target.is_visible_in_tree() and not target.disabled:
+		target.grab_focus()
+		return
+	for view in card_views:
+		if view.card_id == current_model.get("selected_card"):
+			view.grab_card_focus()
+			break
 
 
 func _refresh_card_selection() -> void:
@@ -1470,17 +1632,26 @@ func _refresh_card_selection() -> void:
 	for view in card_views:
 		if view == null or not is_instance_valid(view):
 			continue
-		view.call("apply_selected", StringName(view.get("card_id")) == selected_card)
+		var selected := StringName(view.get("card_id")) == selected_card
+		if view.selected != selected:
+			view.call("apply_selected", selected)
 
 
 func _refresh_summary() -> void:
-	for raw_id in summary_buttons.keys():
-		var page_id := StringName(raw_id)
-		var button := summary_buttons[page_id] as Button
-		var selected := page_id == active_summary_page
-		button.set_pressed_no_signal(selected)
-		_apply_image_button_surface(button, &"filter", &"selected" if selected else &"normal")
-	var blocks := _summary_page_blocks(active_summary_page)
+	var summary := _dictionary_from(current_model.get("summary_projection", {}))
+	var display_effects := _active_tab() == DeployTabModelScript.TAB_LOADOUT
+	var blocks: Array = _summary_page_blocks(&"effect") if display_effects else _array_from(summary.get("ticket", []))
+	if summary_scroll.get_meta("effects", false) != display_effects:
+		summary_scroll.scroll_vertical = 0
+		summary_scroll.set_meta("effects", display_effects)
+	var blocker := _departure_blocker()
+	var message := Art10UISkinKitScript.sanitize_player_copy(String(current_model.get("action_message", "")))
+	if detail_feedback_label.visible or message.begins_with("已选择 "):
+		message = ""
+	if not blocker.is_empty():
+		message = blocker
+	var compact := not display_effects and message.is_empty() and blocks.size() >= 5
+	var inset := 4.0 if compact or display_effects else 6.0
 	_ensure_summary_row_count(blocks.size())
 	for index in range(summary_row_labels.size()):
 		var row_label := summary_row_labels[index]
@@ -1488,36 +1659,112 @@ func _refresh_summary() -> void:
 		var show_row := not full_text.is_empty()
 		row_label.text = full_text
 		row_label.tooltip_text = full_text
+		if index == 3:
+			row_label.add_theme_color_override("font_color", Color("#ffcd92") if full_text.begins_with("共享负重") else StationSkin.INK)
 		row_label.visible = show_row
 		var row_panel := row_label.get_meta("deploy_summary_row_panel") as CanvasItem
 		if row_panel != null:
 			row_panel.visible = show_row
+		# Reserve two native lines for the commission condition after four short rows.
+		row_label.set_meta("deploy_ticket_goal", compact and index == blocks.size() - 1)
 		_apply_scaled_control_font(row_label)
-		var label_height := maxf(34.0, row_label.get_line_height() * row_label.get_line_count())
+		var label_height := maxf(22.0, row_label.get_line_height() * row_label.get_line_count())
+		var row_height := maxf(42.0, label_height + inset * 2.0)
+		if not display_effects and blocks.size() == 4 and message.is_empty():
+			row_height = maxf(row_height, 50)
 		row_label.custom_minimum_size.y = label_height
-		_set_rect(row_label, Rect2(8, 6, 192, label_height))
+		_set_rect(row_label, Rect2(8, floorf((row_height - label_height) * 0.5), 192, label_height))
 		if row_panel is Control:
-			(row_panel as Control).custom_minimum_size = Vector2(208, label_height + 12.0)
-	if summary_message_label != null:
-		var full_message := Art10UISkinKitScript.sanitize_player_copy(String(current_model.get("action_message", ""))).strip_edges()
-		var message := Art10UISkinKitScript.short_summary(full_message, _summary_message_budget())
-		summary_message_label.text = message
-		summary_message_label.tooltip_text = full_message
+			(row_panel as Control).custom_minimum_size = Vector2(208, row_height)
+	if summary_message_label.text != message:
+		summary_scroll.scroll_vertical = 0
+	summary_message_label.text = message
+	summary_message_label.tooltip_text = message
+	summary_message_label.visible = not message.is_empty()
+	summary_message_label.add_theme_color_override("font_color", Color("#b6efde") if blocker.is_empty() else Color("#ffcd92"))
+	var panel := get_node("SideStatusRoot/DeploySummaryMessagePanel") as Panel
+	panel.visible = not message.is_empty()
+	if panel.visible:
 		_apply_scaled_control_font(summary_message_label)
-		summary_message_label.visible = not message.is_empty()
-		var message_panel := get_node_or_null("SideStatusRoot/DeploySummaryMessagePanel") as CanvasItem
-		if message_panel != null:
-			message_panel.visible = not message.is_empty()
+		var bounds := DeployPrepLayoutContractScript.SUMMARY_MESSAGE
+		var extra := maxf(0, summary_message_label.get_line_count() * summary_message_label.get_line_height() - bounds.size.y)
+		_set_rect(summary_message_label, bounds.grow_side(SIDE_TOP, extra))
+		_set_rect(panel, DeployPrepLayoutContractScript.SUMMARY_MESSAGE_PANEL.grow_side(SIDE_TOP, extra))
+		summary_scroll.size.y = maxf(48, panel.position.y - summary_scroll.position.y - 5)
+	else:
+		summary_scroll.size.y = DeployPrepLayoutContractScript.SUMMARY_BODY.size.y
+	_align_summary_first_page(blocks.size())
+
+
+func _align_summary_first_page(count: int) -> void:
+	# Fit the first viewport to whole pixel-font lines. Share any fractional
+	# line among the completed rows without cropping the scrollable content.
+	var remaining := int(summary_scroll.size.y)
+	var gap := summary_scroll_content.get_theme_constant("separation")
+	for index in count:
+		var label := summary_row_labels[index]
+		var visible_height := remaining - int(label.position.y)
+		if visible_height <= 0:
+			break
+		if visible_height < label.size.y:
+			var spare := visible_height % label.get_line_height()
+			for i in index:
+				var prior := summary_row_labels[i]
+				var extra := ceili(float(spare) / (index - i))
+				prior.get_parent().custom_minimum_size.y += extra
+				prior.position.y += floorf(extra * 0.5)
+				spare -= extra
+			break
+		remaining -= int(label.get_parent().custom_minimum_size.y) + gap
+
+
+func _departure_blocker() -> String:
+	if contract_entry or _has_active_run():
+		return ""
+	if not pending_meta_action.is_empty():
+		return "正在保存整备，请稍候"
+	if warehouse_batch_active:
+		return "请先完成或取消售卖"
+	var validity := _dictionary_from(_config().get("config_validity_preview", {}))
+	if not bool(validity.get("can_start", false)):
+		return DeployPrepModelScript.validity_reason_text(StringName(validity.get("reason_code", &"")))
+	return ""
+
+
+func _needs_opening_choice() -> bool:
+	if contract_entry or _has_active_run() or warehouse_batch_active or not pending_meta_action.is_empty():
+		return false
+	var validity := _dictionary_from(_config().get("config_validity_preview", {}))
+	return validity.get("reason_code") == &"opening_selection_required"
 
 
 func _refresh_actions() -> void:
 	var active_run := _has_active_run()
 	if primary_action_button != null:
-		primary_action_button.text = "继续探索" if active_run else "确认出发"
-		primary_action_button.disabled = false
+		var config := _config()
+		var tutorial := str(config.get("map_config_id", "")) == TutorialMapCatalog.MAP_ID
+		var destination := "%s 演练" % current_model.map_projection.selected_detail.scale_label if tutorial else str(config.get("map_display_name", ""))
+		var blocker := _departure_blocker()
+		var action := "暂不可出发" if not blocker.is_empty() else "确认出发"
+		if _needs_opening_choice():
+			action = "查看开局准备" if _active_tab() == DeployTabModelScript.TAB_LOADOUT else "前往携带清单"
+		primary_action_button.text = "前往整备" if contract_entry else ("继续探索" if active_run else action)
+		destination_label.text = destination if not destination.is_empty() else "尚未选择地图"
+		primary_action_button.tooltip_text = blocker if not blocker.is_empty() else "%s · %s" % [primary_action_button.text, destination_label.text]
+		_apply_scaled_control_font(primary_action_button)
+		_apply_scaled_control_font(destination_label)
+		primary_action_button.disabled = warehouse_batch_active or not pending_meta_action.is_empty()
 		_apply_image_button_surface(primary_action_button, &"action", &"normal")
+		for state in [&"normal", &"hover", &"pressed", &"hover_pressed", &"disabled"]:
+			var box := primary_action_button.get_theme_stylebox(state)
+			box.content_margin_left = 42
+			box.content_margin_right = 10
+			box.content_margin_bottom = 30
+			if not blocker.is_empty() and box is StyleBoxTexture:
+				(box as StyleBoxTexture).modulate_color = Color("#ffe6cf")
+		destination_label.add_theme_color_override("font_color", Desk.LIGHT if primary_action_button.disabled else Desk.INK)
 	if cancel_action_button != null:
-		cancel_action_button.visible = active_run
+		cancel_action_button.visible = active_run and not contract_entry
 		cancel_action_button.disabled = false
 		_apply_image_button_surface(cancel_action_button, &"danger", &"normal")
 
@@ -1527,20 +1774,16 @@ func _refresh_modal_state() -> void:
 		return
 	var should_show := bool(current_model.get("abandon_confirm_visible", false)) and _has_active_run()
 	if should_show and not modal_layer.visible:
+		modal_body.text = str(_action("abandon").get("confirm_copy", DeployPrepModelScript.ABANDON_COPY))
+		_apply_scaled_control_font(modal_body)
 		_show_cancel_modal_visual()
 	elif not should_show and modal_layer.visible:
 		_hide_cancel_modal_visual()
 
 
-func _show_summary_page(page_id: StringName) -> void:
-	active_summary_page = page_id
-	_refresh_summary()
-	var button := summary_buttons.get(page_id) as Button
-	if button != null and not reduced_motion:
-		Art10UISkinKitScript.play_feedback_pulse(button, &"success", 0.30)
-
-
 func _on_filter_pressed(filter_id: StringName) -> void:
+	if _modal_open():
+		return
 	_save_active_view_state()
 	current_model = DeployPrepModelScript.model_with_filter(current_model, filter_id)
 	var state := _state_for_tab(_active_tab())
@@ -1551,24 +1794,28 @@ func _on_filter_pressed(filter_id: StringName) -> void:
 	# Keep the filter row alive while its pressed/focus event is being dispatched.
 	# Rebuilding the clicked button here can leave the replacement in a blank or
 	# visually unpressed state after the old button receives button-up.
-	_refresh_tab_buttons()
 	_refresh_filter_buttons()
 	_rebuild_cards()
-	_refresh_summary()
-	_refresh_equipment_strip()
-	_refresh_actions()
-	_refresh_modal_state()
-	_wire_focus_neighbors()
+	_refresh_all(false)
 	if not reduced_motion and card_scroll != null:
 		Art10UISkinKitScript.play_panel_open(card_scroll)
 	call_deferred("_focus_active_filter")
 
 
 func _on_card_pressed(card_id: StringName) -> void:
+	if _modal_open() or _active_tab() == DeployTabModelScript.TAB_MAP or not _visible_cards_contain(card_id):
+		return
 	var scroll_value := card_scroll.scroll_vertical if card_scroll != null else 0
 	if warehouse_batch_active and _active_tab() == DeployTabModelScript.TAB_WAREHOUSE:
-		var instance_id := String(card_id).trim_prefix("m3r_")
-		_toggle_warehouse_batch_item(instance_id)
+		# The badge represents the whole stack. A checked row always removes
+		# one of its checked instances, even when the first one is unchecked.
+		var row := _row_for_card_id(card_id)
+		var target := str(row.get("instance_id", ""))
+		for id in _array_from(row.get("instance_ids", [])):
+			if warehouse_batch_selected_ids.has(str(id)):
+				target = str(id)
+				break
+		_toggle_warehouse_batch_item(target)
 		if card_scroll != null:
 			card_scroll.scroll_vertical = scroll_value
 		return
@@ -1577,7 +1824,12 @@ func _on_card_pressed(card_id: StringName) -> void:
 	state["card"] = card_id
 	state["scroll"] = scroll_value
 	view_state_by_tab[String(_active_tab())] = state
-	_refresh_all(false)
+	_refresh_card_selection()
+	_refresh_detail_projection()
+	_refresh_workspace_visibility(false)
+	_wire_focus_neighbors()
+	if summary_message_label.visible:
+		_refresh_summary()
 	for view in card_views:
 		if view != null and is_instance_valid(view) and StringName(view.get("card_id")) == card_id:
 			if not reduced_motion:
@@ -1588,7 +1840,7 @@ func _on_card_pressed(card_id: StringName) -> void:
 
 
 func _on_card_quantity_delta_requested(card_id: StringName, delta: int) -> void:
-	if delta == 0 or not pending_meta_action.is_empty():
+	if delta == 0 or not pending_meta_action.is_empty() or _modal_open() or _has_active_run():
 		return
 	var row := _row_for_card_id(card_id)
 	if row.is_empty():
@@ -1596,9 +1848,13 @@ func _on_card_quantity_delta_requested(card_id: StringName, delta: int) -> void:
 	if warehouse_batch_active and _active_tab() == DeployTabModelScript.TAB_WAREHOUSE:
 		_adjust_warehouse_batch_stack(row, delta)
 		return
+	if not bool(row.get("quantity_enabled", false)) or not bool(row.get("quantity_capable", false)):
+		return
 	var result := {}
 	match _active_tab():
 		DeployTabModelScript.TAB_WAREHOUSE:
+			if StringName(row.get("quantity_mode", &"")) != &"carry":
+				return
 			result = DeployConfigScript.adjust_warehouse_stack_quantity(
 				_config(),
 				_array_from(row.get("instance_ids", [row.get("instance_id", "")])),
@@ -1613,13 +1869,22 @@ func _on_card_quantity_delta_requested(card_id: StringName, delta: int) -> void:
 				)
 	if result.is_empty():
 		return
-	current_model = DeployPrepModelScript.model_with_config(
-		current_model,
-		_dictionary_from(result.get("config", _config())),
-		card_id,
-		str(result.get("message", ""))
-	)
-	_refresh_all(bool(result.get("changed", false)))
+	_save_active_view_state()
+	var focus := get_viewport().gui_get_focus_owner() as Button if is_inside_tree() else null
+	if result.get("changed", false):
+		# A stepper changes one draft stack, never the owned inventory or order.
+		# Keep the controls alive so repeated key presses stay on that instance.
+		current_model = DeployPrepModelScript.model_with_config(current_model, result.config, card_id, str(result.get("message", "")))
+		for view in card_views:
+			if view.card_id == card_id:
+				view.update_quantity_row(current_model.selected_card_detail)
+				break
+	else:
+		current_model = DeployPrepModelScript.model_with_card(current_model, card_id)
+		current_model["action_message"] = str(result.get("message", ""))
+	_refresh_all(false)
+	if focus != null and focus.disabled and card_list.is_ancestor_of(focus):
+		call_deferred("_restore_card_focus", NodePath())
 
 
 func _adjust_warehouse_batch_stack(row: Dictionary, delta: int) -> void:
@@ -1648,7 +1913,7 @@ func _adjust_warehouse_batch_stack(row: Dictionary, delta: int) -> void:
 
 
 func _enter_warehouse_batch_sell() -> void:
-	if _active_tab() != DeployTabModelScript.TAB_WAREHOUSE:
+	if _modal_open() or _active_tab() != DeployTabModelScript.TAB_WAREHOUSE:
 		return
 	if _has_active_run():
 		warehouse_batch_feedback = "探索进行中，仓库交易暂不可用。"
@@ -1662,13 +1927,20 @@ func _enter_warehouse_batch_sell() -> void:
 		return
 	warehouse_batch_active = true
 	warehouse_batch_selected_ids.clear()
-	warehouse_batch_feedback = "点击物品逐项勾选，或使用“全选可售”。"
-	current_model = DeployPrepModelScript.model_with_action_message(current_model, warehouse_batch_feedback)
-	_refresh_all(false)
+	warehouse_batch_feedback = ""
+	current_model = DeployPrepModelScript.model_with_card(current_model, current_model.selected_card)
+	if current_model.selected_filter not in [DeployTabModelScript.FILTER_ALL, DeployTabModelScript.FILTER_WAREHOUSE_COLLECTIBLE]:
+		_on_filter_pressed(DeployTabModelScript.FILTER_WAREHOUSE_COLLECTIBLE)
+	else:
+		_refresh_all(false)
+		for view in card_views:
+			if view.batch_eligible:
+				card_scroll.scroll_vertical = int(view.position.y)
+				break
 
 
 func _select_all_warehouse_batch_sellable() -> void:
-	if not warehouse_batch_active or not pending_meta_action.is_empty():
+	if _modal_open() or not warehouse_batch_active or not pending_meta_action.is_empty():
 		return
 	warehouse_batch_selected_ids.clear()
 	for raw_instance_id in _array_from(_warehouse_batch_projection(), "eligible_instance_ids"):
@@ -1682,7 +1954,7 @@ func _select_all_warehouse_batch_sellable() -> void:
 
 
 func _clear_warehouse_batch_selection() -> void:
-	if not warehouse_batch_active or not pending_meta_action.is_empty():
+	if _modal_open() or not warehouse_batch_active or not pending_meta_action.is_empty():
 		return
 	warehouse_batch_selected_ids.clear()
 	warehouse_batch_feedback = "已清除全部勾选。"
@@ -1719,10 +1991,11 @@ func _request_warehouse_batch_confirmation() -> void:
 		_refresh_all(false)
 		return
 	if warehouse_batch_modal_body != null:
-		warehouse_batch_modal_body.text = "将出售 %d 件物品，预计获得 %d 金币。\n交易按整批原子提交，确认后不可撤销。" % [
+		warehouse_batch_modal_body.text = "共出售 %d 件，获得 %d 金币。\n确认后无法撤销。" % [
 			int(projection.get("selected_count", 0)),
 			int(projection.get("total_value", 0)),
 		]
+		_apply_scaled_control_font(warehouse_batch_modal_body)
 	_show_warehouse_batch_confirmation()
 
 
@@ -1742,6 +2015,8 @@ func _on_map_scale_requested(_scale_id: StringName) -> void:
 
 
 func _on_map_requested(map_id: StringName) -> void:
+	if _modal_open() or _active_tab() != DeployTabModelScript.TAB_MAP:
+		return
 	var result := DeployConfigScript.select_map(_config(), String(map_id))
 	current_model = DeployPrepModelScript.model_with_config(
 		current_model,
@@ -1754,8 +2029,15 @@ func _on_map_requested(map_id: StringName) -> void:
 		Art10UISkinKitScript.play_feedback_pulse(primary_action_button, &"warning", 0.45)
 
 
+func _guard_transaction_double_click(event: InputEvent, index: int) -> void:
+	# A synchronous receipt can replace "view" with a paid refresh at the same point.
+	if event is InputEventMouseButton and event.pressed and event.double_click:
+		if index < detail_actions.size() and detail_actions[index].id in META_DETAIL_ACTION_IDS:
+			accept_event()
+
+
 func _on_detail_action_pressed(index: int) -> void:
-	if index < 0 or index >= detail_actions.size():
+	if _modal_open() or index < 0 or index >= detail_actions.size():
 		return
 	var action := detail_actions[index]
 	if not bool(action.get("enabled", false)):
@@ -1767,12 +2049,15 @@ func _on_detail_action_pressed(index: int) -> void:
 		return
 	var payload := _dictionary_from(action.get("payload", {}))
 	match action_id:
+		&"opening_prepare", &"opening_refresh", &"opening_choose", &"opening_skip":
+			payload["action"] = action_id
+			_submit_meta_action(payload)
 		&"select_map":
 			_on_map_requested(StringName(payload.get("map_config_id", &"")))
 		&"open_map":
 			show_tab(DeployTabModelScript.TAB_MAP)
 		&"open_objective":
-			show_tab(DeployTabModelScript.TAB_OBJECTIVE)
+			_set_workspace_tab(DeployTabModelScript.TAB_OBJECTIVE)
 		&"remove_from_loadout":
 			var instance_id := String(payload.get("instance_id", ""))
 			_submit_explicit_card_action(DeployTabModelScript.TAB_WAREHOUSE, StringName("m3r_%s" % instance_id), StringName(current_model.get("selected_card", &"")))
@@ -1780,11 +2065,17 @@ func _on_detail_action_pressed(index: int) -> void:
 			_request_warehouse_batch_confirmation()
 		&"cancel_batch_sell":
 			_cancel_warehouse_batch_sell()
-		&"toggle_attendance", &"toggle_carry", &"sell", &"toggle_claim", &"claim_initial_supplies", &"purchase", &"select_objective":
+		&"toggle_attendance", &"toggle_carry":
+			# A stack can still contain B after A was removed on the manifest.
+			# Match the stepper's exact add/remove semantics, never toggle A blindly.
+			var row := _dictionary_from(current_model.get("selected_card_detail", {}))
+			_on_card_quantity_delta_requested(StringName(row.get("id", &"")), -1 if int(row.get("deployed_count", 0)) > 0 else 1)
+		&"sell", &"toggle_claim", &"claim_initial_supplies", &"purchase", &"select_objective":
 			_submit_explicit_card_action(_active_tab(), StringName(current_model.get("selected_card", &"")), StringName(current_model.get("selected_card", &"")))
 
 
 func _submit_explicit_card_action(domain_tab: StringName, domain_card_id: StringName, selected_card_id: StringName) -> void:
+	_save_active_view_state()
 	var result := DeployConfigScript.apply_card_action(_config(), domain_tab, domain_card_id)
 	var meta_action := _dictionary_from(result.get("meta_action", {}))
 	if not meta_action.is_empty():
@@ -1800,6 +2091,8 @@ func _submit_explicit_card_action(domain_tab: StringName, domain_card_id: String
 
 
 func _submit_meta_action(action: Dictionary) -> void:
+	if str(action.get("action", "")).begins_with("opening_") and opening_input_locked:
+		return
 	if not pending_meta_action.is_empty():
 		current_model = DeployPrepModelScript.model_with_action_message(current_model, "上一项基地操作仍在确认，请稍候。")
 		_refresh_all(false)
@@ -1810,6 +2103,15 @@ func _submit_meta_action(action: Dictionary) -> void:
 	meta_request_sequence += 1
 	meta_action["request_id"] = MetaActionRequestIdScript.generate(&"deploy")
 	meta_action["source_page"] = &"deploy_prep"
+	if str(meta_action.get("action", "")).begins_with("opening_"):
+		# Main may deliver the receipt synchronously and replace this same button's action.
+		opening_input_locked = true
+		call_deferred("_release_opening_input_lock")
+		if not opening_retry_request.is_empty() and _opening_request_key(meta_action) == _opening_request_key(opening_retry_request):
+			meta_action["request_id"] = opening_retry_request.request_id
+		else:
+			opening_retry_request.clear()
+		opening_submitted_request = meta_action.duplicate(true)
 	pending_meta_action = {
 		"request_id": str(meta_action.get("request_id", "")),
 		"source_page": &"deploy_prep",
@@ -1821,8 +2123,17 @@ func _submit_meta_action(action: Dictionary) -> void:
 	meta_action_requested.emit(meta_action)
 
 
+func _release_opening_input_lock() -> void:
+	opening_input_locked = false
+
+
+func _opening_request_key(action: Dictionary) -> Array:
+	return [str(action.get("action", "")), str(action.get("offer_id", "")), str(action.get("effect_id", ""))]
+
+
 func _meta_action_target_id(action: Dictionary) -> String:
 	match StringName(action.get("action", &"")):
+		&"opening_prepare", &"opening_refresh", &"opening_choose", &"opening_skip": return "opening_offer"
 		&"claim_initial_supplies": return "initial_supplies"
 		&"purchase": return str(action.get("item_id", ""))
 		&"sell_collectible": return str(action.get("instance_id", ""))
@@ -1832,6 +2143,8 @@ func _meta_action_target_id(action: Dictionary) -> String:
 
 
 func _meta_pending_player_message(action: Dictionary) -> String:
+	if str(action.get("action", "")).begins_with("opening_"):
+		return "正在保存开局准备…"
 	match StringName(action.get("action", &"")):
 		&"claim_initial_supplies": return "正在确认首次补给…"
 		&"purchase": return "正在确认购买…"
@@ -1842,11 +2155,25 @@ func _meta_pending_player_message(action: Dictionary) -> String:
 func _meta_result_player_message(envelope: Dictionary) -> String:
 	var result := _dictionary_from(envelope.get("result", {}))
 	var status := StringName(envelope.get("status", result.get("status", &"unknown")))
+	if str(envelope.get("action", "")).begins_with("opening_"):
+		if bool(envelope.get("ok", false)):
+			if status == &"duplicate_ignored":
+				return "已处理，未重复扣费。"
+			match StringName(envelope.get("action", &"")):
+				&"opening_prepare": return "可选择一项，或跳过。"
+				&"opening_refresh":
+					var cost := int(_dictionary_from(result.get("expense", {})).get("amount", 0))
+					return "已刷新，花费 %d 金币。" % cost if cost > 0 else "候选已刷新。"
+				&"opening_skip": return "本次已跳过开局效果。"
+			return "本次开局效果已选定。"
+		if status == &"save_failed":
+			return "保存失败，本次开局准备未改变，请重试。"
+		return "开局操作未完成，请重新查看当前候选与金币。"
 	if StringName(envelope.get("action", &"")) == &"claim_initial_supplies":
 		if status in [&"already_claimed", &"duplicate_ignored"]:
-			return "首次补给已领取，无需重复申领。"
+			return "这份补给已领过。"
 		if bool(envelope.get("ok", result.get("ok", false))):
-			return "首次补给已存入仓库，请自行选择携带。"
+			return "补给已入库。"
 		if status == &"save_failed":
 			return "保存失败，首次补给尚未领取，请重试。"
 		if status == &"tutorial_required":
@@ -1855,9 +2182,12 @@ func _meta_result_player_message(envelope: Dictionary) -> String:
 			return "探索进行中，暂不可领取首次补给。"
 	if bool(envelope.get("ok", result.get("ok", false))):
 		match status:
-			&"purchased": return "购买成功，物品已进入仓库。"
+			&"purchased", &"batch_purchased":
+				if result.has("total_price") and result.has("created_count"):
+					return "购买成功，%d 件共 %d 金币。" % [int(result.created_count), int(result.total_price)]
+				return "购买成功，物品已进入仓库。"
 			&"sold": return "出售成功，获得 %d 金币。" % int(result.get("gold_gained", 0))
-			&"batch_sold": return "批量售卖成功：%d 件，共获得 %d 金币。" % [int(result.get("sold_count", 0)), int(result.get("gold_gained", 0))]
+			&"batch_sold": return "已售出 %d 件，获得 %d 金币。" % [int(result.get("sold_count", 0)), int(result.get("gold_gained", 0))]
 			&"duplicate_ignored": return "该操作已完成，无需重复提交。"
 		return "基地操作已完成。"
 	match status:
@@ -1892,25 +2222,42 @@ func _batch_validation_player_message(result: Dictionary) -> String:
 
 
 func _on_primary_action_pressed() -> void:
+	if _modal_open() or not page_active:
+		return
+	if contract_entry:
+		show_tab(DeployTabModelScript.TAB_MAP)
+		call_deferred("_grab_initial_focus")
+		return
+	if _needs_opening_choice():
+		_set_workspace_tab(DeployTabModelScript.TAB_LOADOUT)
+		_on_card_pressed(&"opening_offer")
+		_restore_card_focus(NodePath())
+		return
 	request_primary_action()
 
 
 func request_primary_action() -> void:
+	if _modal_open() or contract_entry or warehouse_batch_active or not pending_meta_action.is_empty():
+		return
+	if launch_frame == Engine.get_process_frames():
+		return
 	if _has_active_run():
+		launch_frame = Engine.get_process_frames()
 		var continue_payload := {"target_route": &"run", "route_mode": &"continue_run", "entry_id": &"m6_continue_active_run", "uses_existing_route": true, "continue_active_run": true}
 		deploy_start_intent_requested.emit(NavigationIntentScript.make_run(&"deploy_prep", continue_payload))
 		return
 	var config := _config()
-	var validity := _dictionary_from(config.get("config_validity_preview", {}))
-	if not bool(validity.get("can_start", true)):
-		current_model = DeployPrepModelScript.model_with_action_message(current_model, "当前配置不合法，无法出发。")
+	var blocker := _departure_blocker()
+	if not blocker.is_empty():
+		current_model = DeployPrepModelScript.model_with_action_message(current_model, blocker)
 		_refresh_summary()
 		if not reduced_motion:
 			Art10UISkinKitScript.play_feedback_pulse(primary_action_button, &"warning", 0.7)
 		return
+	launch_frame = Engine.get_process_frames()
 	current_model["run_start_config"] = DeployConfigScript.build_run_start_config(config)
 	current_model["preview_lines"] = DeployConfigScript.build_preview_lines(config)
-	current_model["action_message"] = "已使用玩家确认的携带配置进入探索。"
+	current_model["action_message"] = "正在出发…"
 	_refresh_summary()
 	var start_action := _action("start")
 	var run_payload := _dictionary_from(start_action.get("run_intent", {}))
@@ -1929,7 +2276,7 @@ func _show_cancel_modal() -> void:
 
 
 func _hide_cancel_modal() -> void:
-	current_model = DeployPrepModelScript.model_with_action_message(current_model, "已取消放弃操作，当前探索保持不变。", false)
+	current_model = DeployPrepModelScript.model_with_action_message(current_model, "本局已保留，可继续探索。", false)
 	_refresh_modal_state()
 	_refresh_summary()
 
@@ -2016,31 +2363,13 @@ func _confirm_warehouse_batch_sell() -> void:
 	})
 
 
-func _toggle_parchment() -> void:
-	set_parchment_collapsed(not parchment_collapsed, true)
-
-
 func _request_back_to_main() -> void:
+	if _modal_open():
+		return
 	navigation_intent_requested.emit(NavigationIntentScript.make(
 		NavigationIntentScript.TARGET_MAIN_MENU,
 		&"deploy_prep",
 		{"source_page": &"deploy_prep"}
-	))
-
-
-func _request_long_term() -> void:
-	navigation_intent_requested.emit(NavigationIntentScript.make_long_term(
-		&"deploy_prep",
-		&"task_archive",
-		{"source_page": &"deploy_prep", "preview_only": false}
-	))
-
-
-func _request_appearance() -> void:
-	navigation_intent_requested.emit(NavigationIntentScript.make_long_term(
-		&"deploy_prep",
-		&"collection_appearance",
-		{"source_page": &"deploy_prep", "preview_only": false}
 	))
 
 
@@ -2051,7 +2380,10 @@ func _process(delta: float) -> void:
 		_freeze_motion()
 		return
 	scene_elapsed += delta
-	_apply_lobby_frame(scene_elapsed)
+	if loading_platform != null:
+		loading_platform.pose(minf(0.05, delta))
+	else:
+		_apply_lobby_frame(scene_elapsed)
 	_update_ambient_animations(delta)
 
 
@@ -2182,7 +2514,8 @@ func handle_cancel_event(event: InputEvent) -> bool:
 	if not (event.is_action_pressed("cancel") or event.is_action_pressed("ui_cancel")):
 		return false
 	if warehouse_batch_active:
-		_cancel_warehouse_batch_sell()
+		if pending_meta_action.is_empty():
+			_cancel_warehouse_batch_sell()
 		return true
 	_request_back_to_main()
 	return true
@@ -2215,84 +2548,106 @@ func _append_summary_row(index: int) -> void:
 	var row_panel := Panel.new()
 	row_panel.name = "DeploySummaryRowPanel%d" % index
 	row_panel.custom_minimum_size = Vector2(208, 46)
-	row_panel.add_theme_stylebox_override("panel", StationSkin.panel(StationSkin.SURFACE, Color("#2e454d")))
+	row_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var line := StyleBoxFlat.new()
+	line.bg_color = Color("#d290341a") if index == 0 else Color.TRANSPARENT
+	line.border_color = Color("#9c84704a")
+	line.border_width_bottom = 1
+	row_panel.add_theme_stylebox_override("panel", line)
 	summary_scroll_content.add_child(row_panel)
 	var row_label := _add_label(
 		row_panel,
 		"DeploySummaryRow%d" % index,
 		Rect2(8, 6, 192, 34),
 		"",
-		14,
-		Color(0.94, 0.87, 0.72),
+		17 if index == 0 else 15,
+		Color("#ffda83") if index == 0 else Color("#fff1d1"),
 		HORIZONTAL_ALIGNMENT_LEFT,
 		VERTICAL_ALIGNMENT_CENTER,
 		0
 	)
-	row_label.custom_minimum_size = Vector2(192, 34)
+	row_label.custom_minimum_size = Vector2(192, 22)
+	row_label.add_theme_constant_override("line_spacing", 0)
+	row_label.add_theme_color_override("font_color", Color("#ffda86") if index == 0 else StationSkin.INK)
 	row_label.set_meta("deploy_scroll_content", true)
 	row_label.set_meta("deploy_summary_row_panel", row_panel)
+	row_label.set_meta("deploy_compact_line", true)
 	_apply_label_flow_policy(row_label)
 	summary_row_labels.append(row_label)
 
 
-func _summary_character_budget() -> int:
-	if ui_scale_factor >= 1.5:
-		return 9
-	if ui_scale_factor >= 1.25:
-		return 11
-	return 13
-
-
-func _summary_message_budget() -> int:
-	if ui_scale_factor >= 1.5:
-		return 10
-	if ui_scale_factor >= 1.25:
-		return 13
-	return 18
-
-
 func _wire_focus_neighbors() -> void:
-	_wire_linear(_buttons_from_dictionary(tab_buttons), false)
+	var tabs := _buttons_from_dictionary(tab_buttons)
+	_wire_linear(tabs, false)
 	var active_tab_button := tab_buttons.get(_active_tab()) as Button
+	for button: Button in tabs:
+		button.focus_neighbor_bottom = NodePath()
+	_set_neighbor(summary_scroll, "bottom", primary_action_button)
+	_set_neighbor(summary_scroll, "right", primary_action_button)
+	_set_neighbor(primary_action_button, "top", summary_scroll)
 	if _active_tab() == DeployTabModelScript.TAB_MAP and map_split_view != null:
-		var map_buttons: Array = map_split_view.call("focus_buttons")
-		if active_tab_button != null and not map_buttons.is_empty():
-			var first_map_button := map_buttons[0] as Button
-			_set_neighbor(active_tab_button, "bottom", first_map_button)
-			_set_neighbor(first_map_button, "top", active_tab_button)
+		map_split_view.call("link_navigation", active_tab_button, primary_action_button)
+		_set_neighbor(summary_scroll, "left", active_tab_button)
 	else:
-		var filters := _buttons_from_dictionary(filter_buttons)
+		var filters := _buttons_from_dictionary(filter_buttons) if filter_scroll.visible else []
 		var cards := _card_focus_buttons()
 		_wire_linear(filters, false)
 		_wire_linear(cards, true)
-		if active_tab_button != null:
-			if not filters.is_empty():
-				_set_neighbor(active_tab_button, "bottom", filters[0] as Button)
-			elif not cards.is_empty():
-				_set_neighbor(active_tab_button, "bottom", cards[0] as Button)
-		if not filters.is_empty() and not cards.is_empty():
-			for filter_button in filters:
-				_set_neighbor(filter_button as Button, "bottom", cards[0] as Button)
-		var detail_focus := _first_detail_action_button()
-		if detail_focus != null and not cards.is_empty():
-			for card_button in cards:
-				_set_neighbor(card_button as Button, "right", detail_focus)
-			_set_neighbor(detail_focus, "left", cards[0] as Button)
-		if detail_primary_action_button != null and detail_secondary_action_button != null and detail_primary_action_button.visible and detail_secondary_action_button.visible:
+		var selected: Control = cards.front() if not cards.is_empty() else detail_body_scroll
+		for view in card_views:
+			if warehouse_batch_active and view.batch_eligible:
+				selected = view.focus_button()
+				break
+			if view.card_id == current_model.get("selected_card"):
+				selected = view.focus_button()
+		var batch := warehouse_batch_select_all_button if warehouse_batch_active else warehouse_batch_entry_button
+		var show_batch := batch.visible and not batch.disabled
+		var entry: Control = batch if show_batch else selected
+		var active_filter := filter_buttons.get(current_model.get("selected_filter")) as Button if not filters.is_empty() else null
+		_set_neighbor(active_tab_button, "bottom", active_filter if active_filter != null else entry)
+		for filter_button: Button in filters:
+			_set_neighbor(filter_button, "top", active_tab_button)
+			_set_neighbor(filter_button, "bottom", entry)
+		if show_batch:
+			_set_neighbor(batch, "bottom", selected)
+			_set_neighbor(batch, "top", active_filter if active_filter != null else active_tab_button)
+			if warehouse_batch_clear_button.visible and not warehouse_batch_clear_button.disabled:
+				_link_horizontal(batch, warehouse_batch_clear_button)
+				_set_neighbor(warehouse_batch_clear_button, "bottom", selected)
+				_set_neighbor(warehouse_batch_clear_button, "top", active_filter)
+		if not cards.is_empty() and not contract_entry:
+			var top := active_filter if active_filter != null else active_tab_button
+			_set_neighbor(cards.front(), "top", batch if show_batch else top)
+		var action := _first_detail_action_button()
+		var destination: Control = action if action != null else detail_body_scroll
+		for view in card_views:
+			var last: Button = view.focus_button()
+			for step in [view.quantity_minus_button, view.quantity_plus_button]:
+				if step is Button and step.visible and not step.disabled:
+					_link_horizontal(last, step)
+					step.focus_neighbor_top = last.focus_neighbor_top
+					step.focus_neighbor_bottom = last.focus_neighbor_bottom
+					last = step
+			_set_neighbor(last, "right", destination)
+		var back: Control = active_filter if active_filter != null else active_tab_button
+		if contract_entry:
+			back = primary_action_button
+		_set_neighbor(detail_body_scroll, "left", selected if not cards.is_empty() else back)
+		_set_neighbor(detail_body_scroll, "right", summary_scroll)
+		_set_neighbor(detail_body_scroll, "bottom", action if action != null else primary_action_button)
+		_set_neighbor(detail_body_scroll, "top", primary_action_button if contract_entry else active_tab_button)
+		_set_neighbor(summary_scroll, "left", destination)
+		_set_neighbor(primary_action_button, "left", destination)
+		for button: Button in [detail_primary_action_button, detail_secondary_action_button]:
+			_set_neighbor(button, "left", selected)
+			_set_neighbor(button, "right", primary_action_button)
+			_set_neighbor(button, "top", detail_body_scroll)
+		if detail_primary_action_button.visible and not detail_primary_action_button.disabled and detail_secondary_action_button.visible and not detail_secondary_action_button.disabled:
 			_link_horizontal(detail_primary_action_button, detail_secondary_action_button)
-	_wire_linear(_buttons_from_dictionary(summary_buttons), false)
 	if modal_confirm_button != null and modal_cancel_button != null:
 		_trap_modal_focus(modal_confirm_button, modal_cancel_button)
 	if warehouse_batch_modal_confirm_button != null and warehouse_batch_modal_cancel_button != null:
 		_trap_modal_focus(warehouse_batch_modal_confirm_button, warehouse_batch_modal_cancel_button)
-	var nav_main := get_node_or_null("PrimaryActionRoot/DeployNavMain") as Button
-	var nav_long := get_node_or_null("PrimaryActionRoot/DeployNavLongTerm") as Button
-	var appearance := get_node_or_null("PrimaryActionRoot/DeployAppearanceButton") as Button
-	if nav_main != null and nav_long != null:
-		_link_vertical(nav_main, nav_long)
-	if nav_long != null and appearance != null:
-		_set_neighbor(nav_long, "bottom", appearance)
-		_set_neighbor(appearance, "top", nav_long)
 	if primary_action_button != null and cancel_action_button != null:
 		_set_neighbor(primary_action_button, "bottom", cancel_action_button)
 		_set_neighbor(cancel_action_button, "top", primary_action_button)
@@ -2320,7 +2675,7 @@ func _wire_linear(buttons: Array, vertical: bool) -> void:
 			_set_neighbor(button, "right", next)
 
 
-func _set_neighbor(button: Button, direction: String, target: Button) -> void:
+func _set_neighbor(button: Control, direction: String, target: Control) -> void:
 	if button == null or target == null:
 		return
 	var path := button.get_path_to(target)
@@ -2353,11 +2708,15 @@ func _trap_modal_focus(first: Button, second: Button) -> void:
 	second.focus_previous = second.get_path_to(first)
 
 
+func _modal_open() -> bool:
+	return not modal_focus_stack.top_modal_id().is_empty()
+
+
 func _grab_initial_focus() -> void:
-	if not page_active or not is_visible_in_tree():
+	if not page_active or not is_visible_in_tree() or _modal_open():
 		return
-	var active_button := tab_buttons.get(_active_tab()) as Button
-	if active_button != null:
+	var active_button := primary_action_button if contract_entry else tab_buttons.get(_active_tab()) as Button
+	if active_button != null and active_button.is_visible_in_tree():
 		active_button.grab_focus()
 
 
@@ -2371,17 +2730,6 @@ func _save_active_view_state() -> void:
 		"scroll": card_scroll.scroll_vertical if card_scroll != null else 0,
 		"filter_scroll": filter_scroll.scroll_horizontal if filter_scroll != null else 0,
 	}
-
-
-func _restore_model_state(tab_id: StringName) -> void:
-	var state := _state_for_tab(tab_id)
-	if state.is_empty():
-		return
-	var filter_id := StringName(state.get("filter", DeployTabModelScript.default_filter_for(tab_id)))
-	current_model = DeployPrepModelScript.model_with_filter(current_model, filter_id)
-	var card_id := StringName(state.get("card", &""))
-	if _visible_cards_contain(card_id):
-		current_model = DeployPrepModelScript.model_with_card(current_model, card_id)
 
 
 func _state_for_tab(tab_id: StringName) -> Dictionary:
@@ -2404,10 +2752,7 @@ func _restore_card_scroll(value: int) -> void:
 
 
 func _visible_cards_contain(card_id: StringName) -> bool:
-	for raw_card in _array_from(current_model, "selection_rows"):
-		if StringName(_dictionary_from(raw_card).get("id", &"")) == card_id:
-			return true
-	return false
+	return not _row_for_card_id(card_id).is_empty()
 
 
 func _normalize_tab_id(tab_id: StringName) -> StringName:
@@ -2427,7 +2772,10 @@ func _has_active_run() -> bool:
 
 
 func _config() -> Dictionary:
-	return _dictionary_from(current_model.get("config", DeployConfigScript.default_config()))
+	if not current_model.has("config"):
+		return DeployConfigScript.default_config()
+	# View code only reads this snapshot. DeployConfig returns a new draft for mutations.
+	return current_model.config
 
 
 func get_selected_instance_ids() -> Dictionary:
@@ -2453,15 +2801,12 @@ func _add_image_button(parent: Control, node_name: String, rect: Rect2, text: St
 	button.set_meta("deploy_base_font_size", font_size)
 	button.set_meta("deploy_max_font_size", maxi(font_size, int(floor(rect.size.y - 10.0))))
 	button.set_meta("deploy_text_bounds", rect.size)
+	button.set_meta("deploy_text_padding", Vector2(2, 1) if rect.size.x < 30 else Vector2(7, 2))
 	_apply_scaled_control_font(button)
 	_set_rect(button, rect)
 	_apply_image_button_surface(button, control_id, &"normal")
 	if callback.is_valid():
 		button.pressed.connect(callback)
-	button.mouse_entered.connect(func() -> void:
-		if not button.disabled:
-			button.grab_focus()
-	)
 	parent.add_child(button)
 	return button
 
@@ -2483,6 +2828,7 @@ func _add_container_image_button(parent: Container, node_name: String, minimum_s
 	Art10UISkinKitScript.apply_button(button, &"secondary", font_size, &"button")
 	button.set_meta("deploy_base_font_size", font_size)
 	button.set_meta("deploy_text_bounds", minimum_size)
+	button.set_meta("deploy_text_padding", Vector2(5, 2))
 	_apply_scaled_control_font(button)
 	_apply_scaled_control_minimum(button)
 	_apply_image_button_surface(button, control_id, &"normal")
@@ -2501,6 +2847,12 @@ func _apply_image_button_surface(button: Button, control_id: StringName, normal_
 		return
 	var emphasis := &"primary" if control_id == &"action" else (&"danger" if control_id == &"danger" else &"normal")
 	StationSkin.style_button(button, emphasis, normal_state, 6, 6)
+	if control_id in [&"tab", &"action", &"nav"]:
+		Desk.button_face(button, normal_state == &"selected", control_id == &"action")
+	elif control_id == &"filter":
+		var focus := button.get_theme_stylebox("focus") as StyleBoxFlat
+		focus.border_color = Color("#88d8c5")
+	button.mouse_default_cursor_shape = Control.CURSOR_ARROW if button.disabled else Control.CURSOR_POINTING_HAND
 
 
 func _add_texture(parent: Control, node_name: String, rect: Rect2, visual_key: StringName, local_z: int, nearest: bool = true) -> TextureRect:
@@ -2558,6 +2910,12 @@ func _add_label(parent: Control, node_name: String, rect: Rect2, text: String, f
 		composition_role = &"status"
 	Art10UISkinKitScript.apply_composition_label(label, composition_role, font_size, color)
 	StationSkin.apply_label(label, StationSkin.BRASS if composition_role == &"title" else StationSkin.INK)
+	if node_name in ["DeployDetailTitle", "DeployDetailBadges", "DeployDetailDescription"] or node_name.begins_with("DeployDetailFact"):
+		StationSkin.apply_label(label, Desk.INK)
+	if node_name in ["DeployCancelModalBody", "DeployWarehouseBatchSellBody", "DeployCancelModalTitle", "DeployWarehouseBatchSellTitle"]:
+		StationSkin.apply_label(label, Color("#8b361e") if node_name.ends_with("Title") else Desk.INK)
+	if node_name in ["DeployDetailBadges", "DeploySummaryMessage", "DeployDetailFeedback", "DeployCancelModalBody", "DeployWarehouseBatchSellBody"]:
+		label.add_theme_constant_override("line_spacing", 0)
 	label.set_meta("deploy_base_font_size", font_size)
 	label.set_meta("deploy_composition_role", composition_role)
 	label.set_meta("deploy_max_font_size", maxi(font_size, int(floor(rect.size.y - 4.0))))
@@ -2603,10 +2961,20 @@ func _apply_scaled_control_font(control: Control) -> void:
 		multiline = text.contains("\n")
 		alignment = button.alignment
 		padding = button.get_meta("deploy_text_padding", padding)
+	var bounds: Vector2 = control.get_meta("deploy_text_bounds", control.size)
+	if bool(control.get_meta("deploy_scroll_content", false)):
+		# Keep short names, prices and ratios together. Paragraphs still use
+		# the requested scale, full wrapping, and the native scroll range.
+		multiline = true
+		bounds.y = 51.0 if control.get_meta("deploy_ticket_goal", false) else 4096.0
+		padding = Vector2.ZERO
+		if bool(control.get_meta("deploy_compact_line", false)) and not text.contains("\n"):
+			var face := control.get_theme_font("font")
+			multiline = face.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, base_font_size).x > bounds.x
 	var fit := DeployPrepLayoutContractScript.fit_text(
 		text,
 		control.get_theme_font("font"),
-		control.get_meta("deploy_text_bounds", control.size),
+		bounds,
 		base_font_size,
 		ui_scale_factor,
 		multiline,
@@ -2623,8 +2991,10 @@ func _apply_scaled_control_font(control: Control) -> void:
 
 
 func _refit_detail_controls() -> void:
-	_fit_detail_action_row()
+	detail_description_label.visible = not detail_description_label.text.is_empty() and _active_tab() != DeployTabModelScript.TAB_MAP
+	_fit_opening_action_row()
 	for control in [
+		detail_heading,
 		detail_title_label,
 		detail_badge_label,
 		detail_description_label,
@@ -2634,41 +3004,33 @@ func _refit_detail_controls() -> void:
 	]:
 		if control != null:
 			_apply_scaled_control_font(control)
-	for fact_label in detail_fact_labels:
-		if fact_label != null:
-			_apply_scaled_control_font(fact_label)
+	for fact_label in detail_fact_labels + detail_fact_names:
+		_apply_scaled_control_font(fact_label)
 
 
-func _fit_detail_action_row() -> void:
+func _fit_opening_action_row() -> void:
 	if detail_primary_action_button == null or detail_secondary_action_button == null:
 		return
 	var primary := DeployPrepLayoutContractScript.DETAIL_PRIMARY_ACTION
 	var secondary := DeployPrepLayoutContractScript.DETAIL_SECONDARY_ACTION
+	var opening_pair := detail_actions.size() == 2 and StringName(detail_actions[0].get("id", &"")) == &"opening_refresh" and StringName(detail_actions[1].get("id", &"")) == &"opening_skip"
+	if detail_actions.size() == 1:
+		primary.position.x = floorf(DeployPrepLayoutContractScript.DETAIL_PANE.get_center().x - primary.size.x / 2)
+	if opening_pair:
+		secondary.position.x = secondary.end.x - 60.0
+		secondary.size.x = 60.0
+		primary.size.x = secondary.position.x - primary.position.x - 8.0
+	# These overrides are private to this button. Restore them even when the
+	# next detail has no actions and therefore does not rebuild its styles.
 	for state in ["normal", "hover", "pressed", "hover_pressed", "disabled", "focus"]:
-		detail_primary_action_button.get_theme_stylebox(state).set_content_margin(SIDE_RIGHT, 6.0)
+		detail_primary_action_button.get_theme_stylebox(state).set_content_margin(SIDE_RIGHT, 40.0 if opening_pair else 6.0)
+		detail_secondary_action_button.get_theme_stylebox(state).set_content_margin(SIDE_RIGHT, 6.0)
 	_set_rect(detail_primary_action_button, primary)
 	_set_rect(detail_secondary_action_button, secondary)
 	detail_primary_action_button.set_meta("deploy_text_bounds", primary.size)
 	detail_secondary_action_button.set_meta("deploy_text_bounds", secondary.size)
-	detail_secondary_action_button.set_meta("deploy_text_padding", Vector2(12, 8))
-
-
-func _resize_scroll_label(label: Label, minimum_height: float, characters_per_line: int) -> void:
-	if label == null:
-		return
-	var text := label.text.strip_edges()
-	var estimated_lines := 1
-	if not text.is_empty():
-		estimated_lines = maxi(
-			1,
-			int(ceil(float(text.length()) / float(maxi(1, characters_per_line))))
-			+ text.count("\n")
-		)
-	var font_size := label.get_theme_font_size("font_size")
-	label.custom_minimum_size.y = maxf(
-		minimum_height,
-		float(estimated_lines * (font_size + 7) + 8)
-	)
+	detail_primary_action_button.set_meta("deploy_text_padding", Vector2(23 if opening_pair else 16, 1))
+	detail_secondary_action_button.set_meta("deploy_text_padding", Vector2(6, 1))
 
 
 func _label_max_lines(node_name: String) -> int:
@@ -2680,6 +3042,8 @@ func _label_max_lines(node_name: String) -> int:
 		"DeployCancelModalBody", "DeployWarehouseBatchSellBody":
 			return 3
 		"DeploySummaryMessage":
+			return 5
+		"DeployDetailFeedback":
 			return 2
 		_:
 			return 1
@@ -2687,6 +3051,13 @@ func _label_max_lines(node_name: String) -> int:
 
 func _apply_label_flow_policy(label: Label) -> void:
 	if label == null:
+		return
+	if label == detail_badge_label and str(current_model.get("selected_card", "")).begins_with("opening_"):
+		label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		label.clip_text = false
+		label.text_overrun_behavior = TextServer.OVERRUN_NO_TRIMMING
+		label.max_lines_visible = -1
+		label.size.y = maxf(DeployPrepLayoutContractScript.DETAIL_BADGE.size.y, float(label.get_line_height() * label.get_line_count() + 4))
 		return
 	if label == detail_badge_label:
 		label.size.y = DeployPrepLayoutContractScript.DETAIL_BADGE.size.y
@@ -2744,10 +3115,60 @@ func _add_image_panel(parent: Control, node_name: String, rect: Rect2, control_i
 	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	panel.z_index = local_z
 	var tone := &"deep" if control_id == &"surface" else &"slot"
-	panel.add_theme_stylebox_override("panel", Art10UISkinKitScript.panel_style(tone))
+	if node_name in ["DeployDetailPane", "DeployCancelModalBoard", "DeployWarehouseBatchSellBoard"]:
+		panel.add_theme_stylebox_override("panel", Desk.sheet())
+	elif node_name == "DeployDetailArtFrame":
+		panel.add_theme_stylebox_override("panel", StationSkin.panel(Color("#6a401a20"), Color("#74462488")))
+	elif node_name == "DeployDetailBodyPanel":
+		panel.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
+	elif node_name in ["DeploySummaryMessagePanel", "DeployGoldPanel"]:
+		panel.add_theme_stylebox_override("panel", StationSkin.panel(Color("#192b2d"), Color("#a88552")))
+	else:
+		panel.add_theme_stylebox_override("panel", Art10UISkinKitScript.panel_style(tone))
 	_set_rect(panel, rect)
 	parent.add_child(panel)
 	return panel
+
+
+func _style_scroll(scroll: ScrollContainer, paper := false, keyboard := true) -> void:
+	var bar := scroll.get_v_scroll_bar()
+	var track := StyleBoxFlat.new()
+	track.bg_color = Color("#77492438") if paper else Color("#091318b0")
+	track.content_margin_left = 4
+	track.content_margin_right = 4
+	bar.add_theme_stylebox_override("scroll", track)
+	for state in ["grabber", "grabber_highlight", "grabber_pressed"]:
+		var handle := StyleBoxFlat.new()
+		handle.bg_color = Color("#88522e") if paper else Color("#c39a5f")
+		if state != "grabber":
+			handle.bg_color = handle.bg_color.lightened(0.2)
+		handle.content_margin_top = 9
+		handle.content_margin_bottom = 9
+		bar.add_theme_stylebox_override(state, handle)
+	scroll.mouse_force_pass_scroll_events = false
+	if keyboard:
+		scroll.focus_mode = Control.FOCUS_ALL
+		var outline := StyleBoxFlat.new()
+		outline.draw_center = false
+		outline.border_color = Color("#236158") if paper else Color("#8bdacb")
+		outline.set_border_width_all(1)
+		scroll.add_theme_stylebox_override("focus", outline)
+		scroll.gui_input.connect(_on_scroll_key.bind(scroll))
+
+
+func _on_scroll_key(event: InputEvent, scroll: ScrollContainer) -> void:
+	if not scroll.has_focus() or not event is InputEventKey or not event.pressed or _modal_open():
+		return
+	var before := scroll.scroll_vertical
+	match event.keycode:
+		KEY_UP: scroll.scroll_vertical -= 32
+		KEY_DOWN: scroll.scroll_vertical += 32
+		KEY_PAGEUP: scroll.scroll_vertical -= int(scroll.size.y) - 24
+		KEY_PAGEDOWN: scroll.scroll_vertical += int(scroll.size.y) - 24
+		KEY_HOME: scroll.scroll_vertical = 0
+		KEY_END: scroll.scroll_vertical = int(scroll.get_v_scroll_bar().max_value)
+	if scroll.scroll_vertical != before:
+		scroll.accept_event()
 
 
 func _style_filter_scrollbar() -> void:
@@ -2837,7 +3258,7 @@ func _update_filter_navigation() -> void:
 	# decision on it avoids both sticky arrows after a page switch and clamping
 	# the last part of an overflowing row whenever value_changed fires.
 	var content_width := filter_row.get_combined_minimum_size().x if filter_row != null else 0.0
-	var show_navigation := content_width > DeployPrepLayoutContractScript.FILTER_SCROLL.size.x
+	var show_navigation := filter_scroll.visible and content_width > DeployPrepLayoutContractScript.FILTER_SCROLL.size.x
 	var target_rect := DeployPrepLayoutContractScript.FILTER_SCROLL_WITH_NAV if show_navigation else DeployPrepLayoutContractScript.FILTER_SCROLL
 	if filter_scroll.position != target_rect.position or filter_scroll.size != target_rect.size:
 		_set_rect(filter_scroll, target_rect)

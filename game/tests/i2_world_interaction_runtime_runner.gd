@@ -230,7 +230,17 @@ func _check_production_run_scene() -> void:
 	_check(bool(preload("res://tests/z2_legacy_main_fixture.gd").start(run_scene).get("ok", false)), "Production Chest fixture did not earn and admit ordinary exploration")
 	run_scene.call("_show_run_screen")
 	await _frames(10)
-	run_scene.call("_debug_teleport_to_room_type", &"Chest")
+	# Use a real room entry without enabling the player's debug sandbox.
+	var state = run_scene.run_context
+	var source := Vector2i(1, 1)
+	state.truth_map.set_room_type(source, &"Chest")
+	state.player_pos = source
+	state.current_pos = source
+	state.intel_map.reveal_cell(source, state.truth_map)
+	run_scene.command_bus.room_resolver.enter_room(state)
+	run_scene.player_controller.set_local_position(Vector2(0.38, 0.52))
+	run_scene.in_run_runtime.sync_room(Vector2(0.38, 0.52))
+	run_scene._apply_full_view_models()
 	await _frames(8)
 	var room_controller = run_scene.get("room_controller")
 	var room_view = run_scene.get("room_runtime_view")
@@ -244,7 +254,12 @@ func _check_production_run_scene() -> void:
 	if room_controller != null:
 		var background := room_controller.get_node_or_null("Background/BackgroundSprite") as Sprite2D
 		var legacy_prop := room_controller.get_node_or_null("Interactables/PropSprite") as Sprite2D
-		_check(background != null and background.texture != null and background.texture.resource_path.ends_with("/room_normal.png"), "Production Chest still uses the baked room_chest background")
+		if run_scene.combat_art != null:
+			_check(room_view._uses_generated_room(), "Production Chest is missing its voxel room")
+			_check(room_view.b_room_view.entry.room_type == &"Chest", "Production Chest has the wrong room geometry")
+			_check(not background.is_visible_in_tree() or background.texture == null or not background.texture.resource_path.ends_with("/room_chest.png"), "Voxel room duplicated a baked chest")
+		else:
+			_check(background != null and background.texture != null and background.texture.resource_path.ends_with("/room_normal.png"), "Production Chest still uses the baked room_chest background")
 		_check(legacy_prop != null and not legacy_prop.visible, "Production Chest still renders the legacy PropSprite")
 	if room_view != null:
 		_check(room_view.chest != null and room_view.ground_loot_entities.is_empty(), "Production Chest is not the unique dynamic world object")

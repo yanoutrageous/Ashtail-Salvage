@@ -49,8 +49,8 @@ func _run() -> void:
 		_finish()
 		return
 
-	var deploy_button := main_menu.get_node_or_null("PrimaryActionRoot/MainMenuEntry_deploy") as Button
-	_check(deploy_button != null, "Main-menu exploration entry is missing")
+	var deploy_button := main_menu.get_node_or_null("PrimaryActionRoot/MainMenuEntry_briefing") as Button
+	_check(deploy_button != null, "Main-menu preparation entry is missing")
 	if deploy_button == null:
 		_finish()
 		return
@@ -61,26 +61,13 @@ func _run() -> void:
 	if deploy_page == null:
 		_finish()
 		return
-	var playing: Dictionary = app_shell.call("get_navigation_transition_snapshot")
-	_check(StringName(playing.get("state", &"")) == &"playing", "Deploy route did not enter coordinator PLAYING")
-	_check(StringName(playing.get("profile_id", &"")) == &"enter_cave", "Deploy route did not use enter_cave")
-	_check(StringName(run_scene.get("screen_state")) == &"main_menu", "Deploy route changed screen before presentation completion")
-	_check(not deploy_page.visible and page_change_count == 0, "Deploy route committed before presentation completion")
-	main_menu.call("_process", 1.2)
-	await _frames(8)
-
-	_check(StringName(run_scene.get("screen_state")) == &"deploy_shell", "Main-menu exploration entry did not reach deploy_shell")
-	_check(deploy_page.visible, "DeployPrepShell is hidden after the actual main-menu route")
-	_check(not main_menu.visible, "MainMenuShell remained visible over DeployPrepShell")
-	var settled: Dictionary = app_shell.call("get_navigation_transition_snapshot")
-	var last_result := settled.get("last_result", {}) as Dictionary
-	_check(StringName(settled.get("state", &"")) == &"idle", "Deploy coordinator did not settle IDLE")
-	_check(StringName(last_result.get("outcome", &"")) == &"committed" and int(last_result.get("commit_count", 0)) == 1, "Deploy route did not commit exactly once")
-	_check(page_change_count == 1 and last_page == &"deploy_prep", "Deploy route emitted duplicate or false page changes")
-
+	await _frames(2)
+	_check(StringName(run_scene.get("screen_state")) == &"deploy_shell", "The dedicated preparation entry did not open Deploy")
+	_check(deploy_page.visible and not main_menu.visible, "Preparation did not replace the lobby")
+	_check(page_change_count == 1 and last_page == &"deploy_prep", "Preparation did not commit exactly once")
 	_check(deploy_page.get_node_or_null("BackgroundRoot/DeployPrepSceneCleanPlate") is TextureRect, "Actual deploy route is missing the ART22 clean plate")
-	_check(deploy_page.get_node_or_null("MainContentRoot/DeployParchmentGroup/DeployParchment") is TextureRect, "Actual deploy route is missing the ART22 parchment")
-	_check(deploy_page.get_node_or_null("SideStatusRoot/DeploySummaryBoard") is TextureRect, "Actual deploy route is missing the ART22 hanging summary")
+	_check(deploy_page.get_node_or_null("MainContentRoot/DeployParchmentGroup/DeployWorkspaceSurface") is Panel, "Actual deploy route is missing the ART22 parchment")
+	_check(deploy_page.get_node_or_null("SideStatusRoot/DeploySummarySurface") is Panel, "Actual deploy route is missing the ART22 hanging summary")
 	_check(deploy_page.get_node_or_null("MainContentRoot/DeployParchmentGroup/DeployMapSplitView") is Control, "Actual deploy route is missing the same-page map split")
 	_check((deploy_page.get("filter_buttons") as Dictionary).is_empty(), "Actual map route regressed to region/filter staging")
 	_check((deploy_page.get("card_views") as Array).is_empty(), "Actual map route regressed to generic map cards")
@@ -110,10 +97,65 @@ func _run() -> void:
 			_check(page_change_count == 1 and StringName(run_scene.get("screen_state")) == &"deploy_shell", "Map scale preview navigated away from the single Deploy page")
 
 	_check_meta_transaction_production_chain(run_scene, app_shell, deploy_page)
+	await _check_contract_entry(main_menu, deploy_page)
+	await _check_returning_player_departure(run_scene, app_shell, main_menu, deploy_page)
 
 	main.queue_free()
 	await _frames(4)
 	_finish()
+
+
+func _check_contract_entry(main_menu: Control, deploy_page: Control) -> void:
+	var back := deploy_page.get_node("PrimaryActionRoot/DeployNavMain") as Button
+	back.pressed.emit()
+	await _frames(2)
+	var direct := main_menu.get_node("PrimaryActionRoot/CurrentContract") as Button
+	direct.pressed.emit()
+	await _frames(2)
+	var tabs: Dictionary = deploy_page.get("tab_buttons")
+	var map_button := tabs.get(&"map") as Button
+	var action := deploy_page.get_node("PrimaryActionRoot/DeployPrimaryAction") as Button
+	_check(deploy_page.visible and not map_button.is_visible_in_tree(), "The dedicated contract entry exposed preparation tabs")
+	_check(StringName(deploy_page.get("current_model").get("active_tab")) == &"objective", "The contract entry opened a different workspace")
+	_check(action.text == "前往整备", "A contract reader can launch a run before choosing preparation")
+	action.pressed.emit()
+	await _frames(2)
+	_check(deploy_page.visible and map_button.is_visible_in_tree() and map_button.button_pressed, "Going to preparation from a contract did not restore the map tabs")
+	_check(action.text == "确认出发", "The preparation launch action was not restored")
+
+
+func _check_returning_player_departure(run_scene: Node, app_shell: Control, main_menu: Control, deploy_page: Control) -> void:
+	# A returning player without a suspended run enters preparation through
+	# the animated gate. New profiles use that same gate to enter the tutorial.
+	var back := deploy_page.get_node("PrimaryActionRoot/DeployNavMain") as Button
+	back.pressed.emit()
+	await _frames(2)
+	_check(main_menu.visible, "Could not return to the lobby before testing the gate")
+	var snapshot: Dictionary = (app_shell.get("current_snapshot") as Dictionary).duplicate(true)
+	snapshot["run_active"] = false
+	var progress: Dictionary = snapshot.get("meta_progress_summary", {})
+	progress["tutorial_completed"] = true
+	snapshot["meta_progress_summary"] = progress
+	app_shell.call("apply_snapshot", snapshot)
+	var baseline := page_change_count
+	var gate := main_menu.get_node("PrimaryActionRoot/MainMenuEntry_deploy") as Button
+	gate.pressed.emit()
+	var playing: Dictionary = app_shell.call("get_navigation_transition_snapshot")
+	_check(StringName(playing.get("state", &"")) == &"playing", "Deploy route did not enter coordinator PLAYING")
+	_check(StringName(playing.get("profile_id", &"")) == &"enter_cave", "Deploy route did not use enter_cave")
+	_check(StringName(run_scene.get("screen_state")) == &"main_menu", "Deploy route changed screen before presentation completion")
+	_check(not deploy_page.visible and page_change_count == baseline, "Deploy route committed before presentation completion")
+	main_menu.call("_process", 1.2)
+	await _frames(8)
+
+	_check(StringName(run_scene.get("screen_state")) == &"deploy_shell", "Main-menu exploration entry did not reach deploy_shell")
+	_check(deploy_page.visible, "DeployPrepShell is hidden after the actual main-menu route")
+	_check(not main_menu.visible, "MainMenuShell remained visible over DeployPrepShell")
+	var settled: Dictionary = app_shell.call("get_navigation_transition_snapshot")
+	var last_result := settled.get("last_result", {}) as Dictionary
+	_check(StringName(settled.get("state", &"")) == &"idle", "Deploy coordinator did not settle IDLE")
+	_check(StringName(last_result.get("outcome", &"")) == &"committed" and int(last_result.get("commit_count", 0)) == 1, "Deploy route did not commit exactly once")
+	_check(page_change_count == baseline + 1 and last_page == &"deploy_prep", "Deploy route emitted duplicate or false page changes")
 
 
 func _check_player_tab_labels(deploy_page: Control) -> void:
@@ -230,7 +272,7 @@ func _on_page_changed(page_id: StringName, _payload: Dictionary) -> void:
 
 func _finish() -> void:
 	if failures.is_empty():
-		print("ART22_DEPLOY_PREP_MAIN_ROUTE=PASS host=main.tscn route=main_menu_to_deploy commit=once map_page=single scales=4 tutorial=same_page meta=purchase,sell")
+		print("ART22_DEPLOY_PREP_MAIN_ROUTE=PASS host=main.tscn route=main_menu_to_deploy commit=once map_page=single scales=4 tutorial=same_page meta=purchase,sell contract=isolated gate=returning_player")
 		quit(0)
 		return
 	for failure in failures:

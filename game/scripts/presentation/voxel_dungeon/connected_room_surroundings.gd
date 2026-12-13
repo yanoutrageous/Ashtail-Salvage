@@ -13,19 +13,12 @@ var memory := {}
 var neighbors := {}
 
 func remember(cell: Vector2i, room: Node2D) -> void:
-	if room == null or not room.visible or DisplayServer.get_name() == "headless":
+	if room == null or not room.visible:
 		return
 	var view := room.get("viewport") as SubViewport
-	if view == null or not is_instance_valid(view):
-		return
-	var image := view.get_texture().get_image()
-	if image == null or image.is_empty():
-		return
-	image.resize(SHELL.get_width(), SHELL.get_height(), Image.INTERPOLATE_BILINEAR)
-	memory.erase(cell)
-	if memory.size() >= 12:
-		memory.erase(memory.keys().front())
-	memory[cell] = ImageTexture.create_from_image(image)
+	if is_instance_valid(view):
+		# The room cache owns this viewport until it evicts the cell.
+		memory[cell] = view.get_texture()
 
 func sync(snapshot: Dictionary, public_cells: Array) -> void:
 	var current: Vector2i = snapshot.get("position", Vector2i.ZERO)

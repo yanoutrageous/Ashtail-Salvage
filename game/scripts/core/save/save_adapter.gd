@@ -17,6 +17,8 @@ const DEFAULT_PROFILE_PREVIEW_PATH := "user://saves/profiles/default/preview.jso
 const ATOMIC_TEMP_SUFFIX := ".tmp"
 const LAST_VALID_BACKUP_SUFFIX := ".bak"
 const CORRUPT_RECOVERY_SUFFIX := ".corrupt"
+const TERMINAL_JSON_FINGERPRINT := "terminal_json_v1"
+const TERMINAL_SNAPSHOT_FINGERPRINT := "terminal_snapshot_v1"
 
 var last_error: String = ""
 var last_load_status: String = ""
@@ -277,7 +279,7 @@ static func z2_meta_error(meta: Dictionary) -> String:
 	var progression_error := Z2ProgressionRulesScript.profile_error(meta)
 	if not progression_error.is_empty():
 		return progression_error
-	if meta.has("terminal_storage_version") and meta.terminal_storage_version != 1:
+	if meta.has("terminal_storage_version") and meta.terminal_storage_version != 1 and meta.terminal_storage_version != 2:
 		return "unknown_terminal_storage_version"
 	for key in ["profile_id", "content_version"]:
 		if not meta.get(key) is String or str(meta[key]).is_empty():
@@ -309,7 +311,7 @@ static func z2_meta_error(meta: Dictionary) -> String:
 			return "invalid_run_receipt_reference"
 		if not receipt.get("fingerprint") is String or str(receipt.fingerprint).length() != 64 or not receipt.get("result") is Dictionary:
 			return "invalid_run_receipt_payload"
-		if receipt.get("fingerprint_encoding", "json") not in ["json", "run_state_snapshot_v1"]:
+		if receipt.get("fingerprint_encoding", "json") not in ["json", "run_state_snapshot_v1", TERMINAL_JSON_FINGERPRINT, TERMINAL_SNAPSHOT_FINGERPRINT]:
 			return "unknown_run_receipt_fingerprint"
 	var cleanup_id: Variant = meta.get("checkpoint_cleanup_run_id", "")
 	if not cleanup_id is String or (cleanup_id != "" and not meta.run_receipts.has(cleanup_id)):
@@ -378,14 +380,11 @@ func _recovered_load_result(data: Dictionary, recovery_path: String, primary_sta
 func _normalize_meta_progress(data: Dictionary, fallback: Dictionary) -> Dictionary:
 	if Z2ProgressionRulesScript.applies_to(data):
 		# Current profiles own their explicit budget and receipts. Never synthesize rewards here.
-		var current := data
-		if current.get("z2_xp_curve_version", 0) == 0:
-			current = data.duplicate()
-			current["z2_xp_curve_version"] = Z2ProgressionRulesScript.XP_CURVE_VERSION
-			if bool(current.get("tutorial_completed", false)):
-				current["profile_level"] = Z2ProgressionRulesScript.level_for_exp(int(current.profile_exp))
-		return M7ProgressionServiceScript.normalize_meta(current)
+		return M7ProgressionServiceScript.normalize_meta(data)
 	var result := fallback.duplicate(true)
+	result["departure_weapon"] = str(data.get("departure_weapon", "axe"))
+	if data.has("unlocked_weapon_ids"):
+		result["unlocked_weapon_ids"] = _array_from(data["unlocked_weapon_ids"])
 	result["schema_version"] = maxi(int(data.get("schema_version", 1)), int(result.get("schema_version", 5)))
 	result["gold"] = maxi(0, int(data.get("gold", result.get("gold", 0))))
 	result["warehouse_items"] = _array_from(data.get("warehouse_items", result.get("warehouse_items", [])))

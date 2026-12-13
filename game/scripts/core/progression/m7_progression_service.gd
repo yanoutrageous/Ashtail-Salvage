@@ -211,7 +211,7 @@ static func _apply_z2_growth(data: Dictionary, snapshot: Dictionary) -> Dictiona
 		"gold_gained": 0, "exp_gained": int(growth.experience), "talent_points_gained": int(growth.talent_points),
 		"profile_level_before": before, "profile_level_after": int(data.profile_level),
 		"experience_breakdown": growth, "new_codex_ids": [], "new_collection_ids": [],
-		"new_unlock_ids": refresh_map_unlocks(data), "new_achievement_ids": [], "task_became_claimable": "",
+		"new_unlock_ids": [], "new_achievement_ids": [], "task_became_claimable": "",
 		"quest_missing_fact_goal_ids": source.missing_fact_goal_ids.duplicate(), "completions": []}
 	for key in data.get("z2_quest_notices", {}):
 		if not previous_notices.has(key):
@@ -221,8 +221,31 @@ static func _apply_z2_growth(data: Dictionary, snapshot: Dictionary) -> Dictiona
 				delta.new_achievement_ids.append(notice.goal_id)
 			elif str(delta.task_became_claimable).is_empty():
 				delta.task_became_claimable = notice.goal_id
+	var settlement := _dictionary(snapshot.get("settlement", result.get("settlement", {})))
+	var recovered := _recovered_items(result, settlement, ending == "success", ending == "failure", ending == "abandon")
 	_record_runtime_discoveries(data, events, delta)
-	_record_recovered_discoveries(data, _recovered_items(snapshot, _dictionary(snapshot.get("settlement", {})), ending == "success", ending == "failure", ending == "abandon"), delta)
+	_record_recovered_discoveries(data, recovered, delta)
+	# Use the admitted offer. Older runs without a commission keep their original payout.
+	var selected := str(start.get("selected_objective_id", ""))
+	for offer in _array(start.get("commission_candidates", [])):
+		if not offer is Dictionary or str(offer.get("id", "")) != selected or selected.is_empty():
+			continue
+		var completed := ending == "success" and _commission_completed(selected, result, settlement, recovered, _dictionary(result.get("run_stats", {})), events)
+		delta["commission_id"] = selected
+		delta["commission_completed"] = completed
+		var history := _array(data.get("commission_history", []))
+		history.append({"result_id": str(source.result_id), "map_id": map_id, "commission_id": selected, "completed": completed, "outcome": str(result.get("outcome", ending))})
+		data["commission_history"] = history
+		var reward := _dictionary(offer.get("reward", {}))
+		if completed and _grant_automatic_reward(data, "commission:%s:%s" % [source.result_id, selected], reward):
+			var commission_exp := int(reward.get("exp", 0))
+			_add_exp(data, commission_exp)
+			delta["gold_gained"] = int(reward.get("gold", 0))
+			delta["exp_gained"] += commission_exp
+			delta["experience_breakdown"]["commission_exp"] = commission_exp
+			delta["profile_level_after"] = int(data.profile_level)
+		break
+	delta["new_unlock_ids"] = refresh_map_unlocks(data)
 	_append_unique(data["unread_history_ids"], str(source.result_id))
 	_refresh_profile_awards(data)
 	_refresh_red_dots(data)
@@ -405,11 +428,8 @@ static func _commission_completed(commission_id: String, result_snapshot: Dictio
 	var definition := M7ContentCatalogScript.commission_definition(commission_id)
 	match StringName(definition.get("metric", &"")):
 		&"recover_non_consumables":
-			var count := 0
-			for raw_item in recovered_items:
-				if str(_dictionary(raw_item).get("item_type", "")) != "consumable":
-					count += 1
-			return count >= int(definition.get("target", 2))
+			var start := _dictionary(result_snapshot.get("run_start_config", {}))
+			return M7ContentCatalogScript.count_non_consumables(recovered_items, start) >= int(definition.get("target", 2))
 		&"unique_rooms":
 			return int(result_snapshot.get("unique_rooms_explored", 0)) >= int(definition.get("target", 12))
 		&"monsters_defeated":
@@ -760,6 +780,8 @@ static func _recovered_items(result_snapshot: Dictionary, settlement: Dictionary
 			salvaged = _array(_dictionary(result_snapshot.get("failure_salvage", {})).get("salvaged_items", []))
 		return salvaged
 	if is_abandon:
+		if settlement.has("warehouse_items"):
+			return _array(settlement.warehouse_items)
 		return _array(_dictionary(settlement.get("event_item_delivery", {})).get("delivered", []))
 	return []
 

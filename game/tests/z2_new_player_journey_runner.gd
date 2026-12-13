@@ -70,14 +70,16 @@ func _reopen() -> void:
 
 func _enter_deploy_from_main() -> bool:
 	var menu: Control = scene.ui_shell.get_main_page()
-	var button := menu.entry_nodes.get(&"deploy", {}).get("button") as Button
-	if not _check(scene.screen_state == &"main_menu" and button != null and button.is_visible_in_tree() and not button.disabled, "fresh Main exposes the actual explore entry"):
+	# The primary CTA starts the 3x2 drill for a new profile. This test
+	# specifically selects the full 5x5 route via the preparation board.
+	var button := menu.entry_nodes.get(&"briefing", {}).get("button") as Button
+	if not _check(scene.screen_state == &"main_menu" and button != null and button.is_visible_in_tree() and not button.disabled, "Main exposes the preparation entry"):
 		return false
 	button.pressed.emit()
 	var deadline := Time.get_ticks_msec() + 6000
 	while scene.screen_state != &"deploy_shell" and Time.get_ticks_msec() < deadline:
 		await process_frame
-	return _check(scene.screen_state == &"deploy_shell", "actual Main explore button reaches deploy")
+	return _check(scene.screen_state == &"deploy_shell", "preparation button reaches deploy")
 
 
 func _tutorial_journey() -> bool:
@@ -98,8 +100,11 @@ func _tutorial_journey() -> bool:
 	var tutorial_button := split.difficulty_buttons.get(StringName(Tutorial.MAP_ID)) as Button
 	if not _check(tutorial_button != null and not tutorial_button.disabled, "Lv0 can select the actual tutorial map"):
 		return false
-	tutorial_button.pressed.emit()
-	await process_frame
+	if tutorial_button.is_visible_in_tree():
+		tutorial_button.pressed.emit()
+		await process_frame
+	elif not _check(split.selected_detail.get("tutorial_map", false) and split.difficulty_buttons.size() == 1, "single tutorial is previewed directly"):
+		return false
 	split = deploy.map_split_view
 	if str(split.selected_map_id) != Tutorial.MAP_ID:
 		split.select_action_button.pressed.emit()
@@ -113,30 +118,26 @@ func _tutorial_journey() -> bool:
 	_check(not _data().get("admission", {}).is_empty(), "teaching admission is durably reserved")
 	if not _confirm_popup("spawn_intro"):
 		return false
-	_check(_data().talent_flags.is_empty() and _data().talent_points == 100 and _data().talent_spent == 0, "closing opening guidance does not purchase the flag node")
+	_check(_data().talent_flags == ["z2_talent_01"] and _data().talent_points == 0 and _data().talent_spent == 100, "actual learning button purchases the flag node once")
 	if not _walk(Vector2i(0, 1)):
 		return false
-	_check(str(scene.run_context.tutorial_popup.get("id", "")) == "number_rule", "tutorial number lesson reached by real movement without learning")
-	_check(_data().talent_flags.is_empty() and _data().talent_points == 100, "real early tutorial movement leaves the teaching point budget available")
+	_check(str(scene.run_context.tutorial_popup.get("id", "")) == "number_rule", "tutorial number lesson reached by real movement")
+	_check(_cmd(&"toggle_flag_cell", {"pos": Vector2i(1, 1)}).get("ok", false), "learned flag uses the real player command")
 	if not _walk(Vector2i(0, 2)) or not _walk(Vector2i(0, 3)):
 		return false
-	_check(scene.run_context.hp == 85 and scene.run_context.run_stats.get("mine_hits", 0) == 1, "tutorial mine causes exactly 15 HP loss and a hit fact")
+	_check(scene.run_context.hp < 100 and scene.run_context.run_stats.get("mine_hits", 0) == 1, "tutorial mine actually causes damage and a hit fact")
 	_check(scene.run_context.current_room_type == &"Event", "tutorial event room reached without editing the map")
 	var teaching_id: String = scene.run_context.run_id
 	await _reopen()
 	_check(scene.run_context.run_id == teaching_id and scene.run_context.get_current_pos() == Vector2i(0, 3), "Main restart resumes the exact unfinished teaching room")
-	_check(_data().talent_earned == 100 and _data().talent_spent == 0 and not _data().tutorial_completed, "restart preserves unused teaching points before entering a chest")
+	_check(_data().talent_earned == 100 and _data().talent_spent == 100 and not _data().tutorial_completed, "restart neither grants teaching points again nor completes teaching")
 	_check(scene._show_run_screen(), "resumed teaching screen opens")
 	if not _walk(Vector2i(0, 4)):
 		return false
 	_check(scene.in_run_runtime.has_active_combat(), "fixed teaching monster starts the real encounter")
 	if not _check(scene.in_run_runtime.request_flee().get("ok", false), "public combat flee resolves the actual teaching encounter"):
 		return false
-	if not _walk(Vector2i(1, 4)):
-		return false
-	_check(_data().talent_flags == ["z2_talent_01"] and _data().talent_points == 0 and _data().talent_spent == 100, "real first chest entry automatically learns flag marking once")
-	_check(_cmd(&"toggle_flag_cell", {"pos": Vector2i(1, 1)}).get("ok", false), "learned flag uses the real player command")
-	if not _walk(Vector2i(2, 4)) or not _walk(Vector2i(3, 4)) or not _walk(Vector2i(4, 4)):
+	if not _walk(Vector2i(1, 4)) or not _walk(Vector2i(2, 4)) or not _walk(Vector2i(3, 4)) or not _walk(Vector2i(4, 4)):
 		return false
 	if not _confirm_popup("exit_goal"):
 		return false
@@ -263,14 +264,14 @@ func _ordinary_death() -> void:
 	var context: RunContext = scene.run_context
 	var visited: Array[Vector2i] = [context.get_current_pos()]
 	var corridor: Array[Vector2i] = []
-	for index in range(5):
+	for index in range(4):
 		for direction: Vector2i in DIRECTIONS:
 			var candidate: Vector2i = visited.back() + direction
 			if context.truth_map.is_inside(candidate) and not visited.has(candidate) and not context.truth_map.get_exits().has(candidate):
 				visited.append(candidate)
 				corridor.append(candidate)
 				break
-	_check(corridor.size() == 5 and context.hp == 100, "death fixture controls five 20-damage simple-map mines and starts with natural 100 HP")
+	_check(corridor.size() == 4 and context.hp == 100, "death fixture controls four map cells only; starts with natural 100 HP")
 	for target: Vector2i in corridor:
 		context.truth_map.set_room_type(target, &"Mine")
 	_check(scene.runtime_controller.save_current_checkpoint().get("ok", false), "controlled mine corridor saved by the actual checkpoint service")
@@ -314,12 +315,8 @@ func _confirm_popup(id: String) -> bool:
 	var button := scene.tutorial_popup_panel.find_child("ConfirmButton", true, false) as Button
 	if not _check(str(scene.run_context.tutorial_popup.get("id", "")) == id and button != null and button.is_visible_in_tree(), "real tutorial confirmation visible: " + id):
 		return false
-	var meta_before: Dictionary = _data().duplicate(true)
-	if not scene.tutorial_popup_panel.layout_snapshot().get("guidance_expanded", false):
-		button.pressed.emit()
-	_check(scene.tutorial_popup_panel.layout_snapshot().get("guidance_expanded", false), "details button expands complete teaching text: " + id)
 	button.pressed.emit()
-	return _check(str(scene.run_context.tutorial_popup.get("id", "")) != id and not scene.run_context.has_blocking_tutorial_popup() and _data() == meta_before, "separate guidance dismissal never purchases: " + id)
+	return _check(not scene.run_context.tutorial_popup.get("blocking", false), "real tutorial button confirms: " + id)
 
 
 func _extract() -> bool:

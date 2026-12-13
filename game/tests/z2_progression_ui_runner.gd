@@ -111,9 +111,11 @@ func _test_claim_projection() -> void:
 		var action: Dictionary = row.get("actions", [{}])[0]
 		_check(bool(action.get("enabled", false)) == (level > 0), "claim eligibility at Lv%d" % level)
 		if not row.is_empty():
-			var text := str(row.get("facts", []))
-			_check(text.contains("夹具物资甲") and text.contains("17") and text.contains("2"), "first item name/value/weight come from summary")
-			_check(text.contains("夹具物资乙") and text.contains("23") and text.contains("3"), "second item name/value/weight come from summary")
+			var facts: Array = row.get("facts", [])
+			_check(facts.size() == 2, "free package lists only the two granted item rows")
+			if facts.size() == 2:
+				_check(facts[0].label == "夹具物资甲" and facts[0].value == "×1", "first supply shows its real name and count")
+				_check(facts[1].label == "夹具物资乙" and facts[1].value == "×1", "second supply shows its real name and count")
 		var selected := Model.model_with_card(model, &"claim_initial_supplies")
 		var submitted := Config.apply_card_action(selected.config, &"claim", &"claim_initial_supplies")
 		_check(bool(submitted.get("changed", false)) == false, "claim submission never edits draft inventory")
@@ -241,7 +243,7 @@ func _test_levels_and_talents() -> void:
 
 
 func _test_catalog_context() -> void:
-	var meta := _summary(4)
+	var meta := _summary(2)
 	meta.gold = 48
 	var item := Items.definition("eq_old_vest")
 	# The UI must use supplied shop prices and the current item's description/weight.
@@ -252,8 +254,8 @@ func _test_catalog_context() -> void:
 	var before := meta.duplicate(true)
 	var model := _claim_model(meta)
 	var row := _row(model, "m7_shop_eq_old_vest")
-	_check(row.get("detail", "") == item.short_description + "\n\n" + item.flavor, "shop details show the current Z2 effect and v3 flavor")
-	_check(row.get("weight", -1) == item.weight and str(row.get("facts", [])).contains("重量 %d" % item.weight), "shop displays current Z2 weight")
+	_check(row.get("detail", "") == item.short_description, "shop details use current Z2 item definition")
+	_check(row.get("weight", -1) == item.weight and row.facts.any(func(f: Dictionary) -> bool: return f.label == "单件重量" and f.value == str(item.weight)), "shop displays current Z2 weight")
 	_check(row.get("unit_price", -1) == item.purchase_price, "shop retains authoritative summary price")
 	var adjusted := Config.adjust_purchase_quantity(model.config, "eq_old_vest", 1)
 	_check(Config.purchase_quantity(adjusted.config, "eq_old_vest") == 2, "purchase quantity uses Z2 price rather than legacy price")
@@ -267,9 +269,8 @@ func _test_catalog_context() -> void:
 	meta.gold = 2 * int(Items.definition("eq_edge_opener").purchase_price)
 	var new_purchase := Config.adjust_purchase_quantity(Config.default_config(1, meta), "eq_edge_opener", 1)
 	_check(Config.purchase_quantity(new_purchase.config, "eq_edge_opener") == 2, "quantity action resolves new-only camp item with current meta")
-	var locked := _row(_claim_model(_summary(3)), "m7_shop_eq_old_vest")
-	_check(not locked.get("unlocked", true), "new camp qualification respects level gate")
-	_check(str(locked.get("unlock_text", "")).contains("4"), "locked shop row shows the actual Lv4 requirement")
+	var locked := _claim_model(_summary(1))
+	_check(not _row(locked, "m7_shop_eq_old_vest").get("unlocked", true), "new camp qualification respects level gate")
 	var research := LongTerm.build_from_snapshot(&"research", {"meta_progress_summary": meta})
 	var research_cards: Array = research.m7_cards_by_group["research/unlock_interface"]
 	_check(research_cards.size() == 3 and research_cards[0].id == "research_hard_shell_patch", "research fallback uses new research definitions")
@@ -385,9 +386,7 @@ func _test_actual_summary_action() -> void:
 	var supply_row := _row(shell.current_model, "claim_initial_supplies")
 	_check(summary.initial_supply_items.size() == 2 and not supply_row.is_empty(), "actual core supplies render one claim card")
 	for item in summary.initial_supply_items:
-		var fact_text := str(supply_row.get("facts", []))
-		var value := str(item.get("value", item.get("purchase_price", "—")))
-		_check(fact_text.contains(str(item.display_name)) and fact_text.contains("价值 %s 金币 · 重量 %s" % [value, item.weight]), "actual core item values are rendered without catalog fallback")
+		_check(supply_row.facts.any(func(f: Dictionary) -> bool: return f.label == item.display_name and f.value == "×%d" % int(item.quantity)), "actual starter item names and grant counts match the archive")
 	var runtime := Runtime.new()
 	runtime.bind_meta_progress_adapter(meta)
 	meta.save_adapter = FailingSave.new()

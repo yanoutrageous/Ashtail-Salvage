@@ -1,6 +1,7 @@
 extends Node2D
 
 const ItemVisuals := preload("res://scripts/presentation/art24/art24_item_visual_catalog.gd")
+const UI_FONT := preload("res://assets/fonts/PlayerUIFont.tres")
 const GOLD := Color("e1b567")
 const TEAL := Color("7fbeb0")
 const RED := Color("bf6244")
@@ -156,7 +157,7 @@ func _lamp(center: Vector2, color: Color) -> void:
 
 
 func _number(center: Vector2, value: int, color: Color) -> void:
-	var font := ThemeDB.fallback_font
+	var font := UI_FONT
 	var copy := str(value)
 	var width := font.get_string_size(copy, HORIZONTAL_ALIGNMENT_LEFT, -1, 14).x
 	draw_rect(Rect2(center - Vector2(width * 0.5 + 3.0, 8.0), Vector2(width + 6.0, 16.0)), BEZEL)

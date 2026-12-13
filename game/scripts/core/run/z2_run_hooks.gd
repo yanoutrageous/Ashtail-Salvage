@@ -173,11 +173,15 @@ static func after_action(context: RunContext, before: Dictionary, action_id: Str
 			var changed := opening_hook(context, {"kind": "statuses_changed", "fact_id": action_id + ":statuses", "actual": true})
 			if not changed.get("ok", false):
 				return changed
-	if selected == "forced_cash" and before.get("components", {}).get("asset_ledger", {}).get("item_instances", {}) != context.asset_ledger.item_instances:
-		var changed := opening_hook(context, {"kind": "inventory_changed", "fact_id": action_id + ":inventory", "actual": true})
-		if not changed.get("ok", false):
-			return changed
-		return consume_new_incomes(context)
+	if selected == "forced_cash":
+		# On a cold departure the snapshot has a null ledger until the first run starts.
+		var ledger_before: Variant = before.get("components", {}).get("asset_ledger")
+		var items_before: Dictionary = ledger_before.get("item_instances", {}) if ledger_before is Dictionary else {}
+		if items_before != context.asset_ledger.item_instances:
+			var changed := opening_hook(context, {"kind": "inventory_changed", "fact_id": action_id + ":inventory", "actual": true})
+			if not changed.get("ok", false):
+				return changed
+			return consume_new_incomes(context)
 	return {"ok": true}
 
 static func room_position(key: String) -> Vector2i:

@@ -8,6 +8,7 @@ signal notification_finished(notice: Dictionary)
 const DEFAULT_ICON := preload("res://assets/ui/art25/content/long_term/task/task_first_survey.png")
 const RunVectorSkin := preload("res://scripts/ui/run_surface/run_vector_skin.gd")
 const StationSkin := preload("res://scripts/ui/shell/station_ui_skin.gd")
+const Motion := preload("res://scripts/presentation/art24/art24_motion_settings.gd")
 const HOLD_SECONDS := 3.4
 const TOP := 14.0
 const REFERENCE_WIDTH := 616.0 / 1920.0
@@ -23,15 +24,18 @@ var _current: Dictionary = {}
 var _kind: Label
 var _ui_scale_factor := 1.0
 var _slide_progress := 0.0
+var _report: Control
 
 
 func _ready() -> void:
-	var style := RunVectorSkin.frame(RunVectorSkin.STATUS, Vector4(12, 10, 14, 10))
+	var style := RunVectorSkin.frame(RunVectorSkin.PANEL, Vector4(16, 11, 16, 11))
 	_card.add_theme_stylebox_override(&"panel", style)
 	_kind = Label.new()
 	_kind.name = "NotificationKind"
 	_kind.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_kind.add_theme_color_override(&"font_color", Color(0.65, 0.74, 0.71))
+	_kind.add_theme_color_override(&"font_color", Color("#9bdecc"))
+	_kind.add_theme_font_override("font", StationSkin.FONT)
+	_title.add_theme_color_override(&"font_color", Color("#ffdc8c"))
 	_kind.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_title.get_parent().add_child(_kind)
 	_title.get_parent().move_child(_kind, 0)
@@ -44,6 +48,23 @@ func _ready() -> void:
 	_card.minimum_size_changed.connect(_fit_card)
 	set_ui_scale_factor(_ui_scale_factor)
 	_play_next()
+
+
+func bind_report(frame: Control) -> void:
+	if _report == frame:
+		return
+	if is_instance_valid(_report):
+		_report.visibility_changed.disconnect(_fit_card)
+		_report.item_rect_changed.disconnect(_fit_card)
+	_report = frame
+	if is_instance_valid(_report):
+		_report.visibility_changed.connect(_fit_card)
+		_report.item_rect_changed.connect(_fit_card)
+	_fit_card()
+
+
+func _report_open() -> bool:
+	return is_instance_valid(_report) and _report.is_visible_in_tree()
 
 
 func set_ui_scale_factor(value: float) -> void:
@@ -97,15 +118,22 @@ func _play_next() -> void:
 	_card.show()
 	_fit_card()
 	await get_tree().process_frame
+	var still := Motion.reduce_motion_enabled()
+	if _report_open() and not still:
+		await get_tree().create_timer(0.42).timeout
 	_fit_card()
 	_slide(0.0)
 	_card.modulate.a = 1.0
 
 	var tween := create_tween().set_trans(Tween.TRANS_QUAD)
-	tween.tween_method(_slide, 0.0, 1.0, 0.24).set_ease(Tween.EASE_OUT)
+	if still:
+		_slide(1.0)
+	else:
+		tween.tween_method(_slide, 0.0, 1.0, 0.24).set_ease(Tween.EASE_OUT)
 	tween.tween_callback(func() -> void: notification_shown.emit(_current.duplicate(true)))
 	tween.tween_interval(HOLD_SECONDS)
-	tween.tween_method(_slide, 1.0, 0.0, 0.22).set_ease(Tween.EASE_IN)
+	if not still:
+		tween.tween_method(_slide, 1.0, 0.0, 0.22).set_ease(Tween.EASE_IN)
 	tween.tween_callback(_finish_current)
 
 
@@ -120,8 +148,14 @@ func _fit_card() -> void:
 	if not is_node_ready():
 		return
 	var width := clampf(size.x * REFERENCE_WIDTH, minf(360.0, size.x - 28.0), size.x - 28.0)
+	var center := size.x * 0.5
+	if _report_open():
+		var margin := _report.get_global_rect().position.x - global_position.x
+		if margin > 260.0:
+			width = minf(width, margin - 36.0)
+			center = margin * 0.5
 	_card.size = Vector2(width, 0.0)
-	_card.position.x = (size.x - _card.size.x) / 2.0
+	_card.position.x = roundf(center - _card.size.x * 0.5)
 	_slide(_slide_progress)
 
 

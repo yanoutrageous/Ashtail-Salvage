@@ -10,6 +10,7 @@ var card_data: Dictionary = {}
 var artwork: TextureRect
 var title_label: Label
 var state_label: Label
+var summary_label: Label
 var status_bar: ColorRect
 var art_frame: Panel
 var tree_node: Panel
@@ -32,16 +33,20 @@ func setup(card: Dictionary, locked: bool, selected: bool) -> void:
 	_build_content()
 	apply_visual_state(&"locked" if locked else (&"selected" if selected else &"normal"))
 	set_ui_scale_factor(ui_scale_factor)
+	resized.connect(_fit_copy)
 
 
 func set_ui_scale_factor(value: float) -> void:
 	ui_scale_factor = Art10UISkinKitScript.normalize_runtime_ui_scale_factor(value)
 	set_meta("runtime_ui_scale_factor", ui_scale_factor)
+	_fit_copy()
+	add_theme_font_size_override("font_size", 1)
+
+
+func _fit_copy() -> void:
 	_apply_scaled_label(title_label)
 	_apply_scaled_label(state_label)
-	# The Button keeps semantic text for accessibility while the two child
-	# labels own every visible glyph.
-	add_theme_font_size_override("font_size", 1)
+	_apply_scaled_label(summary_label)
 
 
 func get_ui_scale_factor() -> float:
@@ -50,37 +55,23 @@ func get_ui_scale_factor() -> float:
 
 func apply_visual_state(state: StringName) -> void:
 	var selected := state == &"selected"
-	var locked := state == &"locked"
-	var accent := Color(0.32, 0.95, 0.88, 1.0) if selected else (Color(0.43, 0.45, 0.43, 1.0) if locked else Color(0.90, 0.66, 0.25, 1.0))
-	var state_accent := accent
-	if card_data.get("presentation_kind") == &"talent_unlock_node":
-		if bool(card_data.get("unlocked", false)):
-			state_accent = Color(0.32, 0.95, 0.88)
-		elif bool(card_data.get("available", false)):
-			state_accent = Color(0.97, 0.75, 0.36)
-		else:
-			state_accent = Color(0.62, 0.66, 0.62)
-	if art_frame != null:
-		var frame_style := StyleBoxFlat.new()
-		frame_style.bg_color = Color(0.018, 0.075, 0.078, 0.96) if selected else Color(0.012, 0.043, 0.046, 0.94)
-		frame_style.border_color = accent if selected else state_accent
-		frame_style.set_border_width_all(2 if selected else 1)
-		frame_style.set_corner_radius_all(2)
-		art_frame.add_theme_stylebox_override("panel", frame_style)
-	if artwork != null:
-		artwork.modulate = Color(1.08, 1.08, 1.02, 1.0) if selected else (Color(0.48, 0.52, 0.50, 0.82) if locked else Color.WHITE)
-	if title_label != null:
-		title_label.add_theme_color_override(
-			"font_color",
-			Color(0.57, 1.0, 0.95, 1.0) if selected else (Color(0.66, 0.69, 0.65, 1.0) if locked else Color(1.0, 0.84, 0.54, 1.0))
-		)
-	if state_label != null:
-		var state_color := Color(0.68, 0.72, 0.68) if locked else Color(0.84, 0.88, 0.80)
-		if card_data.get("presentation_kind") == &"talent_unlock_node":
-			state_color = state_accent
-		state_label.add_theme_color_override("font_color", state_color)
-	if status_bar != null:
-		status_bar.color = state_accent
+	var status := str(card_data.get("state", ""))
+	var ready := card_data.has("action") or status == "可领取"
+	var claimed := status in ["已领取", "已解锁", "已完成", "已获得", "已达成"]
+	var locked := state == &"locked" or status in ["未解锁", "未发现"]
+	var accent := Color("#ffd281") if selected else Color("#96784b")
+	var state_accent := Color("#ffe08d") if ready else (Color("#8ae4ca") if claimed else Color("#cad1c2"))
+	var frame := StyleBoxFlat.new()
+	frame.bg_color = Color("#30281c") if selected else Color("#182324")
+	frame.border_color = accent if selected or not claimed else Color("#588678")
+	frame.set_border_width_all(2 if selected else 1)
+	art_frame.add_theme_stylebox_override("panel", frame)
+	artwork.modulate = Color("#b5b8b5") if locked and not selected else Color.WHITE
+	title_label.add_theme_color_override("font_color", Color("#fff1cd") if selected else (Color("#d0cebe") if locked else Color("#ffdc98")))
+	state_label.add_theme_color_override("font_color", state_accent)
+	summary_label.add_theme_color_override("font_color", Color("#f9dfaf") if selected else Color("#b4c7c6"))
+	status_bar.color = state_accent if ready else accent
+	status_bar.visible = selected or ready
 	if tree_node != null:
 		var node_style := StyleBoxFlat.new()
 		node_style.bg_color = state_accent
@@ -91,17 +82,108 @@ func apply_visual_state(state: StringName) -> void:
 	for edge in tree_edges:
 		edge.color = Color(state_accent.r, state_accent.g, state_accent.b, 0.72)
 	add_theme_font_size_override("font_size", 1)
+	add_theme_constant_override("outline_size", 0)
 	for color_name in ["font_color", "font_hover_color", "font_focus_color", "font_pressed_color", "font_hover_pressed_color", "font_disabled_color"]:
 		add_theme_color_override(color_name, Color(1, 1, 1, 0))
 
 
+func _archive_artwork() -> Texture2D:
+	var path := str(card_data.get("product", {}).get("icon_path", ""))
+	if not path.is_empty() and ResourceLoader.exists(path):
+		return load(path) as Texture2D
+	if card_data.get("presentation_kind") == &"talent_unlock_node":
+		match String(card_data.get("effect_kind", "")):
+			"flag_marking":
+				return preload("res://assets/ui/minimap/flag_marker.png")
+			"backpack_capacity", "equipment_capacity", "salvage_capacity", "consumable_weight_reduce":
+				return preload("res://assets/ui/salvage_skin/backpack.png")
+			"max_hp", "low_hp_healing_percent", "lethal_protection", "lethal_protection_hp", "first_pressure_waiver", "pressure_increase_cap":
+				return preload("res://assets/ui/salvage_skin/medkit.png")
+			"movement_speed_percent", "search_speed_percent":
+				return preload("res://assets/ui/salvage_skin/map.png")
+			"extraction_gold_percent", "exclusive_drop_bonus_percent", "consumable_retention", "failure_consumable_conversion_count":
+				return preload("res://assets/ui/salvage_skin/chest.png")
+			"opening_effect_batch_unlock":
+				return preload("res://assets/ui/salvage_skin/book.png")
+		return preload("res://assets/ui/salvage_skin/medal.png")
+	var id := str(card_data.get("id", ""))
+	match id:
+		"profile_stat_run_count":
+			return preload("res://assets/ui/salvage_skin/map.png")
+		"profile_stat_extract_count":
+			return preload("res://assets/ui/salvage_skin/chest.png")
+		"profile_stat_fail_count":
+			return preload("res://assets/ui/salvage_skin/medkit.png")
+		"profile_stat_abandon_count":
+			return preload("res://assets/ui/salvage_skin/exit_game.png")
+		"profile_stat_long_term_gold":
+			return preload("res://assets/ui/hall_insignia/gold.png")
+	if id.begins_with("profile_level_") or id.begins_with("徽章_"):
+		return preload("res://assets/ui/salvage_skin/medal.png")
+	if card_data.has("recorded_at_unix"):
+		return preload("res://assets/ui/salvage_skin/contract.png")
+	var key := String(card_data.get("visual_key", ""))
+	if key.begins_with("art25.long_term.task."):
+		match String(card_data.get("id", "")):
+			"M02", "M03", "M06", "M09", "M11", "M14":
+				return preload("res://assets/ui/salvage_skin/map.png")
+			"M05", "M10", "S05":
+				return preload("res://assets/ui/salvage_skin/axe.png")
+			"M08", "M13", "M15", "S08", "S09", "S10":
+				return preload("res://assets/ui/salvage_skin/chest.png")
+			"S01", "S02":
+				return preload("res://assets/ui/salvage_skin/medkit.png")
+			"S07":
+				return preload("res://assets/ui/salvage_skin/book.png")
+		return preload("res://assets/ui/salvage_skin/contract.png")
+	if key.begins_with("art25.long_term.achievement."):
+		return preload("res://assets/ui/salvage_skin/medal.png")
+	return Art25ContentAssetContractScript.texture_for_long_term_card(card_data)
+
+
+func _summary() -> String:
+	var goal: Dictionary = card_data.get("goal", {})
+	if not goal.is_empty():
+		var prefix := str({"main": "主线   ", "side": "支线   "}.get(goal.get("kind"), ""))
+		var progress: Dictionary = card_data.get("goal_state", {})
+		var target := int(progress.get("target", 0))
+		if target > 1 and progress.get("status") == "active":
+			return prefix + "进度 %d / %d" % [mini(int(progress.get("progress", 0)), target), target]
+		if card_data.has("tier_actions"):
+			return "分档奖励   已领 %d / %d" % [progress.get("claimed_tiers", []).size(), card_data.tier_actions.size()]
+		var reward: Dictionary = goal.get("reward", {})
+		var values := PackedStringArray()
+		if int(reward.get("gold", 0)) > 0:
+			values.append("%d 金币" % int(reward.gold))
+		if int(reward.get("exp", 0)) > 0:
+			values.append("%d 经验" % int(reward.exp))
+		return prefix + "   ".join(values)
+	if card_data.has("talent_id"):
+		return "%s   %d 天赋点" % [str(card_data.title).get_slice(" · ", 0), int(card_data.cost)]
+	if card_data.get("product_view", false):
+		return "%d 档   重量 %d" % [int(card_data.product.tier), int(card_data.product.weight)]
+	if card_data.has("recipe"):
+		return "%s   %d 金币" % [card_data.product.get("display_name", "研究费用"), int(card_data.recipe.gold_cost)]
+	if str(card_data.get("id", "")).begins_with("commission_record_"):
+		return "%s   %s" % [str(card_data.facts[0]).trim_prefix("地图："), str(card_data.facts[1]).trim_prefix("探索结果：")]
+	if card_data.has("recorded_at_unix"):
+		return str(card_data.facts[0]).trim_prefix("记录时间：")
+	return ""
+
+
 func _build_content() -> void:
-	var tree_view := bool(card_data.get("tree_view", false))
+	# Sequential connectors only describe legacy chains. Z2 has parallel
+	# branches and independent recipes, with named prerequisites on the sheet.
+	var tree_view: bool = (
+		card_data.get("tree_view", false)
+		and not str(card_data.get("branch_id", "")).begins_with("z2_")
+		and not card_data.get("recipe", {}).get("repeatable", false)
+	)
 	var tree_depth := clampi(int(card_data.get("tree_depth", 0)), 0, 3)
 	var tree_index := maxi(0, int(card_data.get("tree_index", 0)))
 	var tree_total := maxi(1, int(card_data.get("tree_total", 1)))
 	var node_x := 9.0 + tree_depth * 10.0
-	var artwork_x := 7.0
+	var artwork_x := 10.0
 	if tree_view:
 		_build_tree_guides(node_x, tree_depth, tree_index, tree_total)
 		artwork_x = node_x + 9.0
@@ -120,7 +202,7 @@ func _build_content() -> void:
 
 	artwork = TextureRect.new()
 	artwork.name = "ContentArtwork"
-	artwork.texture = Art25ContentAssetContractScript.texture_for_long_term_card(card_data)
+	artwork.texture = _archive_artwork()
 	artwork.position = Vector2(3, 3)
 	artwork.size = Vector2(38, 38)
 	artwork.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
@@ -137,19 +219,30 @@ func _build_content() -> void:
 	artwork.offset_right = -3.0
 	artwork.offset_bottom = -3.0
 
-	var title_x := artwork_x + 51.0
-	title_label = _label("ContentTitle", Rect2(title_x, 5, 212.0 - title_x, 46), String(card_data.get("title", "档案条目")), 13)
-	title_label.autowrap_mode = TextServer.AUTOWRAP_OFF
-	title_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	state_label = _label("ContentState", Rect2(222, 8, 72, 40), String(card_data.get("state", "已登记")), 11)
+	var title_x := artwork_x + 54.0
+	var summary := _summary()
+	var title := str(card_data.get("title", "档案条目"))
+	if card_data.has("talent_id"):
+		title = title.get_slice(" · ", 1)
+	title_label = _label("ContentTitle", Rect2(title_x, 2, 140, 56 if summary.is_empty() else 30), title, 17)
+	title_label.anchor_right = 1.0
+	title_label.offset_right = -100
+	summary_label = _label("ContentSummary", Rect2(title_x, 31, 145, 26), summary, 14)
+	summary_label.anchor_right = 1.0
+	summary_label.offset_right = -100
+	summary_label.visible = not summary.is_empty()
+	state_label = _label("ContentState", Rect2(204, 2, 84, 56), str(card_data.get("state", "已登记")), 15)
+	state_label.anchor_left = 1.0
+	state_label.anchor_right = 1.0
+	state_label.offset_left = -96
+	state_label.offset_right = -10
 	state_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	state_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	state_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 
 	status_bar = ColorRect.new()
 	status_bar.name = "ContentStateBar"
-	status_bar.position = Vector2(7, 55)
-	status_bar.size = Vector2(287, 3)
+	status_bar.position = Vector2(3, 7)
+	status_bar.size = Vector2(4, 46)
 	status_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(status_bar)
 
@@ -196,7 +289,10 @@ func _label(node_name: String, rect: Rect2, value: String, font_size: int) -> La
 	label.size = rect.size
 	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	label.set_meta("long_term_base_font_size", font_size)
-	label.set_meta("long_term_max_font_size", 16 if node_name == "ContentTitle" else 13)
+	label.set_meta("long_term_max_font_size", 20 if node_name == "ContentTitle" else (16 if node_name == "ContentSummary" else 18))
+	label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	label.clip_text = true
+	label.add_theme_constant_override("line_spacing", 0)
 	label.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.92))
 	label.add_theme_constant_override("outline_size", 1)
 	label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.78))

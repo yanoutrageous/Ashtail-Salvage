@@ -9,12 +9,6 @@ const Maps := preload("res://scripts/core/content/m7_content_catalog.gd")
 const ExclusiveDrop := preload("res://scripts/core/content/z2_exclusive_drop.gd")
 const Talents := preload("res://scripts/core/progression/z2_talent_runtime.gd")
 const CHANNELS := ["search", "chest", "monster", "mechanism_success", "compression", "recycle", "altar", "shop", "first_aid_cabinet", "salvage_seal_cabinet"]
-const COLLECTIBLE_SHARES := [
-	[0.72, 0.20, 0.06, 0.017, 0.0025, 0.0005],
-	[0.60, 0.26, 0.10, 0.033, 0.006, 0.001],
-	[0.48, 0.30, 0.15, 0.055, 0.0125, 0.0025],
-	[0.34, 0.34, 0.20, 0.09, 0.024, 0.006],
-]
 const MONSTER_MATERIALS := ["mon_old_gear_set", "mon_broken_patrol_badge", "mon_overheated_core", "mon_loader_black_box", "mon_abnormal_instruction", "sp_reset_spring"]
 # User-delegated Z2 trial rule, 2026-11-16: ordinary Monster clears only.
 # Reset spring remains in the complement; this grants no map/level eligibility.
@@ -81,7 +75,8 @@ static func _base_candidates(channel: String, frozen: Dictionary, map_id: String
 		return result
 	var difficulty := str(map.get("difficulty", "normal"))
 	var index := int({"simple": 0, "easy": 0, "normal": 1, "standard": 1, "hard": 2, "hell": 3}.get(difficulty, 1))
-	var groups := _groups(channel, index, stage)
+	var shares: Array = Z1.HIGH_TIER_SHARES[index]
+	var groups := _groups(channel, shares, stage)
 	var total := 0.0
 	for group: Array in groups:
 		# Remove ineligible definitions before within-group weights or category normalization.
@@ -144,21 +139,60 @@ static func roll(channel: String, pos: Vector2i, seed_value: int, frozen: Dictio
 	return result
 
 
+# The eligibility and map are frozen at admission. Crossing rooms repeatedly
+# asks for the same tables. Cache the catalog data and return independent copies
+# so event overrides never alter the next caller's weights or allowed items.
+static var _cache_mutex := Mutex.new()
+static var _cache_frozen: Dictionary = {}
+static var _cache_map := ""
+static var _economy_cache: Dictionary = {}
+static var _process_cache: Dictionary = {}
+
+
+static func _select_catalog_source(frozen: Dictionary, map_id: String) -> void:
+	if _cache_frozen == frozen and _cache_map == map_id:
+		return
+	_cache_frozen = frozen
+	_cache_map = map_id
+	_economy_cache.clear()
+	_process_cache.clear()
+
+
 static func economy_catalog(context: RunContext) -> Dictionary:
 	var frozen := _frozen(context)
 	var map_id := _map_id(context)
-	return {
-		"shop_pool": candidates("shop", frozen, map_id),
-		"compression_pool": candidates("compression", frozen, map_id),
-		"first_aid_pool": candidates("first_aid_cabinet", frozen, map_id),
-		"seal_pool": candidates("salvage_seal_cabinet", frozen, map_id),
-	}
+	_cache_mutex.lock()
+	_select_catalog_source(frozen, map_id)
+	if _economy_cache.is_empty():
+		_economy_cache = {
+			"shop_pool": candidates("shop", frozen, map_id),
+			"compression_pool": candidates("compression", frozen, map_id),
+			"first_aid_pool": candidates("first_aid_cabinet", frozen, map_id),
+			"seal_pool": candidates("salvage_seal_cabinet", frozen, map_id),
+		}
+	var result := _economy_cache.duplicate(true)
+	_cache_mutex.unlock()
+	return result
 
 
 static func process_rules(context: RunContext, stage: int = 1) -> Dictionary:
-	var result := {"pools": {}, "definitions": {}, "material_tags": MATERIAL_TAGS.duplicate(true)}
 	var frozen := _frozen(context)
 	var map_id := _map_id(context)
+	_cache_mutex.lock()
+	_select_catalog_source(frozen, map_id)
+	# Invalid stages keep the original empty altar result without growing the cache.
+	if stage < 1 or stage > 5:
+		_cache_mutex.unlock()
+		return _build_process_rules(frozen, map_id, stage)
+	if not _process_cache.has(stage):
+		_process_cache[stage] = _build_process_rules(frozen, map_id, stage)
+	var result: Dictionary = _process_cache[stage].duplicate(true)
+	_cache_mutex.unlock()
+	return result
+
+
+static func _build_process_rules(frozen: Dictionary, map_id: String, stage: int) -> Dictionary:
+	var result := {"pools": {}, "definitions": {}, "material_tags": MATERIAL_TAGS.duplicate(true)}
 	# Carried assistance/delivery materials need definitions even when this room
 	# cannot generate them. Presence here grants no acquisition eligibility.
 	for id in MONSTER_MATERIALS + OTHER_MATERIALS:
@@ -183,21 +217,14 @@ static func _map_id(context: RunContext) -> String:
 	return str(context.run_start_config.get("map_config_id", "")) if context != null else ""
 
 
-static func _groups(channel: String, difficulty: int, stage: int) -> Array:
-	if channel in ["search", "chest"]:
-		var groups: Array = []
-		for share: float in COLLECTIBLE_SHARES[difficulty]:
-			groups.append([[], 0.70 * share])
-		for item in Items.collectibles():
-			groups[int(item.collectible_level) - 1][0].append(str(item.item_id))
-		var consumables := _supplies(channel, "consumable")
-		var equipment := _supplies(channel, "equipment")
-		if channel == "search":
-			return groups + [[consumables, 0.25], [equipment, 0.05]]
-		consumables.append("sp_transit_lead_seal") # Z1 included S18 in this existing group.
-		return groups + [[consumables, 0.20], [equipment, 0.10]]
-	var shares: Array = Z1.HIGH_TIER_SHARES[difficulty]
+static func _groups(channel: String, shares: Array, stage: int) -> Array:
 	match channel:
+		"search":
+			return [[_tier(1), 0.70 * (1.0 - shares[0])], [_tier(2), 0.70 * shares[0]], [_supplies(channel, "consumable"), 0.25], [_supplies(channel, "equipment"), 0.05]]
+		"chest":
+			var consumables := _supplies(channel, "consumable")
+			consumables.append("sp_transit_lead_seal") # Z1 included S18 in this existing group.
+			return [[_tier(3), 0.70 * (1.0 - shares[1])], [_tier(4), 0.70 * shares[1]], [consumables, 0.20], [_supplies(channel, "equipment"), 0.10]]
 		"monster":
 			return [[MONSTER_MATERIALS, 0.65], [_supplies(channel, "consumable"), 0.25], [_supplies(channel, "equipment"), 0.10]]
 		"mechanism_success":

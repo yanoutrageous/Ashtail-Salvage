@@ -61,14 +61,6 @@ func dispatch(command_name: StringName, payload: Dictionary = {}) -> Dictionary:
 			action_result = toggle_flag_cell(command_payload.get("pos", null))
 		&"flag_current_cell":
 			action_result = flag_current_cell()
-		&"opening_choose", &"opening_skip":
-			if runtime_controller == null or not runtime_controller.spawn_opening_pending():
-				action_result = _blocked(&"blocked", "choice_closed")
-			else:
-				var choice := command_payload.duplicate(true)
-				choice["action_id"] = command.action_id
-				action_result = Z2OpeningRuntime.confirm_spawn_offer(context, runtime_controller.spawn_opening_offer(), String(command_name).trim_prefix("opening_"), choice)
-				_emit_state()
 		&"end_opening_effect", &"dismantle_opening_item", &"use_opening_tool":
 			if not _can_accept_command() or runtime_controller == null:
 				action_result = _blocked(&"blocked", _current_blocked_reason())
@@ -139,8 +131,6 @@ func dispatch(command_name: StringName, payload: Dictionary = {}) -> Dictionary:
 			action_result = debug_restart_run()
 		&"confirm_tutorial_popup":
 			action_result = confirm_tutorial_popup()
-		&"learn_tutorial_flag":
-			action_result = learn_tutorial_flag()
 		&"cancel_flag_entry":
 			action_result = cancel_flag_entry()
 		&"open_map":
@@ -237,6 +227,11 @@ func move_by(delta: Vector2i, entry_position: Vector2 = Vector2(-1, -1), confirm
 		context.last_message = "Blocked by map boundary."
 		_emit_state()
 		return _blocked(&"out_of_bounds", "out_of_bounds")
+	var drill_block := TutorialService.first_recovery_door_block(context, target)
+	if not drill_block.is_empty():
+		var blocked := _blocked(&"tutorial_step_required", "tutorial_step_required")
+		blocked["message"] = drill_block
+		return blocked
 	if context.intel_map.is_flagged(target) and not confirmed_flag:
 		if context.profile_fields.get("z2_progression_version") == 1:
 			context.tutorial_popup = {
@@ -258,14 +253,8 @@ func move_by(delta: Vector2i, entry_position: Vector2 = Vector2(-1, -1), confirm
 		_emit_state()
 		return _blocked(&"blocked_hidden", "blocked_hidden")
 
-	context.blocked_reason = ""
-	context.player_pos = target
-	context.current_pos = target
-	RunInventory.record_move(context)
-	var room_entry: Dictionary = room_resolver.enter_room(context)
-	if not bool(room_entry.get("ok", false)):
-		# The outer action owns rollback of the pre-move coordinates and assets.
-		# Never sync or publish a successful transition from a rejected entry.
+	var room_entry := room_resolver.enter_room(context, target, true)
+	if not room_entry.get("ok", false):
 		return room_entry
 	if runtime_controller != null and runtime_controller.has_method("sync_room_transition"):
 		runtime_controller.sync_room_transition(delta, entry_position)
@@ -397,8 +386,6 @@ func select_event_option(option_id: StringName = &"default", payload: Dictionary
 		return _blocked(&"blocked", _current_blocked_reason())
 	var previous_room := context.get_current_pos()
 	var result: Dictionary = room_resolver.select_event_option(context, option_id, payload)
-	if result.get("ok", false) and result.get("facts", {}).get("combat_requested", false) and runtime_controller != null:
-		runtime_controller.in_run_runtime.sync_room(runtime_controller.get_restored_local_position(Vector2(0.5, 0.72)))
 	if bool(result.get("ok", false)) and context.get_current_pos() != previous_room and runtime_controller != null and runtime_controller.has_method("sync_room_transition"):
 		runtime_controller.sync_room_transition(Vector2i.ZERO)
 	_emit_state()
@@ -439,7 +426,12 @@ func replace_ground_item(ground_instance_id: String = "", drop_instance_id: Stri
 
 
 func drop_inventory_item(instance_id: String = "") -> Dictionary:
-	return _execute_item_command(ItemCommandHandlerScript.ACTION_DROP, {"instance_id": instance_id})
+	var placement := {"instance_id": instance_id}
+	if runtime_controller != null and runtime_controller.has_method("get_restored_local_position"):
+		var foot: Vector2 = runtime_controller.get_restored_local_position(Vector2(-1, -1))
+		if Rect2(0, 0, 1, 1).has_point(foot):
+			placement["floor_origin"] = foot
+	return _execute_item_command(ItemCommandHandlerScript.ACTION_DROP, placement)
 
 
 func use_consumable(instance_id: String = "") -> Dictionary:
@@ -528,12 +520,11 @@ func teleport_to_explored(pos: Vector2i) -> Dictionary:
 		_emit_state()
 		return _blocked(&"return_blocked", reason)
 
-	context.blocked_reason = ""
-	context.player_pos = pos
-	context.current_pos = pos
-	var room_entry: Dictionary = room_resolver.enter_room(context)
-	if not bool(room_entry.get("ok", false)):
+	var room_entry := room_resolver.enter_room(context, pos)
+	if not room_entry.get("ok", false):
 		return room_entry
+	if runtime_controller != null and runtime_controller.has_method("sync_room_transition"):
+		runtime_controller.sync_room_transition(Vector2i.ZERO)
 	context.last_message = "Teleported to explored room (%d,%d)." % [pos.x, pos.y]
 	_emit_state()
 	return {"ok": true, "status": &"teleported", "position": pos, "actor_id": DEFAULT_ACTOR_ID, "return_eligibility": eligibility}
@@ -621,9 +612,7 @@ func debug_teleport_to(pos: Vector2i, enter_room: bool = true) -> Dictionary:
 	context.last_message = "Debug teleport to %s (%s)." % [_format_pos(pos), String(debug_mode)]
 	context.record_event(RunEventLog.EVENT_ROOM_ENTERED, _active_command_id(), DEFAULT_ACTOR_ID, "debug_command", {"position": pos, "mode": debug_mode})
 	if enter_room:
-		var room_entry: Dictionary = room_resolver.enter_room(context)
-		if not bool(room_entry.get("ok", false)):
-			return room_entry
+		room_resolver.enter_room(context)
 	else:
 		context.intel_map.reveal_cell(pos, context.truth_map)
 		context.current_room_type = context.truth_map.get_room_type(pos)
@@ -715,29 +704,19 @@ func confirm_tutorial_popup() -> Dictionary:
 		var target: Vector2i = pending.get("target", Vector2i(-1, -1))
 		if not context.is_inside(target) or not context.intel_map.is_flagged(target):
 			return _blocked(&"stale_flag_confirmation", "stale_flag_confirmation")
+		if not TutorialService.first_recovery_door_block(context, target).is_empty():
+			# Old saves can already be paused at the flagged-door confirmation.
+			# Leave that prompt via the usual successful cancellation path.
+			return cancel_flag_entry()
 		context.tutorial_popup = {}
 		return move_by(target - context.get_current_pos(), pending.get("entry_position", Vector2(-1, -1)), true)
-	# Reading/dismissing guidance is presentation bookkeeping, never a purchase.
+	if context.mode == &"tutorial" and str(context.tutorial_popup.get("id", "")) == "spawn_intro" and context.profile_fields.get("z2_progression_version") == 1:
+		context.profile_fields["flag_unlocked"] = true
+	if str(context.tutorial_popup.get("id", "")) == "spawn_intro":
+		TutorialService.flag_first_recovery_mine(context)
 	TutorialService.confirm_popup(context)
 	_emit_state()
 	return {"ok": true, "status": &"tutorial_popup_confirmed", "actor_id": DEFAULT_ACTOR_ID}
-
-
-func learn_tutorial_flag() -> Dictionary:
-	if context == null or context.mode != &"tutorial" or context.profile_fields.get("z2_progression_version") != 1 or not _can_accept_command() or context.phase != &"running":
-		return _blocked(&"teaching_action_unavailable", "teaching_action_unavailable")
-	if runtime_controller == null or runtime_controller.meta_progress_adapter == null:
-		return _blocked(&"not_ready", "meta_progress_adapter_missing")
-	# Only a verified, durable meta entitlement grants the runtime capability.
-	# The outer controller owns payment and checkpoint retry idempotence.
-	if not runtime_controller.meta_progress_adapter.data.get("talent_flags", []).has("z2_talent_01"):
-		return _blocked(&"teaching_purchase_required", "teaching_purchase_required")
-	context.profile_fields["flag_unlocked"] = true
-	if str(context.tutorial_popup.get("id", "")) == "spawn_intro":
-		TutorialService.confirm_popup(context)
-	context.last_message = "已学习插旗。可在区域图上标记风险房间；进入插旗房间前仍需确认。"
-	_emit_state()
-	return {"ok": true, "status": &"tutorial_flag_learned", "actor_id": DEFAULT_ACTOR_ID}
 
 
 func cancel_flag_entry() -> Dictionary:

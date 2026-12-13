@@ -1,6 +1,7 @@
 extends RefCounted
 class_name RunRuntimeController
 
+const FieldWeapons := preload("res://scripts/gameplay/combat/field_weapons.gd")
 const CommandBusScript := preload("res://scripts/core/command/command_bus.gd")
 const G41InRunRuntimeScript := preload("res://scripts/core/run/g41_in_run_runtime.gd")
 const RunContextScript := preload("res://scripts/core/run/run_context.gd")
@@ -10,34 +11,13 @@ const CheckpointServiceScript := preload("res://scripts/core/save/run_checkpoint
 const VitalsEffects := preload("res://scripts/core/run/run_effect_applier.gd")
 const BreakableCombat := preload("res://scripts/gameplay/combat/voxel_breakable_combat.gd")
 const Z2_CONTENT_VERSION := "z2-system-20261116"
-# These builds use the same Z2 snapshot schema. Keep the regular save integrity
-# and state validation while opening checkpoints from known compatible builds.
-const Z2_COMPATIBLE_CHECKPOINT_HASHES := [
-	"05aa08d5835587eda620ae96076e7ad7fc494f6fc7b98c6d6285accf7650d5bc", # Base game 698beba
-	"377e072c167f0875e79401a355187f9add35881dc1427f5b3fba05e093481e51", # Local merge 66fece5
-	"0912e4179d706121a3d9a93c0ffa4ff72ba9cf5367876489bbeac67c90b1ccc9", # Voxel polish cd37cc1
-	"6dab75d62f73388b7bebe59ad2c88edb9c7078bc6caf2d8de3c3fa595ac6fd15", # UI handoff
-	"6e997f32b5f01ef7b5a2d763b383cdf8282174eca42b572b44f77b231dc9366c", # UI integration repair
-	"a36740400ce1e113950c77e52e16356901b001cf47aab1e5c69634fb762e0adc", # Local polish preview
-	"ee33ae31752e35257774dbd41ed67e8a79ececd19d6abc1ef36a4dea177de768", # Local polish checkpoint verification
-	"0efc9ea1d03d5043127a321bf6e19c5d8fbe06d8a4aedc2d47226854ff9ede34", # Scene and combat polish
-	"df69a96e0a6f336b709e1c57a16a8b866d2392723e79340e2171bc278f86adb0", # First-combat hitch fix
-	"cccf3429daad2f9790292b136b7423e4c09c06091dee8389e6d3b4bd731371e7", # Combat impact and lobby door polish
-	"57a9a08ee1e2bc704a73d7a27098c8d79ccb374cd6aa5bc751c3415dca636c01", # Background hit checkpoints
-	"776a7d6badc69d0955e88d0c3e1fe8e688458e81bc5ffc5f6d864ebebc21617d", # Boss and weapon playtest
-	"27d51a3cd84fd84c3f412d299ac99dcb68a5f2b6cb535cb41a466b90e2bcc6f6", # M1 (05cc370)
-	"0ca4ce2a700db0f94082fc0b00445d242c34afbbd69a0e9555cddb2234238446", # A2 input hotfix (2026-11-17)
-	"4705770b1baa07f9eab712d5bae5f05447c40514060c59a7178ab2885c6ed2da", # Main f950077 before v3 worksheets
-	"56c1bb60e2639cf0d0a14f731a14dbca59e4323eee3334a966861e5647a279df", # M2 candidate 578b62b
-]
+const Z2_COMPATIBLE_CHECKPOINT_HASHES := preload("res://scripts/core/save/compatible_checkpoint_builds.gd").HASHES
 const StateSnapshotScript := preload("res://scripts/core/run/run_state_snapshot.gd")
 const ActionTransactionScript := preload("res://scripts/core/run/run_action_transaction.gd")
 const Z2Hooks := preload("res://scripts/core/run/z2_run_hooks.gd")
 const Z2Search := preload("res://scripts/core/run/z2_search_runtime.gd")
 const Z2Opening := preload("res://scripts/core/run/z2_opening_runtime.gd")
 const Z2_SEARCH_BASE_SECONDS := {"Normal": 2.0, "Chest": 3.0}
-const TutorialServiceScript := preload("res://scripts/core/run/tutorial_service.gd")
-const TutorialTalentCatalog := preload("res://scripts/core/progression/m7_talent_catalog.gd")
 
 const META_ACTION_PURCHASE := &"purchase"
 const META_ACTION_SELL := &"sell_collectible"
@@ -73,6 +53,10 @@ var action_receipts: Dictionary = {}
 var checkpoint_writer: Callable = Callable()
 var checkpoint_service
 var background_axe_checkpoints := false
+var background_damage_checkpoints := false
+var background_room_checkpoints := false
+var _walking_checkpoint_thread: Thread
+var _walking_checkpoint_revision := -1
 var _combat_save_thread: Thread
 var _pending_combat_save: Dictionary = {}
 var _planning_action: bool = false
@@ -135,23 +119,6 @@ func _enter_z2_shortcut(request: Dictionary) -> Dictionary:
 	return entered
 
 
-func spawn_opening_pending() -> bool:
-	return context != null and context.run_active and context.z1_event_flags.get("z2_opening", {}).get("status") == "offered"
-
-
-func spawn_opening_offer() -> Dictionary:
-	if not spawn_opening_pending():
-		return {}
-	var initial: Dictionary = context.z1_event_flags.z2_opening.admitted_offer
-	# A paid redraw and its fee are committed together in the profile. Final
-	# selection copies this journal into the run checkpoint with its effect.
-	if meta_progress_adapter != null:
-		var latest: Dictionary = meta_progress_adapter.data.get("z2_opening_offer", {})
-		if latest.get("offer_key") == initial.offer_key:
-			return latest.duplicate(true)
-	return initial.duplicate(true)
-
-
 func execute_z2_opening_action(action: String, payload: Dictionary) -> Dictionary:
 	if not _planning_action or not context.run_active or not Z2Hooks.applies_to(context):
 		return {"ok": false, "reason": "opening_action_unavailable"}
@@ -186,7 +153,7 @@ func _resolve_z2_opening_tool(candidate: RunContext, request: Dictionary) -> Dic
 	if result.get("ok", false):
 		result["applied"] = true
 		result["threshold"] = request.threshold
-		result = command_bus.room_resolver._finish_event_result(candidate, candidate.get_current_pos(), result)
+		command_bus.room_resolver._finish_event_result(candidate, candidate.get_current_pos(), result)
 	return result
 
 
@@ -223,27 +190,17 @@ func start_standard_run(room_resolver: RoomResolver, run_start_config: Dictionar
 	return _with_actor(result)
 
 
-func is_tutorial_learning_required() -> bool:
-	if context == null or context.mode != &"tutorial" or context.profile_fields.get("z2_progression_version") != 1:
-		return false
-	return not bool(context.profile_fields.get("flag_unlocked", false)) or meta_progress_adapter == null or not meta_progress_adapter.data.get("talent_flags", []).has("z2_talent_01")
-
-
-func _tutorial_learning_rejection() -> Dictionary:
-	var message := "请先进入一间宝箱房学习插旗，再到撤离点完成训练。" if context.profile_fields.get("tutorial_chest_learning", false) else "请先通过教学目标中的“100点 · 学习插旗”完成学习，再完成训练。收起说明不会扣点，你仍可继续探索或暂停。"
-	return _with_actor({"ok": false, "status": &"teaching_purchase_required", "reason": "teaching_purchase_required", "reason_code": "teaching_purchase_required", "message": message})
-
-
 func request_extract(room_resolver: RoomResolver, command_id: String, actor_id: StringName) -> Dictionary:
-	if room_resolver != null and room_resolver.can_extract(context) and is_tutorial_learning_required():
-		return _tutorial_learning_rejection()
+	if TutorialService.is_first_recovery(context) and not TutorialService.first_recovery_picked_up(context):
+		return _with_actor({
+			"ok": false, "status": &"tutorial_step_required", "reason": &"tutorial_step_required",
+			"message": "先返回物资房或战斗房，拾取一件练习物资。",
+		})
 	var result: Dictionary = state_machine.request_extract(context, room_resolver != null and room_resolver.can_extract(context), command_id, actor_id)
 	return _with_actor(result)
 
 
 func confirm_extract(room_resolver: RoomResolver) -> Dictionary:
-	if is_tutorial_learning_required():
-		return _tutorial_learning_rejection()
 	var result: Dictionary = state_machine.confirm_extract(context, room_resolver != null and room_resolver.can_extract(context))
 	if bool(result.get("ok", false)) and context != null and not context.run_active:
 		in_run_runtime.reset()
@@ -317,13 +274,15 @@ func execute_meta_action(action: Dictionary) -> Dictionary:
 	var target_id := str(normalized.get("target_id", ""))
 	if _meta_action_cache.has(request_id):
 		var cached_entry: Dictionary = _meta_action_cache.get(request_id, {})
+		var cached_envelope := _read_cached_envelope(cached_entry)
+		if cached_envelope.is_empty():
+			return _meta_action_error(request_id, source_page, action_id, target_id, &"invalid_meta_action_result")
 		if cached_entry.get("payload", {}) == identity_payload:
-			var duplicate_envelope: Dictionary = cached_entry.get("envelope", {}).duplicate(true)
+			var duplicate_envelope := cached_envelope
 			if bool(cached_entry.get("shared_summary", false)):
 				duplicate_envelope["result"]["summary"] = duplicate_envelope.get("meta_progress_summary", {}).duplicate(true)
 			duplicate_envelope["duplicate"] = true
 			return duplicate_envelope
-		var cached_envelope: Dictionary = cached_entry.get("envelope", {})
 		var conflict_summary: Dictionary = _dictionary_copy(cached_envelope.get("meta_progress_summary", {}))
 		return _meta_action_error(request_id, source_page, action_id, target_id, &"request_id_conflict", conflict_summary)
 	if meta_progress_adapter == null:
@@ -404,9 +363,8 @@ func _normalize_meta_action(source_page: String, action_id: StringName, action: 
 	}
 	var target_id := ""
 	match action_id:
-		&"opening_refresh":
+		&"opening_prepare", &"opening_refresh", &"opening_choose", &"opening_skip":
 			target_id = "opening_offer"
-			payload["run_id"] = _exact_meta_id(action.get("run_id", ""))
 			payload["offer_id"] = _exact_meta_id(action.get("offer_id", ""))
 			payload["effect_id"] = _exact_meta_id(action.get("effect_id", ""))
 		META_ACTION_CLAIM_INITIAL:
@@ -481,8 +439,8 @@ func _dispatch_meta_action(payload: Dictionary) -> Dictionary:
 	var action_id := StringName(payload.get("action", &""))
 	var result: Variant
 	match action_id:
-		&"opening_refresh":
-			result = meta_progress_adapter.refresh_spawn_opening_offer(spawn_opening_offer(), payload)
+		&"opening_prepare", &"opening_refresh", &"opening_choose", &"opening_skip":
+			result = meta_progress_adapter.apply_z2_opening_action(String(action_id).trim_prefix("opening_"), payload)
 		META_ACTION_CLAIM_INITIAL:
 			result = meta_progress_adapter.claim_initial_supplies()
 		META_ACTION_PURCHASE:
@@ -544,23 +502,31 @@ func _meta_summary_after_action(result: Dictionary) -> Dictionary:
 
 
 func _store_meta_action_result(request_id: String, payload: Dictionary, envelope: Dictionary) -> void:
-	# Active-run redraws already have atomic profile receipts. Avoid copying the
-	# admission's initial checkpoint into the run again for every refresh.
-	if payload.get("action") == &"opening_refresh":
-		return
 	if str(envelope.get("status", "")) in ["save_failed", "write_blocked", "persistence_failed"]:
 		# No durable receipt exists for a failed save. The same request must be
 		# allowed to retry after storage recovers, without reopening the game.
 		return
-	var cached_envelope := envelope.duplicate(true)
+	var cached_envelope := envelope.duplicate()
 	var shared_summary: bool = cached_envelope.get("result", {}).get("summary", {}) is Dictionary and not cached_envelope.get("meta_progress_summary", {}).is_empty() and cached_envelope.get("result", {}).get("summary", {}) == cached_envelope.get("meta_progress_summary", {})
 	if shared_summary:
+		cached_envelope["result"] = cached_envelope["result"].duplicate()
 		cached_envelope["result"].erase("summary")
+	# Each camp action includes a complete projection of the career. Keep the
+	# exact historical response for idempotent replay, packed once, instead of
+	# deep-copying every past projection on every room transition.
+	var packed := StateSnapshotScript.pack_checkpoint(cached_envelope)
 	_meta_action_cache[request_id] = {
 		"payload": payload.duplicate(true),
-		"envelope": cached_envelope,
+		"envelope": packed if packed.get("byte_count", 0) > 16384 else cached_envelope.duplicate(true),
 		"shared_summary": shared_summary,
 	}
+
+
+func _read_cached_envelope(entry: Dictionary) -> Dictionary:
+	var envelope: Dictionary = entry.get("envelope", {})
+	if envelope.has("codec"):
+		return StateSnapshotScript.unpack_checkpoint(envelope).get("state", {})
+	return envelope.duplicate(true)
 
 
 func _clear_meta_action_cache() -> void:
@@ -876,6 +842,10 @@ func _finalize_start(result: Dictionary, room_resolver: RoomResolver) -> void:
 	else:
 		context.shield += RunInventory.claim_departure_shield(context.asset_ledger, str(context.run_id))
 	in_run_runtime.reset()
+	if meta_progress_adapter != null:
+		var departure := StringName(meta_progress_adapter.data.get("departure_weapon", "axe"))
+		if FieldWeapons.available_to(departure, meta_progress_adapter.data.get("unlocked_weapon_ids", [])):
+			in_run_runtime.field_weapons["selected"] = departure
 	var entered := _enter_room_after_start(room_resolver)
 	if not entered.get("ok", false):
 		result.merge(entered, true)
@@ -929,7 +899,7 @@ func install_authoritative_state(snapshot: Dictionary, installed_snapshot: Dicti
 	return {"ok": true}
 
 func encode_checkpoint_state(snapshot: Dictionary) -> Variant:
-	return StateSnapshotScript.pack_checkpoint(snapshot)
+	return StateSnapshotScript.pack_runtime_checkpoint(snapshot)
 
 func decode_checkpoint_state(encoded: Variant) -> Dictionary:
 	return StateSnapshotScript.unpack_checkpoint(encoded)
@@ -974,7 +944,10 @@ func _valid_runtime_snapshot(snapshot: Dictionary) -> bool:
 		var entry: Variant = snapshot.meta_action_cache[id]
 		if not id is String or not entry is Dictionary or not entry.get("payload") is Dictionary or not entry.get("envelope") is Dictionary:
 			return false
-		if entry.has("shared_summary") and (not entry.shared_summary is bool or (entry.shared_summary and (not entry.envelope.get("meta_progress_summary") is Dictionary or not entry.envelope.get("result") is Dictionary or entry.envelope.result.has("summary")))):
+		var envelope := _read_cached_envelope(entry)
+		if envelope.is_empty():
+			return false
+		if entry.has("shared_summary") and (not entry.shared_summary is bool or (entry.shared_summary and (not envelope.get("meta_progress_summary") is Dictionary or not envelope.get("result") is Dictionary or envelope.result.has("summary")))):
 			return false
 	return true
 
@@ -991,6 +964,8 @@ func _persist_checkpoint(snapshot: Dictionary, encoded_state: Variant = null) ->
 		return {"ok": true, "status": "no_run"}
 	var checkpoint := _checkpoint_header(snapshot)
 	checkpoint["state"] = encode_checkpoint_state(snapshot) if encoded_state == null else encoded_state
+	if checkpoint["state"].is_empty():
+		return {"ok": false, "reason": "checkpoint_encoding_failed"}
 	var admission: Dictionary = meta_progress_adapter.data.get("admission", {})
 	if admission.is_empty() or str(admission.get("run_id", "")) != str(snapshot["run_id"]):
 		var reserved: Array = []
@@ -1010,10 +985,10 @@ func _checkpoint_header(snapshot: Dictionary) -> Dictionary:
 	}
 
 func execute_atomic_command(command_name: StringName, payload: Dictionary) -> Dictionary:
-	if spawn_opening_pending() and command_name not in [&"opening_choose", &"opening_skip"]:
-		return _atomic_error("opening_selection_required")
 	if has_pending_combat_save():
 		return _combat_save_pending()
+	if not finish_walking_checkpoint(true):
+		return persistence_error.duplicate(true)
 	if command_name == &"retry_terminal_commit":
 		# Settlement owns its durable receipt and removes the run checkpoint.
 		# It must never execute inside a speculative run-state candidate.
@@ -1084,11 +1059,15 @@ func execute_atomic_operation(kind: StringName, payload: Dictionary, operation: 
 		return _combat_save_pending()
 	if _planning_action:
 		return operation.call()
+	if not finish_walking_checkpoint(true):
+		return persistence_error.duplicate(true)
 	if not persistence_error.is_empty():
 		return _atomic_error("persistence_retry_required")
 	var identity_payload := _action_identity_payload(payload)
-	var fingerprint := StateSnapshotScript.fingerprint({"kind": kind, "payload": identity_payload})
+	# New requests are hashed by RunActionTransaction.plan. Only replays and
+	# live candidates bypass it. Keep the same typed identity in all three paths.
 	if not action_id.is_empty() and action_receipts.has(action_id):
+		var fingerprint := StateSnapshotScript.fingerprint({"kind": kind, "payload": identity_payload})
 		var receipt: Dictionary = action_receipts[action_id]
 		if str(receipt.get("fingerprint", "")) != fingerprint:
 			return _atomic_error("action_id_conflict")
@@ -1104,28 +1083,13 @@ func execute_atomic_operation(kind: StringName, payload: Dictionary, operation: 
 		stale["message"] = "选项条件已变化，请重新确认。"
 		stale["action_result"] = stale.duplicate(true)
 		return stale
-	if kind == &"learn_tutorial_flag":
-		# Legacy checkpoints retain the explicit purchase. New runs require chest entry.
-		if context == null or context.mode != &"tutorial" or context.profile_fields.get("z2_progression_version") != 1 or not context.can_accept_command() or context.phase != &"running":
-			return _atomic_error("teaching_action_unavailable")
-		if context.profile_fields.get("tutorial_chest_learning", false) and not context.profile_fields.get("flag_unlocked", false):
-			return _atomic_error("visit_teaching_chest")
+	if kind == &"confirm_tutorial_popup" and context.mode == &"tutorial" and str(context.tutorial_popup.get("id", "")) == "spawn_intro" and context.profile_fields.get("z2_progression_version") == 1 and not bool(payload.get("preview", false)):
+		# Validate request identity and conditions before the durable purchase.
+		# A later checkpoint failure keeps the lesson pending and reuses this
+		# idempotent payment when the player retries.
 		if meta_progress_adapter == null:
 			return _atomic_error("meta_progress_adapter_missing")
-		var already_learned: bool = meta_progress_adapter.data.get("talent_flags", []).has("z2_talent_01")
-		if not already_learned:
-			# purchase_tutorial_flag opens the teaching-only entitlement itself.
-			# Mirror that precondition in a disposable preview, not in live meta.
-			var eligibility_candidate: Dictionary = meta_progress_adapter.data.duplicate(true)
-			eligibility_candidate["tutorial_purchase_available"] = true
-			var eligibility: Dictionary = TutorialTalentCatalog.unlock_evaluation(eligibility_candidate, "z2_talent_01")
-			if not eligibility.get("ok", false):
-				return eligibility
-		if bool(payload.get("preview", false)):
-			return {"ok": true, "preview": true, "condition_fingerprint": conditions, "cost": 0 if already_learned else 100, "already_learned": already_learned}
-		if not already_learned:
-			# If the subsequent checkpoint fails, retries reuse the durable talent
-			# entitlement instead of spending the 100 points for a second time.
+		if not meta_progress_adapter.data.get("talent_flags", []).has("z2_talent_01"):
 			var learned: Dictionary = meta_progress_adapter.purchase_tutorial_flag()
 			if not learned.get("ok", false):
 				return learned
@@ -1147,17 +1111,10 @@ func execute_atomic_operation(kind: StringName, payload: Dictionary, operation: 
 		var triggered := Z2Hooks.after_action(context, before["context"], action_id)
 		if not triggered.get("ok", false):
 			result = triggered
-	if not bool(result.get("ok", false)):
-		var nested_message := str(result.get("action_result", {}).get("message", "")) if result.get("action_result") is Dictionary else ""
-		var rejection_message := str(result.get("message", nested_message))
-		if rejection_message.is_empty() and context.last_message != str(before["context"]["data"].get("last_message", "")):
-			rejection_message = context.last_message
-		if not rejection_message.is_empty():
-			# A room resolver's explicit failure must not be replaced by an earlier
-			# speculative "teleported"/"shortcut used" message from the candidate.
-			result["message"] = rejection_message
-			if result.get("action_result") is Dictionary:
-				result["action_result"]["message"] = rejection_message
+	if not bool(result.get("ok", false)) and context.last_message != str(before["context"]["data"].get("last_message", "")):
+		result["message"] = context.last_message
+		if result.get("action_result") is Dictionary:
+			result["action_result"]["message"] = context.last_message
 	if bool(result.get("ok", false)) and context.run_active and (context.hp <= 0 or not _pending_terminal_reason.is_empty()):
 		state_machine.fail_run(context, _pending_terminal_reason if not _pending_terminal_reason.is_empty() else "hp_depleted")
 		# Preserve the complete combat step in the candidate; presentation stops after commit.
@@ -1177,9 +1134,21 @@ func execute_atomic_operation(kind: StringName, payload: Dictionary, operation: 
 	var requested_commands := _pending_commands.duplicate(true)
 	var after := capture_authoritative_state()
 	var preview := bool(payload.get("preview", false))
-	var keep_combat_candidate: bool = (
-		kind == &"combat_fixed_step" and bool(result.get("ok", false)) and durability and not preview
-		and context.run_active and before["run_id"] == after["run_id"]
+	var room_crossing: bool = kind == &"attempt_room_transition" and result.get("status", &"") == &"moved"
+	var field_axe_contact: bool = (
+		background_axe_checkpoints and kind == &"field_attack" and payload.get("weapon", &"") == &"axe"
+		and not result.get("hit_breakable_ids", []).is_empty()
+	)
+	# A resolved extraction uses the same synchronous atomic writer as a landed
+	# hit. Avoid copying the complete result into an intermediate plan twice.
+	var live_step: bool = context.run_active and (
+		kind == &"combat_fixed_step" or (background_room_checkpoints and room_crossing) or field_axe_contact
+	)
+	var extraction: bool = kind == &"confirm_extract" and before.context.data.run_active and not context.run_active and context.extracted
+	var keep_candidate: bool = (
+		(live_step or extraction)
+		and bool(result.get("ok", false)) and durability and not preview
+		and before["run_id"] == after["run_id"]
 		and not checkpoint_writer.is_valid() and checkpoint_service != null
 		and checkpoint_service.get_script() == CheckpointServiceScript
 		and checkpoint_service.save_adapter.get_script() == CheckpointServiceScript.SaveAdapterScript
@@ -1187,7 +1156,7 @@ func execute_atomic_operation(kind: StringName, payload: Dictionary, operation: 
 	_planning_action = false
 	_active_action_id = ""
 	_pending_terminal_reason = ""
-	if not keep_combat_candidate:
+	if not keep_candidate:
 		install_authoritative_state(before)
 		command_bus.set_block_signals(was_blocking)
 	if not bool(result.get("ok", false)):
@@ -1206,13 +1175,19 @@ func execute_atomic_operation(kind: StringName, payload: Dictionary, operation: 
 		# just after a room entry, hit, or explicitly saved action.
 		after["checkpoint_elapsed"] = 0.0
 	var committed: Dictionary
-	if keep_combat_candidate:
-		if background_axe_checkpoints and _has_landed_axe(result.get("facts", [])):
-			if _start_combat_save(before, after, result, action_id, fingerprint, change_scope, requested_commands):
+	if keep_candidate:
+		var fingerprint := StateSnapshotScript.fingerprint({"kind": kind, "payload": identity_payload})
+		var publish_scope := change_scope if change_scope != &"" else (&"all" if room_crossing else &"combat")
+		var facts: Array = result.get("facts", [])
+		var combat_step := kind == &"combat_fixed_step"
+		var entry_checkpoint := background_room_checkpoints and combat_step and int(payload.get("combat_tick", 0)) == 1
+		var damage_feedback := background_damage_checkpoints and combat_step and _has_player_damage(facts)
+		if room_crossing or entry_checkpoint or field_axe_contact or damage_feedback or (background_axe_checkpoints and _has_landed_axe(facts)):
+			if _start_combat_save(before, after, result, action_id, fingerprint, publish_scope, requested_commands):
 				install_authoritative_state(before, after)
 				command_bus.set_block_signals(was_blocking)
 				return _combat_save_pending()
-		committed = _commit_live_combat_candidate(after, result, action_id, fingerprint)
+		committed = _commit_live_candidate(after, result, action_id, fingerprint)
 	else:
 		var planned := ActionTransactionScript.plan(before, {
 			"kind": kind, "action_id": action_id, "payload": identity_payload,
@@ -1231,9 +1206,6 @@ func execute_atomic_operation(kind: StringName, payload: Dictionary, operation: 
 		_publish_command_requests(requested_commands)
 		return committed
 	command_bus.set_block_signals(was_blocking)
-	var learning := _settle_committed_teaching_flag()
-	if not learning.get("ok", false):
-		return _storage_error(learning)
 	_publish_command_requests(requested_commands)
 	if durability and kind != &"checkpoint":
 		command_bus._emit_state(change_scope if change_scope != &"" else (&"combat" if kind in [&"combat_fixed_step", &"idle_time", &"combat_hit"] else &"all"))
@@ -1243,16 +1215,16 @@ func execute_atomic_operation(kind: StringName, payload: Dictionary, operation: 
 	return committed
 
 
-func _commit_live_combat_candidate(
+func _commit_live_candidate(
 	candidate: Dictionary, result: Dictionary, action_id: String, fingerprint: String
 ) -> Dictionary:
 	# The default writer is synchronous and has no game callbacks. Keep the
 	# speculative state installed with signals blocked until its snapshot is
 	# validated and saved. The caller restores the complete pre-step state on error.
 	var committed := _prepare_combat_receipt(candidate, result, action_id, fingerprint)
-	var encoded := StateSnapshotScript.pack_checkpoint(candidate)
+	var encoded := StateSnapshotScript.pack_runtime_checkpoint(candidate)
 	if encoded.is_empty():
-		return _atomic_error("invalid_candidate_state")
+		return {"ok": false, "reason": "checkpoint_encoding_failed", "status": &"save_failed"}
 	var saved := _persist_checkpoint(candidate, encoded)
 	if not bool(saved.get("ok", false)):
 		return {"ok": false, "reason": str(saved.get("reason", saved.get("error", "checkpoint_save_failed"))),
@@ -1270,6 +1242,13 @@ func _prepare_combat_receipt(candidate: Dictionary, result: Dictionary, action_i
 	committed["action_id"] = action_id
 	candidate["receipts"][action_id] = {"fingerprint": fingerprint, "result": committed.duplicate(true)}
 	return committed
+
+
+func _has_player_damage(facts: Array) -> bool:
+	for fact: Dictionary in facts:
+		if fact.get("event_type") == &"player_damaged":
+			return true
+	return false
 
 
 func _has_landed_axe(facts: Array) -> bool:
@@ -1319,13 +1298,8 @@ func _start_combat_save(
 	var committed := _prepare_combat_receipt(candidate, result, action_id, fingerprint)
 	# The worker receives only detached data. It never accesses game objects or
 	# the live save adapters, and uses the same validated atomic writer.
-	var profile := {
-		"id": meta_progress_adapter.active_profile_id,
-		"path": meta_progress_adapter.active_meta_progress_path,
-		"data": meta_progress_adapter.data.duplicate(true),
-	}
-	var thread := Thread.new()
-	if thread.start(_write_combat_save.bind(candidate, _checkpoint_header(candidate), profile)) != OK:
+	var thread := _launch_checkpoint_writer(candidate)
+	if thread == null:
 		return false
 	_pending_combat_save = {
 		"before": before, "candidate": candidate, "result": committed, "scope": change_scope, "commands": requested_commands,
@@ -1334,10 +1308,20 @@ func _start_combat_save(
 	return true
 
 
+func _launch_checkpoint_writer(candidate: Dictionary) -> Thread:
+	var profile := {
+		"id": meta_progress_adapter.active_profile_id,
+		"path": meta_progress_adapter.active_meta_progress_path,
+		"data": meta_progress_adapter.data.duplicate(true),
+	}
+	var thread := Thread.new()
+	return thread if thread.start(_write_combat_save.bind(candidate, _checkpoint_header(candidate), profile)) == OK else null
+
+
 static func _write_combat_save(candidate: Dictionary, checkpoint: Dictionary, profile: Dictionary) -> Dictionary:
 	var encoded := StateSnapshotScript.pack_checkpoint(candidate)
 	if encoded.is_empty():
-		return {"ok": false, "reason": "invalid_candidate_state"}
+		return {"ok": false, "reason": "checkpoint_encoding_failed"}
 	checkpoint["state"] = encoded
 	var meta := MetaProgressAdapter.new()
 	meta.active_profile_id = profile["id"]
@@ -1378,18 +1362,6 @@ func finish_pending_combat_save(wait := false, publish := true) -> Dictionary:
 		command_bus._emit_state(pending["scope"] if pending["scope"] != &"" else &"combat")
 	return pending["result"]
 
-# The committed room checkpoint is the durable intent. If the second write
-# fails or the process exits between writes, restore/retry settles it once.
-func _settle_committed_teaching_flag() -> Dictionary:
-	if context.mode != &"tutorial" or not context.profile_fields.get("tutorial_chest_learning", false) or not context.profile_fields.get("flag_unlocked", false):
-		return {"ok": true}
-	if meta_progress_adapter == null:
-		return _atomic_error("meta_progress_adapter_missing")
-	if meta_progress_adapter.data.get("talent_flags", []).has("z2_talent_01"):
-		return {"ok": true}
-	return meta_progress_adapter.purchase_tutorial_flag()
-
-
 func retry_persistence() -> Dictionary:
 	if persistence_error.is_empty():
 		return {"ok": true, "status": &"ready"}
@@ -1403,9 +1375,7 @@ func retry_persistence() -> Dictionary:
 	else:
 		result = {"ok": true}
 	if bool(result.get("ok", false)):
-		result = _settle_committed_teaching_flag()
-		if result.get("ok", false):
-			persistence_error.clear()
+		persistence_error.clear()
 	return result
 
 func initialize_z2_session(manager) -> Dictionary:
@@ -1452,10 +1422,7 @@ func _restore_durable_checkpoint(force_install: bool) -> Dictionary:
 		return loaded
 	var checkpoint: Dictionary = loaded["snapshot"]
 	var checkpoint_hash := str(checkpoint.get("content_hash", ""))
-	if checkpoint_hash != _content_hash and (
-		str(checkpoint.get("content_version", "")) != Z2_CONTENT_VERSION
-		or checkpoint_hash not in Z2_COMPATIBLE_CHECKPOINT_HASHES
-	):
+	if checkpoint_hash != _content_hash and checkpoint_hash not in Z2_COMPATIBLE_CHECKPOINT_HASHES:
 		return _storage_error(_atomic_error("checkpoint_content_mismatch"))
 	# Validate even at the same revision. Retain unsaved motion when the primary
 	# is valid and current; a recovered backup must install before repair.
@@ -1463,20 +1430,12 @@ func _restore_durable_checkpoint(force_install: bool) -> Dictionary:
 	var restored := restore_checkpoint_state(checkpoint["state"], checkpoint, install)
 	if not bool(restored.get("ok", false)):
 		return _storage_error(restored)
-	if install:
-		# Only presentation metadata is normalized after full original validation.
-		# Keep all receipts/resources/history and write the current identity on
-		# the next ordinary durable action; never rewrite the old admission.
-		context.tutorial_popup = TutorialServiceScript.normalized_popup(context.tutorial_popup)
 	if str(loaded.get("status", "")) == "recovered_backup":
 		var recovered: Dictionary = checkpoint_service.confirm_checkpoint_recovery(int(loaded["generation"]), str(loaded["snapshot_hash"]))
 		if not bool(recovered.get("ok", false)):
 			return _storage_error(recovered)
 	if not bool(loaded.get("can_simulate", false)):
 		return _storage_error(_atomic_error("admission_not_active"))
-	var learning := _settle_committed_teaching_flag()
-	if not learning.get("ok", false):
-		return _storage_error(learning)
 	if not context.run_active and not context.result_snapshot.is_empty():
 		_on_terminal_result_available(context.result_snapshot)
 	return {"ok": true, "status": "restored", "run_id": str(context.run_id), "revision": transaction_revision}
@@ -1486,6 +1445,8 @@ func _storage_error(result: Dictionary) -> Dictionary:
 	return result
 
 func save_current_checkpoint() -> Dictionary:
+	if not finish_walking_checkpoint(true):
+		return persistence_error.duplicate(true)
 	if has_pending_combat_save():
 		return finish_pending_combat_save(true)
 	if not context.run_started or checkpoint_service == null:
@@ -1525,7 +1486,7 @@ func sync_room_transition(direction: Vector2i, preferred_entry: Vector2 = Vector
 			landing = Vector2(0.5, floor_rect.position.y if direction.y > 0 else floor_rect.end.y)
 	landing = landing.clamp(floor_rect.position, floor_rect.end)
 	var event_type := EventService.get_event_type(context, context.get_current_pos()) if context.current_room_type == &"Event" else &""
-	var solids := G41WorldObjectProjection.room_solid_rects(context.current_room_type, event_type, Z1EventCatalog.number(event_type) > 0)
+	var solids := G41WorldObjectProjection.room_solid_rects(context.current_room_type, event_type)
 	for point: Vector2 in [landing, Vector2(0.50, 0.72), Vector2(0.50, 0.28), Vector2(0.28, 0.72), Vector2(0.72, 0.72)]:
 		if not solids.any(func(rect: Rect2) -> bool: return rect.grow(G41RuntimeLayout.PLAYER_BODY_RADIUS).has_point(point)):
 			landing = point
@@ -1632,6 +1593,26 @@ func advance_idle_frame(delta: float) -> Dictionary:
 		return {"ok": false, "reason": "simulation_blocked"}
 	if not is_finite(delta) or delta < 0.0:
 		return _atomic_error("invalid_simulation_time")
+	if _can_checkpoint_walking_in_background():
+		var elapsed := _idle_accumulator + minf(delta, 0.25)
+		var ticks := floori((elapsed + 0.000000001) * 60.0)
+		var next_checkpoint := _checkpoint_elapsed + ticks / 60.0
+		if _walking_checkpoint_thread == null and next_checkpoint >= 1.0:
+			var snapshot := capture_authoritative_state()
+			snapshot["revision"] = transaction_revision + 1
+			snapshot["checkpoint_elapsed"] = 0.0
+			# This is a snapshot of the completed frame, before the next clock
+			# ticks. No gameplay action needs to wait for a walking checkpoint.
+			_walking_checkpoint_thread = _launch_checkpoint_writer(snapshot)
+			if _walking_checkpoint_thread != null:
+				_walking_checkpoint_revision = snapshot["revision"]
+				_checkpoint_elapsed = 0.0
+		if _walking_checkpoint_thread != null or next_checkpoint < 1.0:
+			for i in ticks:
+				in_run_runtime.advance_field_reload(1.0 / 60.0)
+			_checkpoint_elapsed += ticks / 60.0
+			_idle_accumulator = maxf(0.0, elapsed - ticks / 60.0)
+			return {"ok": true, "durability_required": false}
 	return execute_atomic_operation(&"idle_time", {"durability_required": false}, func() -> Dictionary:
 		_idle_accumulator += minf(delta, 0.25)
 		var durable := false
@@ -1648,6 +1629,41 @@ func advance_idle_frame(delta: float) -> Dictionary:
 				break
 		return {"ok": true, "durability_required": durable}
 	)
+
+func _can_checkpoint_walking_in_background() -> bool:
+	if not background_room_checkpoints or has_pending_combat_save() or checkpoint_writer.is_valid():
+		return false
+	if checkpoint_service == null or checkpoint_service.get_script() != CheckpointServiceScript:
+		return false
+	if checkpoint_service.save_adapter.get_script() != CheckpointServiceScript.SaveAdapterScript:
+		return false
+	if context.hp <= 0 or not context.temporary_statuses.is_empty():
+		return false
+	var admission: Dictionary = meta_progress_adapter.data.get("admission", {})
+	if admission.get("phase") != "active" or admission.get("run_id") != context.run_id or not meta_progress_adapter.can_write_persistence():
+		return false
+	if not Z2Hooks.applies_to(context):
+		return true
+	var room: String = context.cell_key(context.get_current_pos())
+	var search: Dictionary = context.z1_event_flags.get("z2_search", {})
+	return (
+		(not search.get("rooms", {}).has(room) or context.searched_cells.has(room))
+		and int(context.z1_event_flags.get("z2_income_cursor", 0)) == context.asset_ledger.settlement_log.size()
+	)
+
+
+func finish_walking_checkpoint(wait := false) -> bool:
+	if _walking_checkpoint_thread == null or (not wait and _walking_checkpoint_thread.is_alive()):
+		return true
+	var saved: Dictionary = _walking_checkpoint_thread.wait_to_finish()
+	_walking_checkpoint_thread = null
+	if bool(saved.get("ok", false)):
+		transaction_revision = _walking_checkpoint_revision
+	else:
+		persistence_error = {"ok": false, "status": &"save_failed", "reason": str(saved.get("reason", saved.get("error", "checkpoint_save_failed"))), "storage_error": saved}
+	_walking_checkpoint_revision = -1
+	return bool(saved.get("ok", false))
+
 
 func apply_combat_hit(packet: Dictionary) -> Dictionary:
 	if not _planning_action:

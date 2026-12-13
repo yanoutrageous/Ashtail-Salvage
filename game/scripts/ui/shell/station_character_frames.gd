@@ -1,6 +1,7 @@
 extends RefCounted
 ## UI renders of the game's voxel rig, indexed by the existing portrait clips.
 
+const Arsenal := preload("res://scripts/gameplay/combat/field_weapons.gd")
 const FRONT_ATLAS := preload("res://assets/ui/station/graytail_voxel_front.png")
 const DEPLOY_ATLAS := preload("res://assets/ui/station/graytail_voxel_deploy.png")
 const FRONT_IDLE_ATLAS := preload("res://assets/ui/station/graytail_voxel_idle_front.png")
@@ -9,48 +10,39 @@ const KEY_PREFIX := "main_menu.scene.character."
 const CELL := Vector2i(384, 448)
 const COLUMNS := 4
 const CLIP_START := {&"idle": 0, &"focus": 7, &"walk_dungeon": 10}
-const IDLE_FRAME_COUNT := 28
-const REST := [21, 22, 23, 24, 25, 26, 27]
-const SCAN := [0, 1, 2, 3, 4, 5, 6]
-const NOD := [7, 8, 9, 10, 11, 12, 13]
-const CHECK_GLOVE := [14, 15, 16, 17, 18, 19, 20]
-const IDLE_TIMELINE := [
-	{"clip": REST, "seconds": 2.8},
-	{"clip": SCAN, "seconds": 1.26},
-	{"clip": REST, "seconds": 2.8},
-	{"clip": NOD, "seconds": 0.98},
-	{"clip": REST, "seconds": 2.8},
-	{"clip": CHECK_GLOVE, "seconds": 1.4},
-	{"clip": REST, "seconds": 2.8},
-]
-const IDLE_CYCLE_SECONDS := 14.84
+const IDLE_FRAME_COUNT := 72
+const IDLE_COLUMNS := 8
+const IDLE_FPS := 18.0
 
+static func equipped_weapon(snapshot: Dictionary) -> StringName:
+	var id := StringName(snapshot.get("meta_progress_summary",{}).get("departure_weapon","axe"))
+	if snapshot.get("run_active",false):
+		id = StringName(snapshot.get("combat_runtime",{}).get("field_weapons",{}).get("selected",id))
+	return Arsenal.visual_id(id) if Arsenal.valid_weapon(id) else Arsenal.AXE
 
-static func lobby_frames(is_front: bool) -> Array[Texture2D]:
+static func weapon_atlas(base: Texture2D, weapon: StringName) -> Texture2D:
+	if weapon == &"axe": return base
+	return load(base.resource_path.get_basename()+"_"+String(weapon)+".png") as Texture2D
+
+static func lobby_frames(is_front: bool, weapon: StringName = &"axe") -> Array[Texture2D]:
 	var atlas := FRONT_IDLE_ATLAS if is_front else DEPLOY_IDLE_ATLAS
+	atlas = weapon_atlas(atlas,weapon)
 	var result: Array[Texture2D] = []
 	for index in range(IDLE_FRAME_COUNT):
-		result.append(_atlas_region(atlas, index))
+		result.append(_atlas_region(atlas, index, IDLE_COLUMNS))
 	return result
 
 
 static func lobby_frame_index(elapsed: float) -> int:
-	var time := fposmod(elapsed, IDLE_CYCLE_SECONDS)
-	for beat: Dictionary in IDLE_TIMELINE:
-		var seconds := float(beat["seconds"])
-		if time < seconds:
-			var frames: Array = beat["clip"]
-			return frames[mini(int(time / seconds * frames.size()), frames.size() - 1)]
-		time -= seconds
-	return int(REST[0])
+	return floori(fposmod(elapsed * IDLE_FPS, float(IDLE_FRAME_COUNT)))
 
 
-static func front_frame(visual_key: StringName) -> Texture2D:
-	return _frame(FRONT_ATLAS, visual_key)
+static func front_frame(visual_key: StringName, weapon: StringName = &"axe") -> Texture2D:
+	return _frame(weapon_atlas(FRONT_ATLAS,weapon), visual_key)
 
 
-static func deploy_frame(visual_key: StringName) -> Texture2D:
-	return _frame(DEPLOY_ATLAS, visual_key)
+static func deploy_frame(visual_key: StringName, weapon: StringName = &"axe") -> Texture2D:
+	return _frame(weapon_atlas(DEPLOY_ATLAS,weapon), visual_key)
 
 
 static func _frame(atlas: Texture2D, visual_key: StringName) -> Texture2D:
@@ -65,9 +57,9 @@ static func _frame(atlas: Texture2D, visual_key: StringName) -> Texture2D:
 	return _atlas_region(atlas, index)
 
 
-static func _atlas_region(atlas: Texture2D, index: int) -> Texture2D:
+static func _atlas_region(atlas: Texture2D, index: int, columns := COLUMNS) -> Texture2D:
 	@warning_ignore("integer_division")
-	var offset := Vector2i(index % COLUMNS, index / COLUMNS) * CELL
+	var offset := Vector2i(index % columns, index / columns) * CELL
 	if index < 0 or offset.y + CELL.y > atlas.get_height():
 		return null
 	var frame := AtlasTexture.new()

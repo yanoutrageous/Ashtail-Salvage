@@ -73,7 +73,7 @@ static func apply_effect(context: RunContext, effect: Dictionary) -> Dictionary:
 		EFFECT_PICKUP_GROUND_ITEM:
 			result = _with_effect_type(context.asset_ledger.pickup_ground_item(String(payload.get("instance_id", "")), payload.get("room_pos", context.get_current_pos())), effect_type)
 		EFFECT_DROP_INVENTORY_ITEM:
-			result = _with_effect_type(context.asset_ledger.drop_inventory_item(String(payload.get("instance_id", "")), payload.get("room_pos", context.get_current_pos())), effect_type)
+			result = _with_effect_type(context.asset_ledger.drop_inventory_item(String(payload.get("instance_id", "")), payload.get("room_pos", context.get_current_pos()), payload.get("floor_origin", Vector2(-1, -1))), effect_type)
 		EFFECT_REPLACE_GROUND_ITEM:
 			result = _with_effect_type(context.asset_ledger.replace_ground_item_with_inventory_item(String(payload.get("ground_instance_id", payload.get("instance_id", ""))), String(payload.get("drop_instance_id", "")), payload.get("room_pos", context.get_current_pos())), effect_type)
 		EFFECT_CONSUME_INVENTORY_ITEM:
@@ -149,7 +149,7 @@ static func _record_events_for_effect(context: RunContext, effect: Dictionary, e
 			context.record_event(RunEventLog.EVENT_ITEM_PICKED_UP, command_id, actor_id, source, {"item": _dictionary_from_variant(result.get("item", {})), "dropped_item": _dictionary_from_variant(result.get("dropped_item", {})), "replacement": true})
 		EFFECT_SETTLE_SUCCESS, EFFECT_SETTLE_FAILURE, EFFECT_SETTLE_ABANDON:
 			if bool(result.get("finalized", false)):
-				context.record_event(RunEventLog.EVENT_SETTLEMENT_COMPLETED, command_id, actor_id, source, {"outcome": result.get("outcome", ""), "settlement": result.duplicate(true)})
+				context.record_event(RunEventLog.EVENT_SETTLEMENT_COMPLETED, command_id, actor_id, source, {"outcome": result.get("outcome", ""), "settlement": result})
 
 
 static func _asset_summary(context: RunContext) -> Dictionary:

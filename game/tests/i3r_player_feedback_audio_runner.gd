@@ -9,7 +9,7 @@ const PASS_MARKER := "I3R_PLAYER_FEEDBACK_AUDIO=PASS"
 const FAIL_MARKER := "I3R_PLAYER_FEEDBACK_AUDIO=FAIL"
 const TEST_PATH := "user://i3r_tests/player_feedback_settings.cfg"
 const SCHEMA_TWO_PATH := "user://i3r_tests/player_feedback_schema_two.cfg"
-const REGISTRY_PATH := "res://../../docs/00_governance/I3R_UE_GENERATED_SFX_IMPORT_REGISTRY.csv"
+const REGISTRY_PATH := "res://../docs/I3R_UE_GENERATED_SFX_IMPORT_REGISTRY.csv"
 const MANIFEST_PATH := "res://data/assets/asset_manifest.csv"
 const REDUCE_MOTION_KEY := "accessibility/reduce_motion"
 const HAPTICS_KEY := "accessibility/haptics_enabled"
@@ -299,6 +299,18 @@ func _check_run_scene_feedback_bridge() -> void:
 	run_scene.call("_route_combat_domain_feedback", combat_snapshot)
 	_require_equal((service.history() as Array).size(), 4, "production combat recent-event replay was not suppressed")
 
+	# A final hit may be installed by the asynchronous writer just as
+	# sync_room drops the completed simulation (and its seed).
+	var last_hit := {"event_type": &"player_attack_resolved", "event_index": 10, "hit_count": 1, "encounter_id": "room_2_3/a"}
+	var defeated := {"event_type": &"enemy_defeated", "event_index": 11, "enemy_id": "enemy_1", "encounter_id": "room_2_3/a"}
+	combat_snapshot.recent_events = [last_hit, defeated]
+	run_scene.call("_route_combat_domain_feedback", combat_snapshot)
+	combat_snapshot.erase("seed")
+	run_scene.call("_route_combat_domain_feedback", combat_snapshot)
+	_require_equal(_history_cues(service.history()).slice(4), [&"hit", &"enemy_death"], "finished combat must not replay after the seed goes away")
+	last_hit.encounter_id = "room_2_3/b"
+	run_scene.call("_route_combat_domain_feedback", combat_snapshot)
+	_require_equal((service.history() as Array).size(), 7, "new encounter may reuse an event number")
 	run_scene.call("_apply_room_entry_result", {
 		"room_entry_result": {
 			"room_type": &"Mine",
@@ -321,6 +333,19 @@ func _check_run_scene_feedback_bridge() -> void:
 	)
 	history = service.history()
 	_require_equal(StringName((history[history.size() - 1] as Dictionary).get("cue_id", &"")), &"ui_reject", "production command reject bridge cue")
+	service.clear_history_and_deduplication()
+	for kind in [&"rifle", &"scattergun"]:
+		var shot := {"weapon": kind, "attack_id": str(kind)}
+		var result := {"ok": true, "status": &"field_attack", "field_attack": shot}
+		run_scene.call("_show_command_feedback", result)
+		run_scene.call("_show_command_feedback", result)
+		var report: Dictionary = service.history().back()
+		var file := "snap.wav" if kind == &"rifle" else "chord.wav"
+		_require(report.cue_id == &"attack" and str(report.path).ends_with(file), "field attack used the wrong sound for " + str(kind))
+		_require(ResourceLoader.exists(report.path), "missing attack variant")
+	_require_equal(_history_cues(service.history()), [&"attack", &"attack"], "field attack replay emitted twice")
+	run_scene.call("_show_command_feedback", {"ok": false, "status": &"blocked", "field_attack": {"weapon": &"rifle"}})
+	_require(service.history().back().cue_id == &"ui_reject", "a failed action must not play the attack cue")
 	run_scene.queue_free()
 	await process_frame
 	await process_frame

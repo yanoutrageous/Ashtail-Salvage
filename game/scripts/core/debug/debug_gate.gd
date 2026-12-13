@@ -9,8 +9,8 @@ const DEBUG_SOURCES := ["debug", "debug_panel", "m1_debug_panel"]
 static func is_debug_tools_enabled() -> bool:
 	if not OS.is_debug_build():
 		return false
-	if OS.has_feature("editor"):
-		return true
+	# The bundled editor binary also runs the portable player. Require the
+	# existing explicit project toggle for the isolated test room.
 	return bool(ProjectSettings.get_setting(ENABLE_SETTING, false))
 
 

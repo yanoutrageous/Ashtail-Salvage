@@ -4,8 +4,7 @@ class_name TutorialMapCatalog
 const SupplyCatalog := preload("res://scripts/core/content/z1_supply_catalog.gd")
 const MAP_ID := "tutorial_5x5"
 const FIXED_SEED := 777
-const EVENT_ROOMS := {Vector2i(0, 1): "information", Vector2i(0, 3): "first_aid",
-	Vector2i(2, 4): "relief", Vector2i(3, 4): "recycle"}
+const FIRST_RECOVERY_ORIGIN := &"first_recovery_drill"
 
 
 static func definition() -> Dictionary:
@@ -65,14 +64,7 @@ static func runtime_config(run_start_config: Dictionary = {}) -> Dictionary:
 	teaching_profile["failure_salvage_capacity"] = SupplyCatalog.BASE_FAILURE_SALVAGE_CAPACITY
 	teaching_profile["consumable_weight_reduce"] = 0
 	sanitized_start["profile_fields"] = teaching_profile
-	var layout := manual_map()
-	var guidance := triggers()
-	# Pre-Z2 callers still use the four legacy services selected by position.
-	if teaching_profile.get("ruleset_id") != "z2":
-		layout["events"] = [Vector2i(0, 3), Vector2i(1, 2), Vector2i(2, 1), Vector2i(3, 0)]
-		for key: String in ["1,2", "2,1", "3,0"]:
-			guidance[key] = &"event_rule"
-	return {
+	var config := {
 		"id": StringName(MAP_ID),
 		"mode": &"tutorial",
 		"map_config_id": MAP_ID,
@@ -109,17 +101,44 @@ static func runtime_config(run_start_config: Dictionary = {}) -> Dictionary:
 		"apply_meta_progress": false,
 		"allow_warehouse_rewards": false,
 		"allow_failure_rewards": false,
-		"manual_map": layout,
-		"tutorial_triggers": guidance,
+		"manual_map": manual_map(),
+		"tutorial_triggers": triggers(),
 		"run_start_config": sanitized_start,
 	}
+
+
+	if StringName(run_start_config.get("run_origin", &"")) == FIRST_RECOVERY_ORIGIN:
+		config.merge({
+			"width": 3,
+			"height": 2,
+			"mine_count": 1,
+			"event_room_count": 0,
+			"monster_room_count": 1,
+			"chest_room_count": 1,
+			"manual_map": {
+				"spawn": Vector2i(0, 0),
+				"mines": [Vector2i(0, 1)],
+				"monsters": [Vector2i(1, 1)],
+				"chests": [Vector2i(2, 0)],
+				"exits": [{"pos": Vector2i(2, 1), "exit_id": &"tutorial_exit", "random_exit": false}],
+			},
+			"tutorial_triggers": {
+				"0,0": &"spawn_intro",
+				"1,0": &"number_rule",
+				"0,1": &"mine_rule",
+				"2,0": &"chest_rule",
+				"1,1": &"monster_rule",
+				"2,1": &"exit_goal",
+			},
+		}, true)
+	return config
 
 
 static func manual_map() -> Dictionary:
 	return {
 		"spawn": Vector2i(0, 0),
 		"mines": [Vector2i(0, 2), Vector2i(1, 1), Vector2i(2, 0), Vector2i(3, 3)],
-		"events": EVENT_ROOMS.keys(),
+		"events": [Vector2i(0, 3), Vector2i(1, 2), Vector2i(2, 1), Vector2i(3, 0)],
 		"monsters": [Vector2i(0, 4), Vector2i(1, 3), Vector2i(2, 2), Vector2i(3, 1), Vector2i(4, 0)],
 		"chests": [Vector2i(1, 4), Vector2i(2, 3), Vector2i(3, 2), Vector2i(4, 1)],
 		"exits": [{"pos": Vector2i(4, 4), "exit_id": &"tutorial_exit", "random_exit": false}],
@@ -135,6 +154,9 @@ static func triggers() -> Dictionary:
 		"1,1": &"mine_rule",
 		"2,0": &"mine_rule",
 		"0,3": &"event_rule",
+		"1,2": &"event_rule",
+		"2,1": &"event_rule",
+		"3,0": &"event_rule",
 		"0,4": &"monster_rule",
 		"1,3": &"monster_rule",
 		"2,2": &"monster_rule",

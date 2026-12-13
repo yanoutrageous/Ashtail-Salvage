@@ -95,6 +95,7 @@ func _test_transition_disk_boundaries() -> void:
 	await _test_shortcut_transition_checkpoint(&"interact_current_room")
 	await _test_shortcut_transition_checkpoint(&"interact_current_room", false, &"Normal")
 	await _test_shortcut_transition_checkpoint(&"select_event_option", true, &"Normal")
+	await _test_shortcut_transition_checkpoint(&"select_event_option", true, &"Normal", "5640191c4a108b50663a9445bd93759a02067735d331ea49631e7184c81f5633")
 	await _test_shortcut_transition_checkpoint(&"select_event_option", true, &"Monster")
 	await _test_flee_position_handoff()
 	await _test_axe_hit_disk_rollback()
@@ -415,14 +416,27 @@ func _test_first_transition_checkpoint(target_type: StringName, direction: Vecto
 	_discard_transition_scene(main)
 
 
-func _test_shortcut_transition_checkpoint(command: StringName, via_ui: bool = false, target_type: StringName = &"Monster") -> void:
+func _test_shortcut_transition_checkpoint(command: StringName, via_ui: bool = false, target_type: StringName = &"Monster", source_build: String = "") -> void:
 	var label := String(command) + ("_ui_" if via_ui else "_") + String(target_type)
+	if not source_build.is_empty():
+		label += "_previous_build"
 	_new_transition_profile(label)
 	var main := await _open_transition_scene()
 	var scene = main.get_node("RunScene")
 	_prepare_transition_scene(scene, &"Event", &"Normal", Vector2i.RIGHT)
 	var runtime = scene.runtime_controller
 	var context = runtime.context
+	if not source_build.is_empty():
+		# Write through the real checkpoint service with the source build identity.
+		runtime._content_hash = source_build
+		context.hp = 43
+		scene.in_run_runtime.field_weapons.selected = &"rifle"
+		scene.in_run_runtime.field_weapons.magazines["rifle"] = 2
+		scene.in_run_runtime.field_weapons.reserve = 11
+		context.asset_ledger.create_item_instance(M3RItemUsabilityModel.item_definition("col_01"), &"inventory")
+	var before_hp: int = context.hp
+	var before_inventory: Array = context.asset_ledger.get_items_by_location(&"inventory")
+	var before_weapons: Dictionary = scene.in_run_runtime.field_weapons.duplicate(true)
 	context.z1_event_rooms[context.cell_key(context.get_current_pos())] = {"event_type": &"z1_event_e16"}
 	context.asset_ledger.add_currency(&"black_coin", 100, "shortcut_fixture")
 	context.asset_ledger.sync_compat_fields(context)
@@ -487,6 +501,10 @@ func _test_shortcut_transition_checkpoint(command: StringName, via_ui: bool = fa
 	main = await _open_transition_scene()
 	scene = main.get_node("RunScene")
 	_check(scene.runtime_controller.persistence_error.is_empty() and scene.run_context.get_current_pos() == target and scene.in_run_runtime.export_transaction_state() == bridge_state, label + ": immediate restart restores shortcut destination without a second save")
+	if scene.run_context.run_active:
+		_check(scene.player_controller.get_local_position() == checkpoint.local_position, label + ": player stands at the saved landing")
+		_check(scene.run_context.hp == before_hp and scene.in_run_runtime.field_weapons == before_weapons, label + ": health, weapon and ammunition match departure")
+		_check(scene.run_context.asset_ledger.get_items_by_location(&"inventory") == before_inventory, label + ": same backpack item instances after restart")
 	_discard_transition_scene(main)
 
 

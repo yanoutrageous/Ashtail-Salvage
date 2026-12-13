@@ -200,16 +200,19 @@ static func _detail_text(marker: Dictionary, action: Dictionary) -> String:
 	var room_type := String(marker.get("room_type", "Unknown"))
 	var adjacent := int(marker.get("adjacent_mines", -1))
 	var distance := int(marker.get("distance_to_player", -1))
-	var parts: Array[String] = [
-		"(%d,%d)" % [pos.x, pos.y],
-		_known_state_label(state),
-		_room_type_label(room_type),
-	]
-	if distance >= 0:
-		parts.append("距离 %d" % distance)
-	parts.append("周围雷险 %s" % (str(adjacent) if adjacent >= 0 else "未知"))
+	var parts: Array[String] = ["(%d,%d)" % [pos.x, pos.y]]
+	if room_type not in ["Unknown", "unknown", ""]:
+		parts.append(_room_type_label(room_type))
+	if state == "unknown":
+		parts.append("未探索")
+	elif state in ["cleared", "explored", "scanned"]:
+		parts.append(_known_state_label(state))
+	if distance > 0:
+		parts.append("相距 %d 格" % distance)
+	if adjacent >= 0:
+		parts.append("相邻雷房 %d" % adjacent)
 	if bool(marker.get("flagged", false)):
-		parts.append("已标记")
+		parts.append("已插旗")
 	if not bool(action.get("enabled", false)):
 		var reason := String(action.get("reason", ""))
 		if not reason.is_empty():
@@ -270,7 +273,7 @@ static func _reason_label(reason: String) -> String:
 		"not_fast_return_target":
 			return "仅查看"
 		_:
-			return reason
+			return "暂不可回传"
 
 
 

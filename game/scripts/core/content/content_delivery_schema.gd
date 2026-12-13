@@ -130,7 +130,12 @@ static func default_delivery_roll_preview(seed: int = 0, roll_index: int = 0) ->
 
 
 static func build_content_delivery_preview(pool: Dictionary = {}, context: Dictionary = {}) -> Dictionary:
-	var normalized_pool := normalize_content_pool(pool)
+	return build_content_delivery_preview_normalized(normalize_content_pool(pool), context)
+
+
+## The pool header already has its defaults. Registry summaries can keep the
+## entry overrides compact until a caller explicitly expands them.
+static func build_content_delivery_preview_normalized(normalized_pool: Dictionary, context: Dictionary = {}) -> Dictionary:
 	var delivery_context := _merge(default_content_delivery_context(), context)
 	var result_preview := default_pool_result_preview(str(normalized_pool.get("pool_id", "pool.preview")))
 	result_preview["DeliveryRollPreview"] = default_delivery_roll_preview(int(delivery_context.get("seed", 0)))
@@ -149,11 +154,13 @@ static func build_content_delivery_preview(pool: Dictionary = {}, context: Dicti
 	}
 
 
-static func build_registry_pool_preview(snapshot: Dictionary = {}) -> Dictionary:
+## Registry entries only override identity, kind and tags. normalize_content_pool()
+## restores the shared ContentEntry defaults for callers needing a full preview.
+static func build_registry_pool_preview(snapshot: Dictionary = {}, compact := false) -> Dictionary:
 	var entries: Array = []
-	for content_id in snapshot.keys():
-		var content_def: Dictionary = _dictionary_from(snapshot[content_id])
-		var entry := default_content_entry(str(content_id))
+	for content_id in snapshot:
+		var content_def: Dictionary = snapshot[content_id] if snapshot[content_id] is Dictionary else {}
+		var entry := {"entry_id": str(content_id)} if compact else default_content_entry(str(content_id))
 		entry["content_id"] = str(content_id)
 		entry["content_kind"] = StringName(content_def.get("kind", &"preview"))
 		entry["tags"] = _array_from(content_def.get("tags", []))

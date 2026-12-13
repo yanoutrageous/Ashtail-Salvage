@@ -38,6 +38,12 @@ func _run() -> void:
 		return
 
 	_require(bool(preload("res://tests/z2_legacy_main_fixture.gd").qualify(run_scene).get("ok", false)), "post-tutorial combat fixture did not earn and save qualification")
+	var board := run_scene.find_child("MainMenuEntry_briefing", true, false) as Button
+	if board == null or not board.is_visible_in_tree():
+		_require(false, "dispatch board missing")
+		_finish()
+		return
+	board.grab_focus()
 	await _tap_key(KEY_ENTER)
 	_require(await _wait_screen(&"deploy_shell", 6.0), "real Enter input did not reach the production deploy page")
 	var deploy_page := _deploy_page()
@@ -199,7 +205,7 @@ func _run() -> void:
 	# and active stay fixed; recovery returns movement while retaining the
 	# authored facing until the pose ends.
 	_arrange_single_enemy(simulation, &"bat", Vector2(0.84, 0.20), &"hurt", 50)
-	_place_player(simulation, Vector2(0.20, 0.78), Vector2.RIGHT)
+	_place_player(simulation, Vector2(0.46, 0.76), Vector2.RIGHT)
 	_parse_key(KEY_J, true)
 	_require(
 		await _wait_until(
@@ -481,6 +487,10 @@ func _arrange_single_enemy(simulation, monster_type: StringName, position: Vecto
 		simulation.enemies[enemy_index] = inactive_enemy
 	var enemy: Dictionary = simulation.enemies[0]
 	var definition := MonsterCatalogScript.definition(monster_type)
+	# This fixture uses the catalog melee/chase behaviour. A retained Z1
+	# behaviour ID would keep running the encounter's scripted hazard instead.
+	enemy.erase("behavior_id")
+	simulation.hazards.clear()
 	enemy["monster_type"] = monster_type
 	enemy["pos"] = position
 	enemy["hp"] = hp
@@ -602,9 +612,11 @@ func _set_only_fixed_seed(deploy_page: Control) -> void:
 
 func _transition_room(direction: Vector2i, expected_pos: Vector2i, expected_type: StringName) -> bool:
 	var before := Vector2i(_status().get("position", Vector2i(-1, -1)))
+	# Stay between the corner furnishings and the central prop, then
+	# line up with the real door. Never move through a wall to reach it.
 	if direction.x != 0:
-		await _move_axis(&"y", 0.22)
-		await _move_axis(&"x", 0.82 if direction.x > 0 else 0.18)
+		await _move_axis(&"y", 0.339)
+		await _move_axis(&"x", 0.69 if direction.x > 0 else 0.31)
 		await _move_axis(&"y", 0.50)
 		await _hold_until(
 			KEY_D if direction.x > 0 else KEY_A,
@@ -612,8 +624,8 @@ func _transition_room(direction: Vector2i, expected_pos: Vector2i, expected_type
 			2.5
 		)
 	else:
-		await _move_axis(&"x", 0.22)
-		await _move_axis(&"y", 0.82 if direction.y > 0 else 0.18)
+		await _move_axis(&"x", 0.316)
+		await _move_axis(&"y", 0.68 if direction.y > 0 else 0.32)
 		await _move_axis(&"x", 0.50)
 		await _hold_until(
 			KEY_S if direction.y > 0 else KEY_W,

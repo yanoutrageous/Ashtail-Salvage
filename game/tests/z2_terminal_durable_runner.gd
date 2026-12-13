@@ -342,11 +342,28 @@ func _assert_final(evidence: Dictionary, terminal: Dictionary) -> void:
 	var black := int(evidence.black)
 	var expected_gold := safe + black - 16 if ending == "success" else safe
 	_check(int(settlement.get("long_term_gold_gained", -1)) == expected_gold, "safe survives all endings; successful pawn costs16 once")
-	_check(int(meta.data.gold) == int(evidence.before_meta.gold) + expected_gold, "Meta gold credited exactly once")
+	# This fixture admits the supply contract and extracts several non-consumables.
+	# Its award is credited in progression, separately from the currency ledger.
+	var contract: Dictionary = M7ContentCatalog.commission_offer_candidates("classic_7x7_simple", 0, 3)[0]
+	_check(terminal.run_start_config.selected_objective_id == contract.id, "admitted supply contract persisted")
+	var reward: Dictionary = contract.reward if ending == "success" else {}
+	var credited_gold := expected_gold + int(reward.get("gold", 0))
+	_check(int(meta.data.gold) == int(evidence.before_meta.gold) + credited_gold, "Meta gold including earned commission credited exactly once")
 	var growth: Dictionary = settlement.get("z2_growth", {})
 	var delta := int(growth.get("experience", growth.get("exp", -1)))
 	_check(delta > 0, "real event journal yields nonzero XP")
-	_check(int(meta.data.profile_exp) == int(evidence.before_meta.profile_exp) + delta, "Meta XP credited exactly once")
+	var credited_xp := delta + int(reward.get("exp", 0))
+	_check(int(meta.data.profile_exp) == int(evidence.before_meta.profile_exp) + credited_xp, "Meta XP including earned commission credited exactly once")
+	var receipt: Dictionary = meta.data.run_receipts.get(str(evidence.run_id), {}).get("result", {})
+	var display := terminal.duplicate(true)
+	display["meta_progress_commit"] = receipt
+	display["persistence_state"] = &"committed"
+	var view := ResultPresentationModel.build(display)
+	_check(int(view.currency_metrics[2].value) == credited_gold, "receipt total in the result panel matches credited gold")
+	_check(view.career_xp_text.contains("+%d" % credited_xp), "receipt XP displayed exactly once")
+	if ending == "success":
+		display["persistence_state"] = &"save_failed"
+		_check(int(ResultPresentationModel.build(display).currency_metrics[2].value) == expected_gold, "pending save does not include a commission receipt")
 	_check(int(meta.data.run_count) == int(evidence.before_meta.run_count) + 1, "one terminal increments run count once")
 	_check(meta.data.get("run_receipts", {}).has(str(evidence.run_id)) and meta.data.get("admission", {}).is_empty(), "receipt atomically releases admission")
 	_check(not FileAccess.file_exists(r.checkpoint_service.checkpoint_path) and not FileAccess.file_exists(r.checkpoint_service.checkpoint_path + SaveAdapter.LAST_VALID_BACKUP_SUFFIX), "settled checkpoint and backup cleaned")

@@ -81,60 +81,43 @@ func _check_read_only_descriptors() -> void:
 
 
 func _check_quick_bag(surface: RunSurface, profile: Dictionary) -> void:
-	for item_count in [0, 1, 4, 5, 8]:
-		var items := _sample_items(item_count)
-		surface.apply_surface_model(_surface_model(profile, items, 5, 0, 2))
+	var bag := surface.action_buttons[&"inventory"] as Button
+	var first_rect := Rect2()
+	for count in [0, 1, 4, 5, 8]:
+		surface.apply_surface_model(_surface_model(profile, _sample_items(count), 5, 0, 2))
 		await _frames(2)
-		var buttons := _active_backpack_buttons(surface.backpack_strip)
-		_check(buttons.size() == item_count, "Quick bag count %d rendered %d real rows" % [item_count, buttons.size()])
-		_check(not _tree_text(surface.backpack_strip).contains("空位"), "Quick bag count %d rendered a fake empty slot" % item_count)
-		for index in range(buttons.size()):
-			var button := buttons[index]
-			_check(button.focus_mode == Control.FOCUS_ALL, "Quick bag row %d is not keyboard/gamepad focusable" % index)
-			_check(not button.text.contains("tier_"), "Quick bag row %d leaked a raw rarity key" % index)
-			_check(String(button.get_meta("rarity_border_token", "")) != "", "Quick bag row %d omitted its rarity border token" % index)
-			var item: Dictionary = items[index]
-			var rarity := ItemRarityDescriptor.describe_item(item)
-			var marker := button.find_child("BackpackItemRarityMarker", false, false) as ColorRect
-			_check(marker != null and marker.color.is_equal_approx(Color(rarity.get("color"))), "Quick bag row %d rarity marker drifted" % index)
-			_check(marker != null and marker.mouse_filter == Control.MOUSE_FILTER_IGNORE, "Quick bag row %d rarity marker intercepted input" % index)
-			var normal_style := button.get_theme_stylebox("normal") as StyleBoxFlat
-			_check(normal_style != null and not normal_style.border_color.is_equal_approx(Color(rarity.get("color"))), "Quick bag row %d still uses a full rarity border" % index)
-			var presentation := RunUIViewModelScript.item_presentation(item)
-			var instance_id := String(item.get("instance_id", ""))
-			_check(String(button.get_meta("item_instance_id", "")) == instance_id, "Quick bag row %d changed its instance identity" % index)
-			_check(button.get_meta("item_instance_ids", []) == [instance_id], "Quick bag row %d lost or duplicated its source instance" % index)
-			_check(String(button.get_meta("item_stack_key", "")) == RunUIViewModelScript.item_stack_key(item), "Quick bag row %d changed its semantic stack key" % index)
-			_check(button.text == "%s ×%d" % [presentation.get("display_name", ""), presentation.get("quantity", 0)], "Quick bag row %d lost its full name or quantity" % index)
-			_check(button.autowrap_mode == TextServer.AUTOWRAP_WORD_SMART and button.text_overrun_behavior == TextServer.OVERRUN_NO_TRIMMING, "Quick bag row %d trims its full display text" % index)
-			_check(button.tooltip_text == String(presentation.get("detail_text", "")), "Quick bag row %d bypassed or truncated the shared full detail" % index)
-			_check(button.tooltip_text.contains(String(item.get("display_name", ""))) and button.tooltip_text.contains(String(rarity.get("label", ""))) and button.tooltip_text.contains(String(item.get("short_description", ""))), "Quick bag row %d full tooltip omitted source name, rarity or description" % index)
-			_check(button.tooltip_text.contains("重量：%s　数量：%d" % [item.get("weight", 0), item.get("quantity", 0)]), "Quick bag row %d full tooltip omitted source weight or quantity" % index)
-			var level := int(item.get("collectible_level", 0))
-			_check(int(button.get_meta("collectible_level", -1)) == level, "Quick bag row %d authoritative collectible level drifted" % index)
-			# The reference quick row shows name/count; the complete tooltip retains
-			# collectible level. Do not treat the hidden compatibility label as visible UI.
-			_check(button.tooltip_text.contains("收藏等级：%d" % level) if level > 0 else not button.tooltip_text.contains("收藏等级"), "Quick bag row %d collectible-level detail visibility drifted" % index)
-		if item_count > 0:
-			var first_button := buttons[0]
-			var before_actions := unexpected_actions
-			first_button.grab_focus()
-			await _frames(1)
-			_check(unexpected_actions == before_actions, "Quick-bag focus emitted a run action")
-			var first_item: Dictionary = items[0]
-			var rarity := ItemRarityDescriptor.describe_item(first_item)
-			var detail := surface.backpack_detail_label.text
-			_check(detail == String(RunUIViewModelScript.item_presentation(first_item).get("detail_text", "")) and detail == first_button.tooltip_text, "Quick-bag read-only focus detail differs from the complete shared descriptor")
-			_check(detail.contains(String(first_item.get("display_name", ""))), "Quick-bag focus detail omitted item name")
-			_check(detail.contains(String(rarity.get("label", ""))) and not detail.contains("[T"), "Quick-bag focus detail omitted natural-language rarity or exposed a T-code")
-			_check(detail.contains("数量") and detail.contains("重量"), "Quick-bag focus detail omitted quantity or weight")
-	if surface.backpack_scroll != null:
-		_check(surface.backpack_scroll.vertical_scroll_mode == ScrollContainer.SCROLL_MODE_AUTO, "Quick bag is not vertically scrollable")
-		_check(surface.backpack_strip.get_combined_minimum_size().y > surface.backpack_scroll.size.y, "Eight-item quick bag did not exceed the viewport for scrolling")
-	else:
-		_check(false, "Quick-bag ScrollContainer is missing")
-	_check(surface.backpack_capacity_label.horizontal_alignment == HORIZONTAL_ALIGNMENT_CENTER, "Burden summary is not centered")
-	_check(surface.backpack_capacity_label.text.contains("共享") and surface.backpack_capacity_label.text.contains("战利品"), "Shared and loot capacity summaries are missing")
+		_check(bag.is_visible_in_tree() and not bag.disabled, "Pack must remain reachable at every inventory count")
+		_check(bag.tooltip_text.contains("%d / 12" % count), "Bag shortcut lost authoritative capacity")
+		_check(not surface.backpack_scroll.is_visible_in_tree(), "A duplicate item list covers the room")
+		if count == 0:
+			first_rect = bag.get_global_rect()
+		else:
+			_check(first_rect.is_equal_approx(bag.get_global_rect()), "Bag shortcut moved after collecting an item")
+		var before := unexpected_actions
+		bag.pressed.emit()
+		_check(unexpected_actions == before + 1, "Bag shortcut emits exactly one open request")
+
+	var samples := [
+		{"current_room": &"Chest", "search_state_data": {"can_search": true}, "visible": [&"interact"]},
+		{"current_room": &"Normal", "room_floor_item_count": 2, "visible": [&"ground_loot"]},
+		{"current_room": &"Monster", "combat_runtime": {"active": true}, "visible": [&"combat", &"extract"]},
+		{"current_room": &"Exit", "visible": [&"extract"]},
+		{"current_room": &"Normal", "visible": []}
+	]
+	var slots := {}
+	for sample: Dictionary in samples:
+		sample["run_active"] = true
+		surface.apply_surface_model(RunSurfaceModelScript.build(sample, null, profile, {}))
+		await _frames(2)
+		for id: StringName in surface.action_buttons:
+			var button := surface.action_buttons[id] as Button
+			var visible: bool = id in [&"map", &"inventory", &"pause"] or id in sample.visible
+			_check(button.is_visible_in_tree() == visible, "Unexpected %s visibility in %s" % [id, sample.current_room])
+			var rect := (button.get_parent() as Control).get_global_rect()
+			_check(rect.has_area(), "Command has no physical slot")
+			if slots.has(id):
+				_check(rect.is_equal_approx(slots[id]), "Command slot shifted when room changed")
+			slots[id] = rect
 
 
 func _check_mine_risk_and_protocol(surface: RunSurface, profile: Dictionary) -> void:
@@ -154,7 +137,7 @@ func _check_mine_risk_and_protocol(surface: RunSurface, profile: Dictionary) -> 
 	for level in range(1, 6):
 		surface.apply_surface_model(_surface_model(profile, [], level, pressures[level], 2))
 		await _frames(1)
-		_check(surface.right_body_label.text.contains(expected_titles[level]), "HUD omitted protocol title at level %d" % level)
+		_check(surface.right_body_label.tooltip_text.contains(expected_titles[level]) and surface.right_title_label.text.contains(str(level)), "HUD omitted protocol title at level %d" % level)
 		_check(surface.right_title_label.text.contains(str(level)), "HUD omitted protocol level %d" % level)
 		var expected_color: Color = surface.call("_protocol_level_color", level)
 		_check(surface.protocol_pressure_fill.color.is_equal_approx(expected_color), "Protocol pressure color is not derived from level %d" % level)
@@ -273,25 +256,6 @@ func _connect_action_counters(surface: RunSurface) -> void:
 	surface.pause_requested.connect(func() -> void: unexpected_actions += 1)
 
 
-func _active_backpack_buttons(container: GridContainer) -> Array[Button]:
-	var buttons: Array[Button] = []
-	for child in container.get_children():
-		if child is Button and not child.is_queued_for_deletion():
-			buttons.append(child as Button)
-	return buttons
-
-
-func _tree_text(node: Node) -> String:
-	var text := ""
-	if node is Label:
-		text += (node as Label).text
-	elif node is Button:
-		text += (node as Button).text
-	for child in node.get_children():
-		text += _tree_text(child)
-	return text
-
-
 func _frames(count: int) -> void:
 	for _index in range(count):
 		await process_frame
@@ -304,7 +268,7 @@ func _check(condition: bool, message: String) -> void:
 
 func _finish() -> void:
 	if failures.is_empty():
-		print("I2_RUN_INFORMATION_SURFACE=PASS quick_bag=0,1,4,5,8 scroll=all_items hover_focus=display_only mine_risk=unknown,0-8 protocol=levels_1-5 rarity_marker=independent collectible_level=authoritative")
+		print("I2_RUN_INFORMATION_SURFACE=PASS inventory_shortcut=single context_slots=fixed mine_risk=unknown,0-8 protocol=levels_1-5 rarity_marker=independent collectible_level=authoritative")
 		quit(0)
 		return
 	for failure in failures:

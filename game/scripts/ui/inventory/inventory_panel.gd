@@ -1,6 +1,7 @@
 extends PanelContainer
 class_name InventoryPanel
 
+const Desk := preload("res://scripts/ui/deploy_prep/dispatch_desk_art.gd")
 const RunUIViewModel := preload("res://scripts/ui/shell/run_ui_view_model.gd")
 const PresentationMappingScript := preload("res://scripts/presentation/presentation_mapping.gd")
 const Art09ManifestAssetMappingScript := preload("res://scripts/presentation/art09_manifest_asset_mapping.gd")
@@ -9,6 +10,8 @@ const RunVectorSkin := preload("res://scripts/ui/run_surface/run_vector_skin.gd"
 const Art24ItemVisualCatalogScript := preload("res://scripts/presentation/art24/art24_item_visual_catalog.gd")
 const ItemRarityDescriptorScript := preload("res://scripts/presentation/item_rarity_descriptor.gd")
 const UILayerContractScript := preload("res://scripts/ui/shell/ui_layer_contract.gd")
+const Hints := preload("res://scripts/core/input/semantic_action_hint.gd")
+const WOOD := preload("res://assets/voxel/station/inscription.png")
 const OpeningOffer := preload("res://scripts/core/progression/z2_opening_offer.gd")
 
 signal drop_item_requested(instance_id: String)
@@ -18,6 +21,8 @@ signal opening_action_requested(command: StringName, payload: Dictionary)
 
 var title_label: Label
 var summary_label: Label
+var money_label: Label
+var _input_hint: Label
 var item_list: VBoxContainer
 var item_scroll: ScrollContainer
 var item_backdrop: TextureRect
@@ -25,12 +30,19 @@ var opaque_content_backing: ColorRect
 var detail_column: VBoxContainer
 var detail_scroll: ScrollContainer
 var tooltip_label: Label
+var icon_preview: TextureRect
+var item_name: Label
+var item_flavor: Label
+var item_hint: Label
+var _full_health := false
+var _selected_item: Button
+var _last_items: Array = []
 var last_result_label: Label
 var close_button: Button
 var first_item_button: Button
 var item_focus_targets: Dictionary = {}
 var item_stack_focus_targets: Dictionary = {}
-var item_button_minimum_size: Vector2 = Vector2(360, 52)
+var item_button_minimum_size := Vector2(124, 54)
 var _ui_scale_factor := 1.0
 var _last_layout_profile: Dictionary = {}
 var opening_controls: VBoxContainer
@@ -68,11 +80,17 @@ func build() -> void:
 
 	var header_panel := PanelContainer.new()
 	header_panel.name = "InventoryTitlePlate"
-	_apply_art21r2_modal_panel(header_panel, &"art21r2.modal.title_plate", 10)
+	header_panel.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	var wood := Desk.surface(WOOD, 16)
+	wood.axis_stretch_horizontal = StyleBoxTexture.AXIS_STRETCH_MODE_TILE_FIT
+	wood.set_content_margin_all(7)
+	wood.content_margin_left = 22
+	wood.content_margin_right = 22
+	header_panel.add_theme_stylebox_override("panel", wood)
 	root.add_child(header_panel)
 	var header := HBoxContainer.new()
 	header.name = "InventoryPanelHeader"
-	header.add_theme_constant_override("separation", 8)
+	header.add_theme_constant_override("separation", 14)
 	header_panel.add_child(header)
 	title_label = Label.new()
 	title_label.name = "InventoryPanelTitle"
@@ -81,65 +99,131 @@ func build() -> void:
 	title_label.add_theme_font_size_override("font_size", 20)
 	title_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	Art10UISkinKitScript.apply_composition_label(title_label, &"title", 20, Color(0.92, 0.82, 0.61))
+	title_label.add_theme_constant_override("outline_size", 3)
+	title_label.add_theme_color_override("font_outline_color", Color("#28160c"))
+	RunVectorSkin.emblem(header, RunVectorSkin.BAG, 42)
 	header.add_child(title_label)
+	money_label = Label.new()
+	money_label.name = "InventoryCurrency"
+	Art10UISkinKitScript.apply_label(money_label, 15, Color("#ffe4a0"))
+	_set_scaled_font(money_label, 15)
+	money_label.autowrap_mode = TextServer.AUTOWRAP_OFF
+	money_label.hide()
+	header.add_child(money_label)
 	close_button = Button.new()
 	close_button.name = "InventoryCloseButton"
 	close_button.focus_mode = Control.FOCUS_ALL
 	close_button.text = "关闭"
 	close_button.custom_minimum_size = Vector2(112, 34)
 	_apply_art21r2_modal_button(close_button, &"art21r2.modal.button.secondary", &"secondary", 15)
+	Desk.button_face(close_button, false)
 	RunVectorSkin.set_icon(close_button, RunVectorSkin.CLOSE)
 	close_button.pressed.connect(func() -> void: close_requested.emit())
 	header.add_child(close_button)
 
 	var summary_panel := PanelContainer.new()
 	summary_panel.name = "InventorySummaryPanel"
-	_apply_art21r2_modal_panel(summary_panel, &"art21r2.modal.section.panel", 10)
+	_apply_art21r2_modal_panel(summary_panel, &"art21r2.modal.section.panel", 7)
 	root.add_child(summary_panel)
+	var summary_line := HBoxContainer.new()
+	summary_line.add_theme_constant_override("separation", 20)
+	summary_panel.add_child(summary_line)
 	summary_label = Label.new()
 	summary_label.name = "InventorySummary"
 	summary_label.autowrap_mode = TextServer.AUTOWRAP_ARBITRARY
 	summary_label.clip_text = true
 	summary_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	summary_label.custom_minimum_size = Vector2(0, 44)
+	summary_label.custom_minimum_size = Vector2(0, 28)
 	summary_label.add_theme_font_size_override("font_size", 15)
 	summary_label.add_theme_constant_override("line_spacing", 2)
-	summary_panel.add_child(summary_label)
+	summary_line.add_child(summary_label)
+	_input_hint = Label.new()
+	_input_hint.name = "InventoryNavigationHint"
+	Art10UISkinKitScript.apply_label(_input_hint, 14, Color("#d4c7a1"))
+	_set_scaled_font(_input_hint, 14)
+	_input_hint.autowrap_mode = TextServer.AUTOWRAP_OFF
+	_input_hint.hide()
+	summary_line.add_child(_input_hint)
 
 	var item_list_panel := PanelContainer.new()
 	item_list_panel.name = "InventoryItemListPanel"
 	item_list_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_apply_art21r2_modal_panel(item_list_panel, &"art21r2.modal.section.panel", 10)
-	root.add_child(item_list_panel)
+	var body := HBoxContainer.new()
+	body.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	body.add_theme_constant_override("separation", 8)
+	root.add_child(body)
+	item_list_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	item_list_panel.size_flags_stretch_ratio = 1.40
+	body.add_child(item_list_panel)
 	item_backdrop = TextureRect.new()
 	item_backdrop.name = "InventoryBackpackWatermark"
 	item_backdrop.texture = RunVectorSkin.BAG
+	item_backdrop.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	item_backdrop.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	item_backdrop.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	item_backdrop.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	item_backdrop.modulate = Color(0.72, 0.96, 0.91, 0.12)
 	item_list_panel.add_child(item_backdrop)
+	var list_column := VBoxContainer.new()
+	list_column.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	item_list_panel.add_child(list_column)
 	item_scroll = ScrollContainer.new()
 	item_scroll.name = "InventoryItemScroll"
+	item_scroll.follow_focus = true
 	item_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	item_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
 	item_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	item_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	item_list_panel.add_child(item_scroll)
+	list_column.add_child(item_scroll)
+	var gutter := MarginContainer.new()
+	gutter.add_theme_constant_override("margin_right", 6)
+	gutter.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	gutter.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	item_scroll.add_child(gutter)
 	item_list = VBoxContainer.new()
 	item_list.name = "InventoryItemList"
+	item_list.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	item_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	item_list.add_theme_constant_override("separation", 5)
-	item_scroll.add_child(item_list)
+	gutter.add_child(item_list)
+	item_scroll.resized.connect(_reveal_item_focus, CONNECT_DEFERRED)
 
 	var tooltip_panel := PanelContainer.new()
 	tooltip_panel.name = "InventoryTooltipPanel"
-	_apply_art21r2_modal_panel(tooltip_panel, &"art21r2.modal.section.panel", 10)
-	root.add_child(tooltip_panel)
+	var paper := Desk.sheet()
+	paper.set_content_margin_all(16)
+	tooltip_panel.add_theme_stylebox_override("panel", paper)
+	tooltip_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	body.add_child(tooltip_panel)
 	detail_column = VBoxContainer.new()
 	detail_column.name = "InventoryDetailColumn"
 	detail_column.add_theme_constant_override("separation", 5)
 	tooltip_panel.add_child(detail_column)
+	var heading := HBoxContainer.new()
+	heading.add_theme_constant_override("separation", 12)
+	detail_column.add_child(heading)
+	icon_preview = TextureRect.new()
+	icon_preview.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	icon_preview.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	icon_preview.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	icon_preview.custom_minimum_size = Vector2(64, 64)
+	heading.add_child(icon_preview)
+	item_name = Label.new()
+	item_name.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	item_name.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	Art10UISkinKitScript.apply_label(item_name, 17, Desk.INK)
+	_set_scaled_font(item_name, 17)
+	heading.add_child(item_name)
+	var rule := ColorRect.new()
+	rule.color = Color("#946932a0")
+	rule.custom_minimum_size.y = 2
+	detail_column.add_child(rule)
+	item_hint = Label.new()
+	item_hint.name = "InventoryItemHint"
+	Art10UISkinKitScript.apply_label(item_hint, 14, Color("#812e18"))
+	_set_scaled_font(item_hint, 14)
+	item_hint.hide()
 	detail_scroll = ScrollContainer.new()
 	detail_scroll.name = "InventoryItemDetailScroll"
 	detail_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
@@ -152,15 +236,24 @@ func build() -> void:
 	detail_content.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	detail_content.add_theme_constant_override("separation", 5)
 	detail_scroll.add_child(detail_content)
+	# Wrapped text can resize after ScrollContainer calculated the previous item's range.
+	detail_content.resized.connect(detail_scroll.queue_sort, CONNECT_DEFERRED)
+	detail_content.add_child(item_hint)
 	tooltip_label = Label.new()
 	tooltip_label.name = "InventoryItemTooltip"
 	tooltip_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	tooltip_label.clip_text = false
 	tooltip_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	tooltip_label.custom_minimum_size = Vector2(500, 54)
+	tooltip_label.custom_minimum_size = Vector2(0, 54)
 	tooltip_label.add_theme_font_size_override("font_size", 15)
 	tooltip_label.add_theme_constant_override("line_spacing", 2)
 	detail_content.add_child(tooltip_label)
+	item_flavor = Label.new()
+	item_flavor.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	item_flavor.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	Art10UISkinKitScript.apply_label(item_flavor, 14, Desk.OCHRE)
+	_set_scaled_font(item_flavor, 14)
+	detail_content.add_child(item_flavor)
 
 	last_result_label = Label.new()
 	last_result_label.name = "InventoryCommandResult"
@@ -170,11 +263,21 @@ func build() -> void:
 	last_result_label.custom_minimum_size = Vector2(0, 22)
 	last_result_label.add_theme_font_size_override("font_size", 14)
 	last_result_label.hide()
-	detail_content.add_child(last_result_label)
+	last_result_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	last_result_label.max_lines_visible = 2
+	list_column.add_child(last_result_label)
 	_refresh_ui_scale_metrics()
 
 
 func apply_opening_state(state: Dictionary, items: Array, pending: bool = false) -> void:
+	var selected := str(state.get("selected", ""))
+	var effect: Dictionary = state.get("effect_state", {})
+	var active := selected == "dismantle" or (selected in ["avoidance", "power_life"] and bool(effect.get("active", false)))
+	active = active and str(state.get("status", "")) == "selected"
+	if not active and not is_instance_valid(opening_controls):
+		return
+	var focus := get_viewport().gui_get_focus_owner()
+	var restore := focus.name if focus != null and is_instance_valid(opening_controls) and opening_controls.is_ancestor_of(focus) else &""
 	var selected_id := ""
 	if is_instance_valid(opening_item_choice) and opening_item_choice.selected > 0:
 		selected_id = str(opening_item_choice.get_item_metadata(opening_item_choice.selected))
@@ -183,13 +286,9 @@ func apply_opening_state(state: Dictionary, items: Array, pending: bool = false)
 		opening_controls.queue_free()
 	opening_controls = null
 	opening_item_choice = null
-	call_deferred("_refresh_opening_layout")
+	call_deferred("_refresh_opening_layout", restore)
 	_opening_pending = pending
-	var selected := str(state.get("selected", ""))
-	if str(state.get("status", "")) != "selected" or selected not in ["avoidance", "power_life", "dismantle"]:
-		return
-	var effect: Dictionary = state.get("effect_state", {})
-	if selected != "dismantle" and not bool(effect.get("active", false)):
+	if not active:
 		return
 	opening_controls = VBoxContainer.new()
 	opening_controls.name = "OpeningEffectControls"
@@ -197,6 +296,7 @@ func apply_opening_state(state: Dictionary, items: Array, pending: bool = false)
 	detail_column.add_child(opening_controls)
 	var title := Label.new()
 	title.text = OpeningOffer.LABELS[OpeningOffer.IDS.find(selected)]
+	title.add_theme_color_override("font_color", Desk.INK)
 	_set_scaled_font(title, 14)
 	opening_controls.add_child(title)
 	if selected != "dismantle":
@@ -206,17 +306,23 @@ func apply_opening_state(state: Dictionary, items: Array, pending: bool = false)
 	opening_item_choice = OptionButton.new()
 	opening_item_choice.name = "OpeningDismantleItem"
 	opening_item_choice.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	opening_item_choice.fit_to_longest_item = false
+	_set_scaled_font(opening_item_choice, 14)
 	opening_item_choice.add_item("选择要拆解的物品")
 	opening_controls.add_child(opening_item_choice)
 	for item: Dictionary in items:
 		if bool(item.get("can_equip", false)) or bool(item.get("can_consume", false)) or bool(item.get("is_unique", false)) or str(item.get("item_type", "")) not in ["collectible", "material"]:
 			continue
-		opening_item_choice.add_item(str(item.get("display_name", item.get("item_id", ""))))
+		if str(item.get("instance_id", "")).is_empty():
+			continue
+		opening_item_choice.add_item(RunUIViewModel.item_display_name(item))
 		var index := opening_item_choice.item_count - 1
 		opening_item_choice.set_item_metadata(index, str(item.get("instance_id", "")))
 		if str(item.get("instance_id", "")) == selected_id:
 			opening_item_choice.select(index)
-	opening_item_choice.disabled = pending or int(effect.get("uses", 0)) >= 3
+	if opening_item_choice.item_count == 1:
+		opening_item_choice.set_item_text(0, "暂无可拆解的藏品或材料")
+	opening_item_choice.disabled = pending or int(effect.get("uses", 0)) >= 3 or opening_item_choice.item_count == 1
 	var dismantle_row := HBoxContainer.new()
 	opening_controls.add_child(dismantle_row)
 	var use_row := HBoxContainer.new()
@@ -226,12 +332,59 @@ func apply_opening_state(state: Dictionary, items: Array, pending: bool = false)
 		var dismantle := _opening_button(dismantle_row, "DismantleOpening_" + tool, "拆为" + label, &"dismantle_opening_item", {"tool": tool}, int(effect.get("uses", 0)) < 3 and opening_item_choice.selected > 0)
 		opening_item_choice.item_selected.connect(func(index: int) -> void: dismantle.disabled = _opening_pending or int(effect.get("uses", 0)) >= 3 or index <= 0)
 		var count := int(effect.get("tools", {}).get(tool, 0))
-		_opening_button(use_row, "UseOpening_" + tool, "使用%s（%d）" % [label, count], &"use_opening_tool", {"tool": tool}, count > 0)
+		_opening_button(use_row, "UseOpening_" + tool, "使用%s ×%d" % [label, count], &"use_opening_tool", {"tool": tool}, count > 0)
+	opening_item_choice.item_selected.connect(func(_index: int) -> void: _sync_focus_cycle())
 
 
-func _refresh_opening_layout() -> void:
-	if not _last_layout_profile.is_empty():
-		apply_layout_profile(_last_layout_profile)
+func _refresh_opening_layout(restore: StringName) -> void:
+	_refresh_preview_size()
+	_sync_focus_cycle()
+	if restore != &"" and is_visible_in_tree():
+		var target := find_child(restore, true, false) as Button
+		if not _can_restore_focus(target):
+			target = opening_item_choice if _can_restore_focus(opening_item_choice) else close_button
+		target.grab_focus()
+
+
+func _sync_focus_cycle() -> void:
+	# Tab must stay inside this modal, including an empty bag or disabled tools.
+	var controls: Array[Button] = [close_button]
+	var first_tool: Button
+	for button: Button in find_children("*", "Button", true, false):
+		if button != close_button and button.visible and not button.disabled:
+			controls.append(button)
+			if first_tool == null and is_instance_valid(opening_controls) and opening_controls.is_ancestor_of(button):
+				first_tool = button
+	for i in controls.size():
+		var button := controls[i]
+		var previous := controls[i - 1]
+		var next := controls[(i + 1) % controls.size()]
+		button.focus_previous = button.get_path_to(previous)
+		button.focus_next = button.get_path_to(next)
+		if item_list.is_ancestor_of(button):
+			# Different row widths make geometric navigation jump between items.
+			button.focus_neighbor_left = button.focus_previous if previous.get_parent() == button.get_parent() else ^"."
+			button.focus_neighbor_right = button.focus_next if next.get_parent() == button.get_parent() else (button.get_path_to(first_tool) if first_tool else ^".")
+		elif button != close_button:
+			var back := _selected_item if is_instance_valid(_selected_item) else close_button
+			var same_left := previous.get_parent() == button.get_parent()
+			var same_right := next.get_parent() == button.get_parent()
+			button.focus_neighbor_left = button.focus_previous if same_left else button.get_path_to(back)
+			button.focus_neighbor_right = button.focus_next if same_right else ^"."
+			var above := controls[i - 2] if same_left else previous
+			var below := controls[(i + 2) % controls.size()] if same_right else next
+			button.focus_neighbor_top = button.get_path_to(close_button if button == first_tool or item_list.is_ancestor_of(above) else above)
+			button.focus_neighbor_bottom = button.get_path_to(below) if below != close_button else ^"."
+	close_button.focus_neighbor_bottom = close_button.focus_next
+	close_button.focus_neighbor_top = ^"."
+	close_button.focus_neighbor_left = ^"."
+	close_button.focus_neighbor_right = ^"."
+
+
+func _reveal_item_focus() -> void:
+	var focus := get_viewport().gui_get_focus_owner()
+	if focus != null and item_list.is_ancestor_of(focus):
+		item_scroll.ensure_control_visible(focus)
 
 
 func _opening_button(parent: Control, node_name: String, text_value: String, command: StringName, payload: Dictionary, enabled: bool) -> Button:
@@ -241,6 +394,9 @@ func _opening_button(parent: Control, node_name: String, text_value: String, com
 	button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	button.disabled = _opening_pending or not enabled
 	_set_scaled_font(button, 14)
+	Desk.button_face(button, false, command == &"use_opening_tool")
+	button.add_theme_color_override("font_disabled_color", Color("#99978d"))
+	button.custom_minimum_size.y = 36
 	parent.add_child(button)
 	button.pressed.connect(func() -> void:
 		if button.disabled or _opening_pending:
@@ -276,64 +432,119 @@ func get_ui_scale_factor() -> float:
 func apply_snapshot(snapshot: Dictionary) -> void:
 	if summary_label == null:
 		build()
-	var focused_instance_id := ""
-	var focused_stack_key := ""
-	var focused_item_action := &""
-	var focus_owner := get_viewport().gui_get_focus_owner()
-	if focus_owner != null and is_ancestor_of(focus_owner):
-		focused_instance_id = String(focus_owner.get_meta("item_instance_id", ""))
-		focused_stack_key = String(focus_owner.get_meta("item_stack_key", ""))
-		focused_item_action = StringName(focus_owner.get_meta("item_action", &""))
-	var inventory_items: Array = _array_from(snapshot, "inventory_items")
-	var equipped_items: Array = _array_from(snapshot, "equipped_items")
-	var inventory_stacks := RunUIViewModel.aggregate_item_projection(inventory_items)
-	var equipped_stacks := RunUIViewModel.aggregate_item_projection(equipped_items)
-	if item_backdrop != null:
-		var visible_item_count := inventory_items.size() + equipped_items.size()
-		item_backdrop.visible = item_backdrop.texture != null and visible_item_count < 6
-		var watermark_alpha := 0.12 if visible_item_count == 0 else (0.075 if visible_item_count <= 2 else 0.04)
-		item_backdrop.modulate = Color(0.72, 0.96, 0.91, watermark_alpha)
-	summary_label.text = "共享负重 %s/%s　战利品 %s/%s\n物品 %s　装备 %s　黑资 %s　金币 %s" % [
-		snapshot.get("equipment_used", 0),
-		snapshot.get("equipment_capacity", 100),
-		snapshot.get("backpack_used", 0),
-		snapshot.get("backpack_capacity", 0),
-		inventory_items.size(),
-		equipped_items.size(),
-		snapshot.get("run_black_coin", snapshot.get("black_coin", 0)),
-		snapshot.get("gold_coin", snapshot.get("safe_yield", 0)),
-	]
+	var hp := int(snapshot.get("hp", -1))
+	var max_hp := int(snapshot.get("max_hp", 0))
+	var black_coin := int(snapshot.get("run_black_coin", snapshot.get("black_coin", -1)))
+	var gold := int(snapshot.get("gold_coin", snapshot.get("safe_yield", 0)))
+	_full_health = max_hp > 0 and hp >= max_hp
+	var loads := PackedStringArray()
+	for key: String in ["equipment", "backpack"]:
+		var used := int(snapshot.get(key + "_used", 0))
+		var limit := int(snapshot.get(key + "_capacity", -1))
+		var name_text := "共享负重" if key == "equipment" else "战利品"
+		var capacity := "%s %d/%d" % [name_text, used, limit] if limit >= 0 else "%s %d" % [name_text, used]
+		if limit >= 0 and used >= limit:
+			capacity += " 已满" if used == limit else " 超重"
+		loads.append(capacity)
+	if hp >= 0:
+		loads.append("生命 %d/%d" % [hp, max_hp] if max_hp > 0 else "生命 %d" % hp)
+	summary_label.text = "　　".join(loads)
 	Art10UISkinKitScript.apply_label(summary_label, 15, PresentationTheme.text_color())
 	_set_scaled_font(summary_label, 15)
+	money_label.visible = black_coin > 0 or gold > 0
+	money_label.text = "黑币 %d　金币 %d" % [maxi(0, black_coin), gold]
+
+	var inventory_items := _array_from(snapshot, "inventory_items")
+	var equipped_items := _array_from(snapshot, "equipped_items")
+	_refresh_input_hint(not inventory_items.is_empty() or not equipped_items.is_empty())
+	# Count exact successful uses across stacks, including after reopening the run.
+	var uses := {}
+	for entry: Dictionary in snapshot.get("settlement_log", []):
+		if entry.get("type") == &"consume_item":
+			var id := str(entry.get("item_id", ""))
+			uses[id] = int(uses.get(id, 0)) + 1
+	# Preserve focus, scroll and a pending press when only the HUD changed.
+	var items := [inventory_items, equipped_items, hp, max_hp, black_coin, uses, _ui_scale_factor, item_button_minimum_size]
+	if visible and items == _last_items:
+		return
+	_last_items = items
+	var focus_owner := get_viewport().gui_get_focus_owner()
+	var restore := visible and focus_owner != null and item_list.is_ancestor_of(focus_owner)
+	var instance_id := String(focus_owner.get_meta("item_instance_id", "")) if restore else ""
+	var stack_key := String(focus_owner.get_meta("item_stack_key", "")) if restore else ""
+	var action := StringName(focus_owner.get_meta("item_action", &"info")) if restore else &"info"
+	var index := focus_owner.get_parent().get_index() if restore else 0
+	_selected_item = null
 	for child in item_list.get_children():
+		item_list.remove_child(child)
 		child.queue_free()
 	first_item_button = null
 	item_focus_targets.clear()
 	item_stack_focus_targets.clear()
-	if inventory_items.is_empty() and equipped_items.is_empty():
+	for item: Dictionary in RunUIViewModel.aggregate_item_projection(inventory_items):
+		_add_item_row(item, true, _use_block(item, hp, max_hp, black_coin, uses))
+	for item: Dictionary in RunUIViewModel.aggregate_item_projection(equipped_items):
+		_add_item_row(item, false, "已穿戴，无法在背包中丢弃。")
+	item_backdrop.visible = item_list.get_child_count() <= 2
+	item_backdrop.modulate.a = 0.12 if first_item_button == null else 0.05
+	if first_item_button == null:
 		var empty_label := Label.new()
-		empty_label.autowrap_mode = TextServer.AUTOWRAP_ARBITRARY
-		empty_label.clip_text = true
-		empty_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		empty_label.custom_minimum_size = Vector2(0, 72)
+		empty_label.size_flags_vertical = Control.SIZE_EXPAND_FILL
 		empty_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 		empty_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		empty_label.add_theme_constant_override("line_spacing", 2)
-		empty_label.text = "背包为空。\n探索中发现的物资会显示在这里。"
-		Art10UISkinKitScript.apply_label(empty_label, 15, PresentationTheme.text_color())
-		_set_scaled_font(empty_label, 15)
+		empty_label.text = "背包为空"
+		Art10UISkinKitScript.apply_label(empty_label, 18, Desk.LIGHT)
+		_set_scaled_font(empty_label, 18)
 		item_list.add_child(empty_label)
-	else:
-		for item: Dictionary in inventory_stacks:
-			_add_item_row(item, true)
-		for item: Dictionary in equipped_stacks:
-			_add_item_row(item, false)
-	if tooltip_label != null:
-		tooltip_label.text = "聚焦任一物品即可查看名称、品质、重量、数量与说明。"
-		Art10UISkinKitScript.apply_label(tooltip_label, 15, Color(0.75, 0.82, 0.78, 1.0))
+		item_name.text = "拾取物品"
+		item_name.add_theme_color_override("font_color", Desk.INK)
+		item_hint.hide()
+		icon_preview.texture = RunVectorSkin.BAG
+		icon_preview.show()
+		Art10UISkinKitScript.apply_label(tooltip_label, 15, Desk.INK)
 		_set_scaled_font(tooltip_label, 15)
-	if visible and focused_instance_id != "" and focused_item_action != &"":
-		call_deferred("_restore_item_focus", focused_instance_id, focused_stack_key, focused_item_action)
+		item_flavor.hide()
+		detail_scroll.scroll_vertical = 0
+	_sync_focus_cycle()
+	if restore:
+		call_deferred("_restore_item_focus", instance_id, stack_key, action, index)
+
+
+func _refresh_input_hint(has_items: bool) -> void:
+	_input_hint.visible = false
+	if not has_items:
+		var pickup := Hints.current_binding_label(&"open_ground_loot")
+		var action := "按 %s 拾取" % pickup if not pickup.is_empty() else "选择「拾取」"
+		tooltip_label.text = "关上背包，走近物品后%s。\n\n已穿戴装备与消耗品共用负重。\n战利品单独计重。" % action
+		return
+	var accept := Hints.current_binding_label(&"ui_accept")
+	_input_hint.text = "↑↓ 选物　←→ 操作　%s 确认" % accept
+	var width := summary_label.get_theme_font("font").get_string_size(summary_label.text, HORIZONTAL_ALIGNMENT_LEFT, -1, summary_label.get_theme_font_size("font_size")).x
+	_input_hint.visible = not accept.is_empty() and width + _input_hint.get_minimum_size().x <= size.x - 80
+
+
+func _use_block(item: Dictionary, hp: int, max_hp: int, black_coin: int, uses: Dictionary) -> String:
+	if str(item.get("instance_id", "")).is_empty():
+		return "物品信息不完整，暂时无法操作。"
+	if not item.get("can_consume", false):
+		return ""
+	var params: Dictionary = item.get("effect_params", {})
+	var limit := int(params.get("max_uses", 0))
+	if limit > 0 and int(uses.get(str(item.get("item_id", "")), 0)) >= limit:
+		return "本局已达到使用上限。"
+	if max_hp > 0 and max_hp <= int(params.get("max_hp_cost", 0)):
+		return "生命上限不足，暂时无法使用。"
+	match str(item.get("effect_kind", "")):
+		"heal":
+			if _full_health and params.get("blocked_when_full", false):
+				return "生命已满，受伤后可用。"
+		"heal_below_half":
+			if max_hp > 0 and hp * 2 >= max_hp:
+				return "生命低于一半时才能使用。"
+		"black_to_safe_gold_percent":
+			if black_coin >= 0 and black_coin * int(item.get("effect_amount", 0)) < 100:
+				return "黑币不足，无法兑换金币。"
+	return ""
 
 
 func show_command_result(result: Dictionary) -> void:
@@ -341,17 +552,18 @@ func show_command_result(result: Dictionary) -> void:
 		return
 	last_result_label.text = _command_result_text(result)
 	last_result_label.visible = last_result_label.text.strip_edges() != ""
-	Art10UISkinKitScript.apply_label(last_result_label, 14, PresentationTheme.color_for_key(&"ui.accent"))
+	var accepted := bool(result.get("accepted", result.get("ok", false)))
+	Art10UISkinKitScript.apply_label(last_result_label, 14, Color("#96e2c2") if accepted else Color("#ffbf80"))
 	_set_scaled_font(last_result_label, 14)
+	last_result_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	if last_result_label.visible:
-		detail_scroll.call_deferred("ensure_control_visible", last_result_label)
-	var pulse_state := &"ready"
-	if not bool(result.get("accepted", result.get("ok", false))):
-		pulse_state = &"warning"
-	Art10UISkinKitScript.play_feedback_pulse(last_result_label, pulse_state)
+		Art10UISkinKitScript.play_feedback_pulse(last_result_label, &"ready" if accepted else &"warning")
 
 
 func show_panel() -> void:
+	last_result_label.text = ""
+	last_result_label.hide()
+	item_scroll.scroll_vertical = 0
 	visible = true
 	Art10UISkinKitScript.play_panel_open(self)
 	call_deferred("_grab_preferred_focus_if_valid")
@@ -359,7 +571,9 @@ func show_panel() -> void:
 
 func hide_panel() -> void:
 	visible = false
-	get_viewport().gui_release_focus()
+	var focus := get_viewport().gui_get_focus_owner()
+	if focus != null and is_ancestor_of(focus):
+		get_viewport().gui_release_focus()
 
 
 func preferred_focus_control() -> Control:
@@ -369,6 +583,8 @@ func preferred_focus_control() -> Control:
 
 
 func apply_layout_profile(profile: Dictionary) -> void:
+	if not profile.is_empty() and _last_layout_profile == profile:
+		return
 	_last_layout_profile = profile.duplicate(true)
 	_ui_scale_factor = Art10UISkinKitScript.normalize_runtime_ui_scale_factor(
 		float(profile.get("ui_scale_factor", _ui_scale_factor))
@@ -380,138 +596,154 @@ func apply_layout_profile(profile: Dictionary) -> void:
 	offset_top = rect.position.y
 	offset_right = rect.position.x + rect.size.x
 	offset_bottom = rect.position.y + rect.size.y
-	var content_width: float = max(280.0, rect.size.x - 96.0)
-	item_button_minimum_size = Vector2(
-		max(210.0, content_width - (166.0 if is_low else 184.0)),
-		Art10UISkinKitScript.scaled_control_minimum(
-			Vector2(0.0, 46.0 if is_low else (56.0 if is_high else 52.0)),
-			minf(_ui_scale_factor, 1.25)
-		).y
-	)
-	if item_scroll != null:
-		item_scroll.custom_minimum_size = Vector2(content_width, 132.0 if is_low else (224.0 if is_high else 184.0))
-		if is_instance_valid(opening_controls):
-			# Keep new effect actions inside the existing drawer; inventory rows already scroll.
-			item_scroll.custom_minimum_size.y = 80.0
-	if tooltip_label != null:
-		tooltip_label.custom_minimum_size = Vector2(content_width, 48.0 if is_low else (64.0 if is_high else 54.0))
-	if detail_scroll != null:
-		var detail_height := 54.0 if is_low else (82.0 if is_high else 68.0)
-		var detail_font_size := Art10UISkinKitScript.scaled_font_size(15, _ui_scale_factor)
-		var two_lines := tooltip_label.get_theme_font("font").get_height(detail_font_size) * 2.0 + 6.0
-		detail_scroll.custom_minimum_size = Vector2(content_width, maxf(detail_height, two_lines))
-	_apply_art21_panel_frame()
+	item_button_minimum_size = Vector2(124, 54 if is_low else (68 if is_high else 60))
+	item_scroll.custom_minimum_size = Vector2(0, 96)
+	detail_scroll.custom_minimum_size = Vector2(0, 56)
+	_refresh_preview_size()
 	_refresh_ui_scale_metrics()
+	if visible:
+		_refresh_input_hint(first_item_button != null)
+
+
+func _refresh_preview_size() -> void:
+	var compact := size.y < 520 or is_instance_valid(opening_controls)
+	icon_preview.custom_minimum_size = Vector2.ONE * (44 if compact else 68)
 
 
 func _main_game_modal_rect(profile: Dictionary, y_shift: float = 0.0) -> Rect2:
 	var viewport_size := UILayerContractScript.viewport_size_from_profile(profile)
-	var width: float = maxf(1.0, viewport_size.x)
-	var height: float = maxf(1.0, viewport_size.y)
-	var is_low := bool(profile.get("is_low_resolution", false))
-	var is_high := bool(profile.get("is_high_resolution", false))
-	var margin: float = 18.0 if is_low else 24.0
-	var left_width: float = min(UILayerContractScript.run_left_width(profile), width * 0.42)
-	if width < 960.0:
-		left_width = 0.0
-	var gameplay_left: float = left_width + margin
-	var gameplay_width: float = maxf(260.0, width - gameplay_left - margin)
-	var footer_geometry := UILayerContractScript.run_footer_geometry(profile)
-	var footer_safe_top := float(footer_geometry.get("mine_risk_top", height - 180.0)) - 12.0
-	# UE keeps inventory authority in the left rail. The expanded Godot view adds
-	# item actions that UE does not have, so present it as a field-bag drawer next
-	# to that rail instead of a generic modal covering almost the entire room.
-	var modal_min_width := 500.0 if is_low else 540.0
-	var modal_max_width := 620.0 if is_low else (760.0 if is_high else 680.0)
-	var modal_width: float = clampf(gameplay_width * 0.58, modal_min_width, modal_max_width)
-	modal_width *= _ui_scale_factor
-	if width < 960.0:
-		modal_width = gameplay_width
-	if modal_width > gameplay_width:
-		modal_width = maxf(260.0, gameplay_width)
-	var modal_height: float = clampf(height * 0.65, 420.0 if is_low else 460.0, 480.0 if is_low else (580.0 if is_high else 540.0))
-	var bottom_reserve: float = 72.0 if is_low else 92.0
-	modal_height = min(modal_height, maxf(300.0, height - margin * 2.0 - bottom_reserve))
-	var x: float = gameplay_left
-	var y: float = margin + maxf(0.0, (height - bottom_reserve - modal_height) * 0.45) + y_shift
-	y = clampf(y, margin + 36.0, maxf(margin + 36.0, height - bottom_reserve - modal_height))
-	# PanelContainer honors the real VBox minimum even when the authored rect is
-	# shorter. Reserve that footprint above the run footer so the container does
-	# not expand downward across the mine-risk plate.
-	var content_minimum_height := 480.0 if not is_high else 540.0
-	y = minf(y, maxf(margin, footer_safe_top - content_minimum_height))
-	modal_height = minf(modal_height, maxf(300.0, footer_safe_top - y))
-	return Rect2(x, y, modal_width, modal_height)
+	var room := clampf(viewport_size.y / 720.0, 1.0, 1.25)
+	var desired := Vector2(944 * minf(1.2, _ui_scale_factor), 552 * minf(1.14, _ui_scale_factor)) * room
+	var extent := desired.min(viewport_size - Vector2(36, 36)).round()
+	return Rect2(((viewport_size - extent) * 0.5 + Vector2(0, y_shift)).floor(), extent)
 
 
 func _apply_art21_panel_frame() -> void:
-	var style := RunVectorSkin.frame(RunVectorSkin.RAIL, Vector4.ONE * 18.0)
+	var style := Desk.surface(WOOD, 14)
+	style.set_content_margin_all(14)
+	style.axis_stretch_horizontal = StyleBoxTexture.AXIS_STRETCH_MODE_TILE_FIT
+	style.axis_stretch_vertical = StyleBoxTexture.AXIS_STRETCH_MODE_TILE_FIT
 	add_theme_stylebox_override("panel", style)
 
 
-func _add_item_row(item: Dictionary, can_drop: bool) -> void:
+func _add_item_row(item: Dictionary, carried: bool, block_reason: String) -> void:
 	var row := HBoxContainer.new()
 	row.name = "InventoryItemRow"
-	row.add_theme_constant_override("separation", 6)
+	row.add_theme_constant_override("separation", 7)
 	item_list.add_child(row)
+	var instance_id := String(item.get("instance_id", ""))
+	var stack_key := String(item.stack_key)
+	var instance_ids: Array = item.instance_ids
 	var item_button := Button.new()
 	item_button.name = "InventoryItemButton"
-	item_button.focus_mode = Control.FOCUS_ALL
-	item_button.text = _item_summary_text(item)
+	item_button.toggle_mode = true
+	item_button.text = ("" if carried else "已穿戴 · ") + RunUIViewModel.item_display_name(item)
+	item_button.accessibility_name = _item_summary_text(item)
 	item_button.custom_minimum_size = item_button_minimum_size
 	item_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	item_button.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	row.add_child(item_button)
 	_apply_art09_item_icon(item_button, item)
-	_apply_art21r2_modal_button(item_button, &"art21r2.modal.item_row.normal", &"secondary", 15, 10)
-	item_button.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	item_button.clip_text = false
-	item_button.text_overrun_behavior = TextServer.OVERRUN_NO_TRIMMING
+	var amount := Label.new()
+	amount.name = "InventoryStackWeight"
+	amount.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	amount.text = "×%d 共重%d" % [item.quantity, item.total_weight] if item.quantity > 1 else "重%d" % item.total_weight
+	_set_scaled_font(amount, 14)
+	amount.add_theme_color_override("font_color", Desk.LIGHT)
+	amount.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	amount.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	item_button.add_child(amount)
+	amount.set_anchors_and_offsets_preset(Control.PRESET_RIGHT_WIDE)
+	amount.offset_right = -12
+	_apply_art21r2_modal_button(item_button, &"art21r2.modal.item_row.normal", &"secondary", 15)
+	amount.minimum_size_changed.connect(func() -> void:
+		var extent := ceili(amount.get_minimum_size().x)
+		amount.offset_left = -extent - 12
+		for state: StringName in [&"normal", &"hover", &"pressed", &"hover_pressed", &"disabled", &"focus"]:
+			item_button.get_theme_stylebox(state).content_margin_right = extent + 17
+	)
+	item_button.add_theme_constant_override("h_separation", 7)
+	item_button.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	item_button.add_theme_constant_override("icon_max_width", roundi(32 * minf(_ui_scale_factor, 1.25)))
+	item_button.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	_apply_rarity_row_style(item_button, item)
-	var instance_id: String = String(item.get("instance_id", ""))
-	var stack_key := String(item.get("stack_key", RunUIViewModel.item_stack_key(item)))
-	var instance_ids: Array = (item.get("instance_ids", [instance_id]) as Array).duplicate()
 	_register_item_focus_target(item_button, instance_id, instance_ids, stack_key, &"info")
-	var show_detail := func() -> void: _show_item_detail(item)
+	var show_detail := _show_item_detail.bind(item_button, item, carried, block_reason)
 	item_button.pressed.connect(show_detail)
-	item_button.mouse_entered.connect(show_detail)
-	item_button.focus_entered.connect(show_detail)
-	item_button.tooltip_text = _item_detail_text(item)
 	if first_item_button == null:
 		first_item_button = item_button
-	row.add_child(item_button)
-	var drop_button := Button.new()
-	drop_button.name = "InventoryDropButton"
-	drop_button.focus_mode = Control.FOCUS_ALL
-	drop_button.text = "丢弃"
-	drop_button.custom_minimum_size = Vector2(
-		Art10UISkinKitScript.scaled_control_minimum(Vector2(72, 0), minf(_ui_scale_factor, 1.25)).x,
-		item_button_minimum_size.y
-	)
-	drop_button.disabled = not can_drop
-	drop_button.tooltip_text = "丢弃到当前房间地面，稍后可从地面物品重新拾取。" if can_drop else "已装备物品暂不可从此面板丢弃。"
-	_apply_art21r2_modal_button(drop_button, &"art21r2.modal.button.danger" if can_drop else &"art21r2.modal.button.secondary", &"danger" if can_drop else &"secondary", 14)
-	_register_item_focus_target(drop_button, instance_id, instance_ids, stack_key, &"drop")
+		show_detail.call()
+
 	var use_button := Button.new()
 	use_button.name = "InventoryUseButton"
-	use_button.focus_mode = Control.FOCUS_ALL
 	use_button.text = "使用"
-	use_button.custom_minimum_size = Vector2(
-		Art10UISkinKitScript.scaled_control_minimum(Vector2(72, 0), minf(_ui_scale_factor, 1.25)).x,
-		item_button_minimum_size.y
-	)
-	var can_use := can_drop and bool(item.get("can_consume", false))
-	use_button.disabled = not can_use
-	use_button.tooltip_text = "使用当前消耗品。" if can_use else "只有背包中的消耗品可使用。"
-	_apply_art21r2_modal_button(use_button, &"art21r2.modal.button.primary" if can_use else &"art21r2.modal.button.secondary", &"primary" if can_use else &"secondary", 14)
-	_register_item_focus_target(use_button, instance_id, instance_ids, stack_key, &"use")
-	use_button.pressed.connect(func() -> void: use_item_requested.emit(instance_id))
-	use_button.mouse_entered.connect(show_detail)
-	use_button.focus_entered.connect(show_detail)
-	row.add_child(use_button)
-	drop_button.pressed.connect(func() -> void: drop_item_requested.emit(instance_id))
-	drop_button.mouse_entered.connect(show_detail)
-	drop_button.focus_entered.connect(show_detail)
-	row.add_child(drop_button)
+	use_button.visible = carried and item.get("can_consume", false)
+	use_button.disabled = not use_button.visible or not block_reason.is_empty()
+	use_button.tooltip_text = block_reason if use_button.disabled else "使用一件。"
+	var drop_button := Button.new()
+	drop_button.name = "InventoryDropButton"
+	drop_button.text = "丢弃"
+	drop_button.visible = carried
+	drop_button.disabled = not carried or instance_id.is_empty()
+	drop_button.tooltip_text = block_reason if drop_button.disabled else "放下一件，留在当前房间，可重新拾取。"
+	for button: Button in [use_button, drop_button]:
+		var use := button == use_button
+		button.custom_minimum_size = Vector2(76 if size.x < 1000 else roundf(72 * minf(_ui_scale_factor, 1.25)), item_button_minimum_size.y)
+		_apply_art21r2_modal_button(button, &"art21r2.modal.button.primary" if use else &"art21r2.modal.button.danger", &"primary" if use else &"danger", 14)
+		if use:
+			Desk.button_face(button, false, true)
+		else:
+			Desk.danger_button(button)
+		if button.disabled:
+			button.focus_mode = Control.FOCUS_NONE
+		_register_item_focus_target(button, instance_id, instance_ids, stack_key, &"use" if use else &"drop")
+		row.add_child(button)
+		button.pressed.connect(func() -> void:
+			if button.disabled or not button.is_visible_in_tree():
+				return
+			if use:
+				use_item_requested.emit(instance_id)
+			else:
+				drop_item_requested.emit(instance_id)
+		)
+	for button: Button in [item_button, use_button, drop_button]:
+		button.focus_entered.connect(show_detail)
+		button.gui_input.connect(_row_input.bind(button, item_button))
+
+
+func _row_input(event: InputEvent, source: Button, info: Button) -> void:
+	if event is InputEventMouseMotion:
+		# Hover previews only. Never leave Enter armed on a different item.
+		if not source.has_focus() and not info.has_focus() and event.button_mask == 0:
+			item_scroll.follow_focus = false
+			info.grab_focus()
+			item_scroll.follow_focus = true
+		return
+	if event is InputEventMouseButton:
+		# A double click can land on the next item after the first is removed.
+		if event.double_click and event.button_index == MOUSE_BUTTON_LEFT:
+			source.accept_event()
+		return
+	if event.is_action_pressed(&"ui_page_down", true) or event.is_action_pressed(&"ui_page_up", true):
+		var step := maxi(1, int(detail_scroll.size.y) - tooltip_label.get_line_height())
+		detail_scroll.scroll_vertical += step if event.is_action_pressed(&"ui_page_down", true) else -step
+		source.accept_event()
+	elif event.is_action_pressed(&"ui_down", true) or event.is_action_pressed(&"ui_up", true):
+		# Automatic spatial focus search skips rows clipped by the scroll viewport.
+		var index := source.get_parent().get_index() + (1 if event.is_action_pressed(&"ui_down", true) else -1)
+		if index < 0:
+			close_button.grab_focus()
+		elif index < item_list.get_child_count():
+			var row := item_list.get_child(index)
+			var target := row.get_node(NodePath(source.name)) as Button
+			if target.disabled:
+				target = row.get_child(0) as Button
+			target.grab_focus()
+		source.accept_event()
+	elif event.is_action_pressed(&"ui_accept") and not item_scroll.get_global_rect().grow(1).encloses(source.get_global_rect()):
+		info.grab_focus()
+		item_scroll.ensure_control_visible(info)
+		source.accept_event()
 
 
 func _register_item_focus_target(control: Control, instance_id: String, instance_ids: Array, stack_key: String, item_action: StringName) -> void:
@@ -525,20 +757,16 @@ func _register_item_focus_target(control: Control, instance_id: String, instance
 		item_stack_focus_targets[_item_focus_key(stack_key, item_action)] = control
 
 
-func _restore_item_focus(instance_id: String, stack_key: String, item_action: StringName) -> void:
-	if not visible:
+func _restore_item_focus(instance_id: String, stack_key: String, item_action: StringName, index: int) -> void:
+	if not is_visible_in_tree():
 		return
 	var target := item_focus_targets.get(_item_focus_key(instance_id, item_action)) as Control
-	if _can_restore_focus(target):
-		target.grab_focus()
-		return
-	target = item_stack_focus_targets.get(_item_focus_key(stack_key, item_action)) as Control
-	if _can_restore_focus(target):
-		target.grab_focus()
-		return
-	var fallback := preferred_focus_control()
-	if _can_restore_focus(fallback):
-		fallback.grab_focus()
+	if not _can_restore_focus(target):
+		target = item_stack_focus_targets.get(_item_focus_key(stack_key, item_action)) as Control
+	if not _can_restore_focus(target):
+		# A depleted stack must not arm another item's use/drop action.
+		target = close_button if first_item_button == null else item_list.get_child(mini(index, item_list.get_child_count() - 1)).get_child(0) as Control
+	target.grab_focus()
 
 
 func _item_focus_key(instance_id: String, item_action: StringName) -> String:
@@ -563,14 +791,55 @@ func _grab_preferred_focus_if_valid() -> void:
 		target.grab_focus()
 
 
-func _show_item_detail(item: Dictionary) -> void:
-	if tooltip_label == null:
+func _show_item_detail(button: Button, item: Dictionary, carried: bool, block_reason: String) -> void:
+	button.set_pressed_no_signal(true)
+	if _selected_item == button:
 		return
-	tooltip_label.text = _item_detail_text(item)
-	Art10UISkinKitScript.apply_label(tooltip_label, 15, Color(0.86, 0.90, 0.84, 1.0))
+	if is_instance_valid(_selected_item):
+		_selected_item.set_pressed_no_signal(false)
+	_selected_item = button
+	if is_instance_valid(opening_controls):
+		_sync_focus_cycle()
+	var view := RunUIViewModel.item_presentation(item)
+	var shared := not carried or bool(item.get("can_consume", false)) or str(item.get("item_type", "")) == "consumable"
+	var category := str(item.get("category_label", view.type_label)) if carried else "装备"
+	var rarity: Dictionary = view.rarity
+	var name_color := Desk.INK
+	if rarity.normalized_key not in [ItemRarityDescriptorScript.TIER_1, ItemRarityDescriptorScript.UNKNOWN]:
+		var rarity_color: Color = rarity.color
+		name_color = rarity_color.darkened(0.60)
+	item_name.text = "%s · %s" % [category, rarity.label]
+	item_name.add_theme_color_override("font_color", name_color)
+	icon_preview.texture = button.icon
+	icon_preview.visible = icon_preview.texture != null
+	item_hint.text = block_reason
+	if block_reason.is_empty() and carried and item.get("can_consume", false):
+		var costs := PackedStringArray()
+		var params: Dictionary = item.get("effect_params", {})
+		if int(params.get("max_hp_cost", 0)) > 0:
+			costs.append("生命上限 −%d" % int(params.max_hp_cost))
+		if int(params.get("pressure_cost", 0)) > 0:
+			costs.append("压力 +%d" % int(params.pressure_cost))
+		item_hint.text = "　".join(costs)
+		if int(params.get("max_uses", 0)) > 0:
+			if not costs.is_empty():
+				item_hint.text += "\n"
+			item_hint.text += "每局限用 %d 次" % int(params.max_uses)
+	item_hint.visible = not item_hint.text.is_empty()
+	var load_text := "共享负重" if shared else "战利品负重"
+	if item.quantity > 1:
+		load_text += " · 单件重%d" % item.unit_weight
+	var details := PackedStringArray([view.display_name, load_text])
+	if not str(view.effect_text).is_empty():
+		details.append(view.effect_text)
+	if carried and not str(view.slot_text).is_empty():
+		details.append(view.slot_text)
+	tooltip_label.text = "\n".join(details)
+	item_flavor.text = Art10UISkinKitScript.sanitize_player_copy(str(item.get("flavor", "")))
+	item_flavor.visible = not item_flavor.text.is_empty() and item_flavor.text != view.effect_text
+	Art10UISkinKitScript.apply_label(tooltip_label, 15, Desk.INK)
 	_set_scaled_font(tooltip_label, 15)
-	if detail_scroll != null:
-		detail_scroll.scroll_vertical = 0
+	detail_scroll.scroll_vertical = 0
 
 
 func _item_summary_text(item: Dictionary) -> String:
@@ -578,22 +847,36 @@ func _item_summary_text(item: Dictionary) -> String:
 
 
 func _item_detail_text(item: Dictionary) -> String:
-	return Art10UISkinKitScript.sanitize_player_copy(
-		String(RunUIViewModel.item_presentation(item).get("detail_text", "尚未选择物品。"))
-	)
+	return RunUIViewModel.item_tooltip(item)
 
 
 func _command_result_text(result: Dictionary) -> String:
 	if result.is_empty():
 		return ""
-	var accepted := bool(result.get("accepted", result.get("ok", false)))
-	if not accepted:
-		var blocked := RunUIViewModel.command_result_text(result).replace("操作受阻：", "无法执行：")
-		return Art10UISkinKitScript.sanitize_player_copy(blocked)
-	var message := String(result.get("message", "")).strip_edges()
-	if message != "":
-		return Art10UISkinKitScript.sanitize_player_copy(RunUIViewModel.player_message(message))
-	return "背包内容已更新。"
+	var feedback := RunUIViewModel.command_result_text(result)
+	if not bool(result.get("accepted", result.get("ok", false))):
+		if _full_health and feedback.contains("生命已满"):
+			return "生命已满，治疗物品已保留。"
+		return Art10UISkinKitScript.sanitize_player_copy(feedback.replace("操作受阻：", ""))
+	var action: Dictionary = result.get("action_result", result)
+	if str(action.get("status", "")) == "use_consumable":
+		var preview: Dictionary = action.get("effect_result", {}).get("preview", {})
+		var before: Dictionary = preview.get("before", {})
+		var after: Dictionary = preview.get("after", {})
+		var changes := PackedStringArray()
+		var names := {"max_hp": "生命上限", "hp": "生命", "shield": "护盾", "pressure": "压力",
+			"black_coin": "黑币", "safe_gold": "金币", "salvage_capacity": "抢救容量"}
+		for key: String in names:
+			if before.has(key) and after.has(key) and before[key] != after[key]:
+				changes.append("%s %+d" % [names[key], int(after[key]) - int(before[key])])
+		if not changes.is_empty():
+			return "已使用%s　%s" % [RunUIViewModel.item_display_name(action.get("item", {})), "　".join(changes)]
+	if str(action.get("status", "")) == "dropped":
+		var dropped := RunUIViewModel.item_display_name(action.get("item", {}))
+		if dropped.length() > 14:
+			dropped = dropped.left(13) + "…"
+		return "已放下%s，可在原处重新拾取。" % dropped
+	return Art10UISkinKitScript.sanitize_player_copy(feedback)
 
 
 func _apply_rarity_row_style(button: Button, item: Dictionary) -> void:
@@ -601,8 +884,8 @@ func _apply_rarity_row_style(button: Button, item: Dictionary) -> void:
 	var rarity_color: Color = descriptor.get("color", Color(0.64, 0.72, 0.68, 1.0))
 	button.set_meta("rarity_border_token", StringName(descriptor.get("border_token", &"rarity.unknown")))
 	button.set_meta("rarity_display_text", String(descriptor.get("label", "未鉴定")))
-	for color_name in ["font_color", "font_hover_color", "font_focus_color", "font_pressed_color"]:
-		button.add_theme_color_override(color_name, rarity_color)
+	for color_name in ["font_color", "font_hover_color", "font_focus_color", "font_pressed_color", "font_hover_pressed_color"]:
+		button.add_theme_color_override(color_name, rarity_color.lerp(Color.WHITE, 0.35))
 	var marker := ColorRect.new()
 	marker.name = "InventoryItemRarityMarker"
 	marker.color = rarity_color
@@ -640,11 +923,11 @@ func _apply_art21r2_modal_panel(panel: PanelContainer, visual_key: StringName, p
 	# The admitted outer modal frame carries the material. Inner sections use
 	# one divider, leaving the full content width available to text and actions.
 	var style := StyleBoxFlat.new()
-	style.bg_color = Color("#111e2b")
-	style.border_color = Color("#456778")
+	style.bg_color = Color("#162826")
+	style.border_color = Color("#5e5b43")
 	style.border_width_bottom = 1
 	if String(visual_key).contains("title"):
-		style.bg_color = Color("#20333f")
+		style.bg_color = Color("#304139")
 	style.content_margin_left = padding + 2
 	style.content_margin_right = padding + 2
 	style.content_margin_top = padding
@@ -666,8 +949,7 @@ func _apply_art21r2_modal_button(button: Button, visual_key: StringName, tone: S
 	var inset_profile := Art10UISkinKitScript.control_inset_profile(size_class)
 	var content_insets: Vector4 = inset_profile.get("content", Vector4(padding, padding, padding, padding))
 	if visual_key == &"art21r2.modal.item_row.normal":
-		content_insets.y = 14.0
-		content_insets.w = 14.0
+		content_insets = Vector4(18, 8, padding, 8)
 	var normal := tone if tone in [&"primary", &"danger"] else &"normal"
 	if visual_key == &"art21r2.modal.item_row.normal":
 		normal = &"slot"

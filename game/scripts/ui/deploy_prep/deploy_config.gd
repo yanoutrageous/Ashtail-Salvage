@@ -18,7 +18,9 @@ const REGION_GRAYTAIL_EDGE := &"graytail_edge_preview"
 const SEED_POLICY_DEFER := &"defer_until_run_start"
 const RUN_ORIGIN_PREVIEW := &"deploy_prep_m3r"
 const EMERGENCY_CLAIM_ID := &"m6_emergency_ration"
+const CONSUMABLE_RETENTION_NOTE := "有「消耗品保留」天赋才能选回未使用的消耗品，放弃时每件占 10 点保全容量。"
 const ACTIVE_RUN_CANONICAL_FIELDS := [
+	"run_origin",
 	"map_config_id",
 	"map_display_name",
 	"map_mode",
@@ -164,7 +166,7 @@ static func with_active_run_preview(config: Dictionary, has_active_run: bool) ->
 	return result
 
 
-static func with_active_run_config(config: Dictionary, run_start_config: Dictionary) -> Dictionary:
+static func with_active_run_config(config: Dictionary, run_start_config: Dictionary, first_recovery_picked_up := false) -> Dictionary:
 	var equipment := _array_copy(run_start_config.get("selected_equipment_items", []))
 	var consumables := _array_copy(run_start_config.get("selected_consumable_items", []))
 	var recalculated := _recalculate_loadout(config, equipment, consumables)
@@ -181,7 +183,39 @@ static func with_active_run_config(config: Dictionary, run_start_config: Diction
 	result["active_run_preview"] = active_run_preview(true)
 	result["active_run_locked"] = true
 	result["active_run_id"] = str(run_start_config.get("run_id", ""))
+	var tutorial: bool = result.get("map_config_id") == TutorialMapCatalog.MAP_ID
+	if tutorial:
+		var lesson := TutorialMapCatalog.definition()
+		result["map_mode"] = lesson.map_mode
+		result["map_mode_label"] = "固定教学演练"
+		result["difficulty"] = lesson.difficulty
+		result["difficulty_label"] = lesson.difficulty_label
+		result["selected_difficulty"] = lesson.difficulty
+		result["map_display_name"] = lesson.display_name
+		result["selected_objective_id"] = &""
+		result["selected_objective_label"] = "教学目标"
+		result["commission_candidates"] = []
+		result["selected_map_summary"] = "5×5 教学演练"
+		result["selected_objective_summary"] = "练习判断雷房，找到信标并确认撤离。"
+		if result.get("run_origin") == TutorialMapCatalog.FIRST_RECOVERY_ORIGIN:
+			result["first_recovery_picked_up"] = first_recovery_picked_up
+			result["map_display_name"] = "3×2 新手演练"
+			result["selected_map_summary"] = result.map_display_name
+			result["selected_objective_summary"] = "已拾取练习物资，前往信标确认撤离。" if first_recovery_picked_up else "拾取一件练习物资，再从信标撤离。"
+		result["objective_preview"] = _objective_preview().merged({
+			"selected_id": &"", "selected_label": result.selected_objective_summary,
+			"difficulty_match": "tutorial", "reward_type_preview": [],
+		}, true)
+		result.loadout_preview.selected_objective = result.selected_objective_summary
+		result["history_metadata"] = history_metadata_for(result)
+	result.loadout_preview.consumable_note = "练习物资不会带回仓库。" if tutorial else CONSUMABLE_RETENTION_NOTE
 	result["right_summary_preview"] = right_summary_preview(result)
+	if tutorial:
+		result.asset_attendance_preview.consumable_note = result.loadout_preview.consumable_note
+		result.risk_summary.lines = result.right_summary_preview.risk.duplicate()
+		result.effect_summary.lines = result.right_summary_preview.effect.duplicate()
+		result["initial_risk_summary"] = result.risk_summary.duplicate(true)
+		result["initial_effect_summary"] = result.effect_summary.duplicate(true)
 	return result
 
 
@@ -191,9 +225,13 @@ static func refresh_from_meta(config: Dictionary, meta_summary: Dictionary, has_
 	refreshed["purchase_quantities"] = _dictionary_copy(
 		config.get("purchase_quantities", {})
 	)
-	var previous_map_id := str(config.get("map_config_id", "classic_7x7_simple"))
-	if (refreshed.get("unlocked_map_ids", []) as Array).has(previous_map_id):
-		refreshed = _dictionary_copy(select_map(refreshed, previous_map_id).get("config", refreshed))
+	var map_id := str(config.get("map_config_id", "classic_7x7_simple"))
+	# Only the first completion retires the tutorial draft. Later replays are deliberate.
+	var first_lesson: bool = not config.get("tutorial_completed", false) or config.get("run_origin") == TutorialMapCatalog.FIRST_RECOVERY_ORIGIN
+	if not has_active_run and map_id == TutorialMapCatalog.MAP_ID and refreshed.tutorial_completed and first_lesson:
+		map_id = refreshed.map_config_id
+	if (refreshed.get("unlocked_map_ids", []) as Array).has(map_id):
+		refreshed = _dictionary_copy(select_map(refreshed, map_id).get("config", refreshed))
 	var previous_commission_id := str(config.get("selected_objective_id", ""))
 	var commission_result := _select_m7_commission(refreshed, previous_commission_id)
 	if bool(commission_result.get("changed", false)):
@@ -377,7 +415,7 @@ static func adjust_warehouse_stack_quantity(
 			"changed": false,
 			"message": "数量已达到当前可用边界。",
 		}
-	return _toggle_warehouse_item(config, target_id)
+	return apply_card_action(config, &"warehouse", StringName("m3r_" + target_id))
 
 
 static func select_map(config: Dictionary, map_id: String) -> Dictionary:
@@ -457,6 +495,16 @@ static func _select_m7_commission(config: Dictionary, commission_id: String) -> 
 	return {"config": result, "changed": true, "message": "已选择委托：%s。" % str(selected.get("display_name", commission_id))}
 
 
+static func equipment_slot_blocker(equipment: Array, item: Dictionary) -> StringName:
+	var slot := str(item.get("equipment_slot", "")).strip_edges()
+	if slot.is_empty():
+		return &"missing_equipment_slot"
+	for equipped in equipment:
+		if str(equipped.get("equipment_slot", "")).strip_edges() == slot:
+			return &"occupied_equipment_slot"
+	return &"ok"
+
+
 static func _toggle_warehouse_item(config: Dictionary, instance_id: String) -> Dictionary:
 	var item := _find_warehouse_item(config, instance_id)
 	if not item.is_empty() and str(item.get("item_type", "")) == "collectible":
@@ -490,12 +538,10 @@ static func _toggle_warehouse_item(config: Dictionary, instance_id: String) -> D
 			return {"config": config.duplicate(true), "changed": false, "message": str(recalculated.get("message", "移出后配置不合法。"))}
 		return {"config": recalculated.get("config", result), "changed": true, "message": "%s 已移出本次出勤。" % str(item.get("display_name", item.get("item_id", "物品")))}
 	if bool(item.get("can_equip", false)):
-		var slot := str(item.get("equipment_slot", "")).strip_edges()
-		if slot.is_empty():
-			return {"config": config.duplicate(true), "changed": false, "message": "该装备缺少有效部位，无法穿戴。"}
-		for raw_equipment in equipment:
-			var equipped := _dictionary_copy(raw_equipment)
-			if str(equipped.get("equipment_slot", "")).strip_edges() == slot:
+		match equipment_slot_blocker(equipment, item):
+			&"missing_equipment_slot":
+				return {"config": config.duplicate(true), "changed": false, "message": "该装备缺少有效部位，无法穿戴。"}
+			&"occupied_equipment_slot":
 				return {"config": config.duplicate(true), "changed": false, "message": "同一装备部位不能重复穿戴。"}
 		equipment.append(item.duplicate(true))
 	else:
@@ -537,37 +583,31 @@ static func _recalculate_loadout(config: Dictionary, equipment: Array, consumabl
 	var result := config.duplicate(true)
 	var profile := _dictionary_copy(result.get("profile_fields", {}))
 	var capacity := int(profile.get("backpack_capacity", M3RItemUsabilityModelScript.BASE_BACKPACK_CAPACITY))
-	var equipment_capacity := M3RItemUsabilityModelScript.BASE_EQUIPMENT_CAPACITY
 	var salvage_capacity := int(profile.get("failure_salvage_capacity", M3RItemUsabilityModelScript.BASE_FAILURE_SALVAGE_CAPACITY))
 	var mine_dmg_reduce := int(profile.get("mine_dmg_reduce", 0))
 	var pressure_reduce := int(profile.get("protocol_pressure_reduce", 0))
 	var search_reward_bonus := int(profile.get("search_reward_bonus", 0))
 	var scan_hint_bonus := int(profile.get("scan_hint_bonus", 0))
-	var effects := M3RItemUsabilityModelScript.build_equipment_effects(equipment)
-	for raw_effect in effects:
-		var effect := _dictionary_copy(raw_effect)
+	var loadout := M3RItemUsabilityModelScript.project_loadout(profile, equipment, consumables)
+	for effect in loadout.equipment_effects:
 		match str(effect.get("effect_kind", "")):
 			"backpack_capacity": capacity += int(effect.get("effect_amount", 0))
-			"equipment_capacity": equipment_capacity += int(effect.get("effect_amount", 0))
 			"salvage_capacity": salvage_capacity += int(effect.get("effect_amount", 0))
 			"mine_damage_reduce": mine_dmg_reduce += int(effect.get("effect_amount", 0))
 			"protocol_pressure_reduce": pressure_reduce += int(effect.get("effect_amount", 0))
 			"search_reward": search_reward_bonus += int(effect.get("effect_amount", 0))
 			"scan_hint": scan_hint_bonus += int(effect.get("effect_amount", 0))
-	var used := 0
-	for raw_item in equipment + consumables:
-		used += maxi(0, int(_dictionary_copy(raw_item).get("weight", 0)))
-	if used > equipment_capacity:
-		return {"config": config.duplicate(true), "valid": false, "message": "共享负重超限：%d / %d（穿戴装备与补给）。" % [used, equipment_capacity]}
+	if loadout.equipment_used > loadout.equipment_capacity:
+		return {"config": config.duplicate(true), "valid": false, "message": "共享负重超限：%d / %d（穿戴装备与补给）。" % [loadout.equipment_used, loadout.equipment_capacity]}
 	result["selected_equipment_items"] = _array_copy(equipment)
-	result["selected_consumable_items"] = _array_copy(consumables)
+	result["selected_consumable_items"] = loadout.selected_consumable_items
 	result["selected_equipment_ids"] = _instance_ids(equipment)
 	result["selected_consumable_ids"] = _instance_ids(consumables)
 	result["selected_loadout"] = _instance_ids(equipment)
 	result["carried_consumables"] = _instance_ids(consumables)
-	result["equipment_effects"] = effects
-	result["equipment_used"] = used
-	result["equipment_capacity"] = equipment_capacity
+	result["equipment_effects"] = loadout.equipment_effects
+	result["equipment_used"] = loadout.equipment_used
+	result["equipment_capacity"] = loadout.equipment_capacity
 	result["bag_used"] = 0
 	result["bag_limit"] = capacity
 	result["backpack_capacity"] = capacity
@@ -734,6 +774,14 @@ static func build_preview_lines(config: Dictionary) -> Dictionary:
 
 
 static func right_summary_preview(config: Dictionary) -> Dictionary:
+	if config.get("map_config_id") == TutorialMapCatalog.MAP_ID and config.get("active_run_locked", false):
+		return {
+			"map": [str(config.get("selected_map_summary", ""))],
+			"objective": [str(config.get("selected_objective_summary", ""))],
+			"config": ["训练物资由基地配发"],
+			"effect": ["不消耗仓库物资"],
+			"risk": ["演练物资不会带回仓库", "放弃后无法继续本局"],
+		}
 	var map_label := str(config.get("map_mode_label", "Classic Minesweeper"))
 	var difficulty_label := str(config.get("difficulty_label", "Normal"))
 	var region_label := str(config.get("region_label", "Graytail Edge"))
@@ -744,8 +792,8 @@ static func right_summary_preview(config: Dictionary) -> Dictionary:
 		"map": ["地图：%s" % map_label, "难度：%s" % difficulty_label, "区域：%s" % region_label],
 		"objective": ["委托：%s" % str(config.get("selected_objective_label", "回收补给箱")), "达成条件并成功撤离后自动发放奖励", "当前探索：%s" % str(active_run.get("label", "no active run"))],
 		"config": ["装备实例：%s" % _join_array(equipment_ids, "无"), "消耗品实例：%s" % _join_array(consumable_ids, "无"), "共享负重：%d/%d" % [int(config.get("equipment_used", 0)), int(config.get("equipment_capacity", M3RItemUsabilityModelScript.BASE_EQUIPMENT_CAPACITY))], "战利品：%d/%d" % [int(config.get("bag_used", 0)), int(config.get("bag_limit", M3RItemUsabilityModelScript.BASE_BACKPACK_CAPACITY))]],
-		"effect": ["穿戴装备与补给共用负重", "未穿戴装备与战利品占用独立背包", "所有消耗品在任意终局清除", "失败保全按重量由玩家确认"],
-		"risk": ["黑色资源仅成功时转为金色资源", "放弃不保全物品但保留直接获得的金色资源", "当前进程可返回整备并继续同一局", "失败抢救确认前不会写入局外进度"],
+		"effect": ["穿戴装备与补给共用负重", "未穿戴装备与战利品占用独立背包", "保留未使用的消耗品需要对应天赋", "失败或放弃时按保全容量选择物品"],
+		"risk": ["黑币仅在成功撤离时转为金币", "放弃时黑币清零，已锁定的金币保留", "可按保全容量选回物品，其余遗失", "放弃后无法继续本局"],
 	}
 
 
@@ -796,7 +844,7 @@ static func active_run_preview(has_active_run: bool) -> Dictionary:
 			"abandon_disabled": false,
 			"config_lock_note": "Start is disabled while an active run exists.",
 			"abandon_requires_confirm": true,
-			"abandon_confirm_text": "Abandon loses black resources and all items, retains direct gold, and cannot be undone.",
+			"abandon_confirm_text": "放弃后无法继续本局。",
 			"preview": false,
 			"display_only": false,
 			"read_only": true,
@@ -860,7 +908,7 @@ static func _asset_attendance_preview() -> Dictionary:
 		"title": "M3R asset attendance",
 		"main_item_types": ["equipment", "consumable", "collectible", "special"],
 		"metadata_only": ["unique", "cosmetic", "task_item", "commission_item", "sample"],
-		"consumable_note": "All carry-in and in-run consumables clear on success, failure, or abandon; they never return to the warehouse or enter salvage.",
+		"consumable_note": CONSUMABLE_RETENTION_NOTE,
 		"display_only": false,
 		"read_only": true,
 		"preview": false,
@@ -912,7 +960,7 @@ static func _loadout_preview() -> Dictionary:
 		"purchased_not_carried": [],
 		"configured_item_count": 0,
 		"preset_note": "No warehouse loadout selected.",
-		"consumable_note": "Unused carry-in consumables follow M3 settlement rules.",
+		"consumable_note": CONSUMABLE_RETENTION_NOTE,
 		"display_only": false,
 		"read_only": true,
 		"preview": false,
@@ -930,7 +978,7 @@ static func _loadout_from_m3r(m3r_fields: Dictionary) -> Dictionary:
 		"purchased_not_carried": [],
 		"configured_item_count": equipment.size() + consumables.size(),
 		"preset_note": "M6 uses only the warehouse instances selected by the player.",
-		"consumable_note": "Carry-in and in-run consumables are cleared when the run ends, even when unused.",
+		"consumable_note": CONSUMABLE_RETENTION_NOTE,
 		"display_only": false,
 		"read_only": true,
 		"preview": false,
@@ -993,6 +1041,19 @@ static func config_validity(config: Dictionary) -> Dictionary:
 	return _config_validity_for(config)
 
 
+static func opening_offer_state(config: Dictionary) -> Dictionary:
+	var meta := _dictionary_copy(config.get("meta_progress_summary", {}))
+	var qualified := Z2Rules.applies_to(meta) and _array_copy(meta.get("talent_flags", [])).has("z2_talent_15")
+	var offer := _dictionary_copy(meta.get("z2_opening_offer", {}))
+	var key := "%s:opening:%d" % [str(meta.get("profile_id", "")), int(meta.get("run_count", 0))]
+	if str(offer.get("offer_key", "")) != key:
+		offer = {}
+	var closed := str(offer.get("status", "")) in ["selected", "skipped"]
+	var locked := bool(config.get("active_run_locked", false)) or not _dictionary_copy(meta.get("admission", {})).is_empty()
+	return {"qualified": qualified, "offer": offer, "closed": closed, "locked": locked,
+		"refresh_cost": (int(offer.get("refresh_count", 0)) + 1) * 5, "gold": int(meta.get("gold", 0))}
+
+
 static func _config_validity_for(config: Dictionary) -> Dictionary:
 	var used := int(config.get("bag_used", 0))
 	var limit := int(config.get("bag_limit", M3RItemUsabilityModelScript.BASE_BACKPACK_CAPACITY))
@@ -1029,6 +1090,10 @@ static func _config_validity_for(config: Dictionary) -> Dictionary:
 		reason_code = &"equipment_overweight"
 	elif used > limit:
 		reason_code = &"backpack_overweight"
+	var opening := opening_offer_state(config)
+	if valid and map_id != "tutorial_5x5" and opening.qualified and not opening.closed and not bool(config.get("active_run_locked", false)):
+		valid = false
+		reason_code = &"opening_selection_required"
 	return {
 		"label": "M6 出勤配置合法" if valid else "出勤配置需要调整",
 		"checks": [
@@ -1058,7 +1123,7 @@ static func _action_intent_boundaries_preview() -> Dictionary:
 	return {
 		"start_intent": "Builds a real minimal RunStartConfig and routes it into the existing standard_10x10 start path.",
 		"continue_intent": "An active in-process run can return from DeployPrep without creating a second run.",
-		"abandon_intent": "Abandon requires strong confirmation and routes to the real zero-salvage settlement branch.",
+		"abandon_intent": "Abandon requires confirmation and uses the current run's settlement rules.",
 		"requires_confirm": ["abandon"],
 		"blocked_actions": ["full_process_restart_persistence"],
 		"display_only": false,

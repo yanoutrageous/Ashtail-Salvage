@@ -1,5 +1,14 @@
 extends Node2D
 class_name G41RoomRuntimeView
+const RecoveryGuideLight := preload("res://scripts/ui/tutorial/first_recovery_guide_light.gd")
+const RookieCatalog := preload("res://scripts/gameplay/combat/g41_monster_catalog.gd")
+const RANK_WARNING_TEXTURE := preload("res://assets/voxel/hostile_v10/warning.png")
+const RANK_CRACK_TEXTURE := preload("res://assets/voxel/hostile_v10/cracked_rock.png")
+const AttackTextures := preload("res://scripts/presentation/voxel_a1/voxel_attack_textures.gd")
+const EnemyPalette := preload("res://scripts/presentation/voxel_a1/voxel_enemy_palette.gd")
+const HADES_WAKE_SECONDS := 0.22
+
+
 
 signal context_action_requested(action: StringName, payload: Dictionary)
 signal room_entry_feedback_requested(feedback: Dictionary)
@@ -75,7 +84,21 @@ const SOUTH_DOOR_PROMPT_LIFT_LOCAL := 0.13
 # back onto the authoritative attack origin instead of subtracting it twice.
 const SLASH_SOURCE_ORIGIN := Vector2(131.0, 95.0)
 const SLASH_SOURCE_RADIUS := 113.0
+const RoomView = preload("res://scripts/presentation/B/B_event_room_view.gd")
+const RETAINED_ROOMS := 3
+const LANDING_KEY := "Landing/Normal"
 var surroundings: Node2D
+var retained_room_views: Dictionary = {}
+var _room_face_worker: Thread
+var _worker_room_key := ""
+var _room_face_cache: Dictionary = {}
+var _landing_faces: Dictionary = {}
+var _box_arrays: Array = []
+var _staged_room_view: Node2D
+var _staged_room_cell := Vector2i(-1, -1)
+var _staged_room_key := ""
+var doorway_light: Tween
+var fading_neighbor: Sprite2D
 var b_room_view: Node2D
 var combat_art: Node2D
 var room_key: String = ""
@@ -91,10 +114,18 @@ var focused_interaction_id: String = ""
 var focus_residence_elapsed := 0.0
 var focus_lost_elapsed := 0.0
 var combat_snapshot: Dictionary = {}
+var hades_wake: Dictionary = {}
+var hades_wake_elapsed := 0.0
 var latest_room_snapshot: Dictionary = {}
 var world_projection: Dictionary = {}
 var door_projections: Array[Dictionary] = []
 var door_visuals: Dictionary = {}
+var drill_direction_colors: Dictionary = {}
+var drill_guide_elapsed := 0.0
+var drill_stage: StringName = &""
+var drill_light: Node2D
+var drill_refresh_left := 0.0
+var drill_light_phase := 0.0
 var foreground_occluders: Dictionary = {}
 var logical_obstacles: Array[Rect2] = []
 var obstacle_descriptors: Array[Dictionary] = []
@@ -111,8 +142,6 @@ var mine_feedback_elapsed := 0.0
 var mine_feedback_frame := -1
 var exit_pulse_elapsed := 0.0
 var exit_pulse_frame := -1
-var doorway_light: Tween
-var fading_neighbor: Sprite2D
 var nearby_available_door := Vector2i.ZERO
 var nearby_door_direction := Vector2i.ZERO
 var nearby_door_state: StringName = &""
@@ -122,23 +151,125 @@ func _ready() -> void:
 	_ensure_layers()
 
 
-func configure_room(snapshot: Dictionary) -> void:
+func _exit_tree() -> void:
+	if _room_face_worker != null:
+		_room_face_worker.wait_to_finish()
+
+
+func warm_landing() -> void:
+	# The turntable is always the same room. Prepare CPU arrays in the hall,
+	# but leave the drill/formal furnishings and all live state to configure().
+	if _room_face_worker == null and _landing_faces.is_empty():
+		_prepare_faces(_voxel_room_entry([], {"current_room": &"Normal", "search_state_data": {"reason": "spawn"}}))
+
+
+func warm_neighbor_geometry(context: RunContext, direction: Vector2i, player_position: Vector2) -> void:
+	if b_room_view == null or context.truth_map == null:
+		return
+	_collect_room_faces()
+	if _room_face_worker != null:
+		return
+	var target := context.get_current_pos() + direction
+	if retained_room_views.has(target) or not context.is_inside(target):
+		return
+	var kind := context.truth_map.get_room_type(target)
+	# Event rooms use authored scenes and their own state-dependent layout.
+	if kind not in [&"Normal", &"Spawn", &"Chest", &"Monster", &"Boss", &"Combat"]:
+		return
+	var arrival := target == context.truth_map.spawn_pos
+	var geometry_key := _room_art_key(kind, &"", target, arrival)
+	if geometry_key == _staged_room_key:
+		return
+	var warmed := _room_face_cache.has(geometry_key) or (geometry_key == LANDING_KEY and not _landing_faces.is_empty())
+	if warmed and (player_position - Vector2(0.5, 0.5)).dot(Vector2(direction)) < 0.16:
+		return
+	var snapshot := {"position": target, "current_room": kind, "mode": context.mode}
+	if arrival:
+		snapshot["search_state_data"] = {"reason": "spawn"}
+	var projection := WorldObjectProjectionScript.build(snapshot)
+	var room := _voxel_room_entry(_dictionary_array(projection.world_objects), snapshot)
+	if warmed:
+		var locked := kind == &"Monster" and not context.truth_map.is_cleared(target)
+		_stage_neighbor_view(target, room, context.mode, locked)
+		return
+	_prepare_faces(room)
+
+
+func _prepare_faces(room: Dictionary) -> void:
+	if _box_arrays.is_empty():
+		_box_arrays = BoxMesh.new().get_mesh_arrays()
+	var worker := Thread.new()
+	if worker.start(RoomView.prepare_generated_faces.bind(room, _box_arrays), Thread.PRIORITY_LOW) == OK:
+		_room_face_worker = worker
+		_worker_room_key = room.geometry_key
+
+
+func _stage_neighbor_view(target: Vector2i, room: Dictionary, mode: StringName, anticipate_combat: bool) -> void:
+	_clear_staged_room()
+	room["polished"] = true
+	if mode != &"tutorial":
+		room["breakables"] = VoxelRoomBreakables.for_room(room.room_type, &"")
+	_staged_room_key = room.geometry_key
+	_staged_room_cell = target
+	_staged_room_view = RoomView.new()
+	add_child(_staged_room_view)
+	_staged_room_view.set("prepared_room_faces", _take_faces(_staged_room_key))
+	_staged_room_view.call("configure", room)
+	_staged_room_view.stage_offscreen(anticipate_combat)
+
+
+func _clear_staged_room() -> void:
+	if is_instance_valid(_staged_room_view):
+		_staged_room_view.queue_free()
+	_staged_room_view = null
+	_staged_room_cell = Vector2i(-1, -1)
+	_staged_room_key = ""
+
+
+func _collect_room_faces() -> void:
+	if _room_face_worker == null or _room_face_worker.is_alive():
+		return
+	var faces: Dictionary = _room_face_worker.wait_to_finish()
+	_room_face_worker = null
+	if _worker_room_key == LANDING_KEY:
+		_landing_faces = faces
+		return
+	if _room_face_cache.size() >= RETAINED_ROOMS:
+		_room_face_cache.erase(_room_face_cache.keys().front())
+	_room_face_cache[_worker_room_key] = faces
+
+
+func _take_faces(key: String) -> Dictionary:
+	if key == LANDING_KEY:
+		# The room view clears its copy after mounting. Vertex arrays are immutable.
+		return _landing_faces.duplicate()
+	var faces: Dictionary = _room_face_cache.get(key, {})
+	_room_face_cache.erase(key)
+	return faces
+
+
+func configure_room(snapshot: Dictionary, next_combat_snapshot: Variant = null) -> void:
 	var departing := Vector2i.ZERO
 	var incoming_light := Color.WHITE
 	if surroundings != null and not latest_room_snapshot.is_empty():
 		if snapshot.get("run_id") != latest_room_snapshot.get("run_id"):
-			surroundings.memory.clear()
+			_clear_retained_rooms()
 		elif snapshot.get("position") != latest_room_snapshot.get("position"):
 			departing = Vector2i(latest_room_snapshot.position) - Vector2i(snapshot.position)
 			var incoming := surroundings.neighbors.get(-departing) as Sprite2D
 			if incoming != null and incoming.visible:
 				incoming_light = incoming.self_modulate * incoming.modulate
-			surroundings.remember(latest_room_snapshot.position, b_room_view)
+			if combat_art != null:
+				surroundings.remember(latest_room_snapshot.position, b_room_view)
 		if departing != Vector2i.ZERO or snapshot.get("run_id") != latest_room_snapshot.get("run_id"):
 			if doorway_light != null: doorway_light.kill()
 			if is_instance_valid(fading_neighbor): fading_neighbor.modulate = Color.WHITE
 			if is_instance_valid(b_room_view): b_room_view.modulate = Color.WHITE
-	latest_room_snapshot = snapshot.duplicate(true)
+	if combat_art != null and departing != Vector2i.ZERO:
+		_switch_room_view(Vector2i(latest_room_snapshot.position), Vector2i(snapshot.position))
+	# Retain an independent top-level map; room projection only reads nested
+	# snapshot values and makes its own copies for mutable projections.
+	latest_room_snapshot = snapshot.duplicate()
 	var pos: Vector2i = snapshot.get("position", Vector2i.ZERO)
 	if not last_room_entry_result.is_empty() and Vector2i(last_room_entry_result.get("position", pos)) != pos:
 		last_room_entry_result.clear()
@@ -153,9 +284,39 @@ func configure_room(snapshot: Dictionary) -> void:
 	if room_type != &"Exit":
 		exit_pulse_elapsed = 0.0
 		exit_pulse_frame = -1
+	var guide: Dictionary = {}
+	var start: Dictionary = snapshot.get("run_start_config", {})
+	var next_stage: StringName = &""
+	if bool(snapshot.get("run_active", false)) and start.get("run_origin", &"") == TutorialMapCatalog.FIRST_RECOVERY_ORIGIN:
+		next_stage = StringName(TutorialService.first_recovery_guide(snapshot).get("id", &""))
+		match next_stage:
+			&"drill_walk", &"drill_return":
+				guide[Vector2i.RIGHT] = RecoveryGuideLight.JADE
+			&"drill_route":
+				guide[Vector2i.RIGHT] = RecoveryGuideLight.GOLD
+				guide[Vector2i.DOWN] = Color("#efa26b")
+			&"drill_carry":
+				var direction := Vector2i.DOWN if pos == Vector2i(2, 0) else Vector2i.RIGHT
+				guide[direction] = RecoveryGuideLight.JADE
+			&"drill_recover_loot":
+				guide[Vector2i.UP] = RecoveryGuideLight.GOLD
+				guide[Vector2i.LEFT] = Color("#efa26b")
+	if guide != drill_direction_colors or next_stage != drill_stage:
+		drill_direction_colors = guide
+		drill_stage = next_stage
+		drill_guide_elapsed = 0.0
+		drill_refresh_left = 0.0
+		drill_light_phase = 0.0
+		if drill_light != null:
+			drill_light.hide()
 	_ensure_layers()
+	if next_combat_snapshot is Dictionary:
+		combat_snapshot = next_combat_snapshot
+		last_door_locked = bool(combat_snapshot.get("door_locked", false))
 	_rebuild_world_projection()
-	if absi(departing.x) + absi(departing.y) == 1 and b_room_view != null and b_room_view.visible:
+	if next_combat_snapshot is Dictionary:
+		apply_combat_snapshot(next_combat_snapshot)
+	if absi(departing.x) + absi(departing.y) == 1 and b_room_view != null and b_room_view.visible and not Art24MotionSettingsScript.reduce_motion_enabled():
 		fading_neighbor = surroundings.neighbors.get(departing) as Sprite2D
 		b_room_view.modulate = incoming_light
 		doorway_light = create_tween().set_parallel(true).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
@@ -174,15 +335,87 @@ func configure_room(snapshot: Dictionary) -> void:
 
 func advance(delta: float, player_local_pos: Vector2, next_combat_snapshot: Dictionary = {}) -> void:
 	last_player_local_pos = player_local_pos
+	_advance_recovery_light(delta)
+	if not drill_direction_colors.is_empty() and drill_guide_elapsed < 1.15:
+		drill_guide_elapsed = minf(1.15, drill_guide_elapsed + delta)
+		queue_redraw()
 	if b_room_view != null and b_room_view.visible:
 		b_room_view.call("update_player_depth", player_local_pos)
 	if chest != null:
 		chest.advance(delta)
 	_advance_special_visuals(delta)
 	_update_focus(player_local_pos, delta)
+	_advance_hades_wake(delta, next_combat_snapshot)
 	apply_combat_snapshot(next_combat_snapshot)
 	_update_available_door_cue(player_local_pos)
 	_update_visual_depths(player_local_pos)
+
+
+func _advance_recovery_light(delta: float) -> void:
+	if context_ui_suppressed or drill_stage not in [&"drill_walk", &"drill_return", &"drill_route", &"chest_rule", &"drill_pickup", &"drill_carry", &"drill_recover_loot", &"exit_goal"]:
+		if drill_light != null:
+			drill_light.hide()
+		return
+	drill_refresh_left -= delta
+	if drill_refresh_left > 0.0:
+		return
+	drill_refresh_left = 0.05
+	drill_light_phase = 0.0 if Art24MotionSettingsScript.reduce_motion_enabled() else fposmod(drill_light_phase + 0.05, 20.0)
+	if drill_light == null:
+		drill_light = RecoveryGuideLight.new()
+		drill_light.name = "FirstRecoveryGroundGuide"
+		drill_light.z_index = 60
+		add_child(drill_light)
+	var paths: Array[Dictionary] = []
+	var foot := ActorViewScript.local_to_world(last_player_local_pos)
+	for door in door_projections:
+		var direction := Vector2i((door.get("payload", {}) as Dictionary).get("direction", Vector2i.ZERO))
+		if drill_direction_colors.has(direction) and door.get("visual_state", &"") == &"available":
+			var anchor := ActorViewScript.local_to_world(Rect2(door.get("body_rect", Rect2())).get_center()) - Vector2(direction) * 31.0
+			var caption := "去岔路"
+			match drill_stage:
+				&"drill_route": caption = "去开箱" if direction == Vector2i.RIGHT else "去战斗"
+				&"drill_return": caption = "去撤离"
+				&"drill_carry": caption = "撤离点"
+				&"drill_recover_loot": caption = "物资房" if direction == Vector2i.UP else "战斗房"
+			paths.append({
+				"anchor": anchor, "foot": foot, "color": drill_direction_colors[direction],
+				"door": true, "caption": caption, "below": direction == Vector2i.DOWN,
+			})
+	var target: Node2D
+	var marker_height := 26.0
+	match drill_stage:
+		&"chest_rule":
+			target = chest
+			marker_height = 61.0
+		&"drill_pickup":
+			var closest := INF
+			for entity: Node2D in ground_loot_entities.values():
+				if is_instance_valid(entity) and entity.visible:
+					var distance := foot.distance_squared_to(entity.position)
+					if distance < closest:
+						target = entity
+						closest = distance
+			if target == null:
+				target = chest
+		&"exit_goal":
+			target = _special_entity_for_kind(&"exit") as Node2D
+			marker_height = 65.0
+	if target is GroundLootEntityScript and target.reveal_remaining > 0.0:
+		target = null
+	if is_instance_valid(target):
+		var anchor := to_local(target.global_position)
+		var caption := ""
+		if foot.distance_to(anchor) > 112.0:
+			match drill_stage:
+				&"chest_rule": caption = "物资箱"
+				&"drill_pickup": caption = "靠近拾取"
+				&"exit_goal": caption = "撤离信标"
+		paths.append({
+			"anchor": anchor, "foot": foot, "height": marker_height, "caption": caption,
+			"color": RecoveryGuideLight.JADE if drill_stage == &"exit_goal" else RecoveryGuideLight.GOLD,
+		})
+	drill_light.apply_paths(paths, drill_light_phase)
 
 
 func set_context_ui_suppressed(suppressed: bool) -> void:
@@ -197,8 +430,8 @@ func set_context_ui_suppressed(suppressed: bool) -> void:
 		_update_focus(last_player_local_pos)
 
 
-func request_nearest_interaction(player_local_pos: Vector2, allow_visible_focus_grace: bool = false) -> Dictionary:
-	var nearest = _nearest_actionable_interactable(player_local_pos, allow_visible_focus_grace)
+func request_nearest_interaction(player_local_pos: Vector2, allow_visible_focus_grace: bool = false, kinds: Array = []) -> Dictionary:
+	var nearest = _nearest_actionable_interactable(player_local_pos, allow_visible_focus_grace, kinds)
 	if nearest == null:
 		return {
 			"accepted": false,
@@ -238,6 +471,24 @@ func activate_context_primary() -> bool:
 	return context_popup != null and context_popup.activate_primary()
 
 
+func activate_pickup_at(player_local_pos: Vector2) -> bool:
+	if context_ui_suppressed or context_popup == null:
+		return false
+	var kinds := [&"ground_loot"]
+	if chest != null and chest.is_opened() and not world_projection.get("chest_contents", []).is_empty():
+		kinds.append(&"chest")
+	# Match the visible button and E's brief exit margin at the edge.
+	var target = _nearest_actionable_interactable(player_local_pos, true, kinds)
+	if target == null:
+		return false
+	focused_interaction_id = target.interaction_id
+	focus_residence_elapsed = 0.0
+	focus_lost_elapsed = 0.0
+	_refresh_context_popup(player_local_pos, target)
+	var instance_id := str(target.payload.get("instance_id", "")) if target != chest else ""
+	return context_popup.activate_pickup(instance_id)
+
+
 func apply_chest_search_result(result: Dictionary, snapshot: Dictionary) -> void:
 	configure_room(snapshot)
 	if chest == null:
@@ -268,7 +519,8 @@ func apply_combat_snapshot(snapshot: Dictionary) -> void:
 			view.name = _safe_node_name("Enemy_" + enemy_id)
 			get_node("CombatVisuals/Enemies").add_child(view)
 			enemy_views[enemy_id] = view
-		view.configure(StringName(enemy.get("monster_type", &"slime")), enemy)
+		var kind := StringName(enemy.get("monster_type", &"slime"))
+		view.configure(RookieCatalog.BEGINNERS.get(kind, {}).get("base_type", kind), enemy)
 		_apply_actor_depth(view, Vector2(enemy.get("pos", Vector2(0.5, 0.5))))
 	_remove_missing_views(enemy_views, active_ids)
 
@@ -369,12 +621,14 @@ func sync_breakable_props(hp_by_id: Dictionary, impacted_ids: Array = []) -> voi
 
 
 func clear_runtime() -> void:
+	_clear_retained_rooms()
 	if surroundings != null:
-		surroundings.memory.clear()
 		surroundings.hide()
 	_sync_event_room_art({})
 	latest_room_snapshot.clear()
 	combat_snapshot.clear()
+	hades_wake.clear()
+	hades_wake_elapsed = 0.0
 	world_projection.clear()
 	door_projections.clear()
 	door_projection_revision = 0
@@ -423,18 +677,17 @@ func _rebuild_world_projection() -> void:
 		focused_interaction_id = ""
 		focus_residence_elapsed = 0.0
 		focus_lost_elapsed = 0.0
-	world_projection = WorldObjectProjectionScript.build(latest_room_snapshot, combat_snapshot, combat_art != null)
+	world_projection = WorldObjectProjectionScript.build(latest_room_snapshot, combat_snapshot)
 	_merge_room_entry_result_into_projection()
 	var runtime_objects := _dictionary_array(world_projection.get("world_objects", []))
 	var event_room: Dictionary = world_projection.get("event_room", {}).duplicate(true)
 	if combat_art != null and room_type != &"Unknown":
 		if not event_room.has("model_path"):
-			event_room = _voxel_room_entry(runtime_objects)
+			event_room = _voxel_room_entry(runtime_objects, latest_room_snapshot)
 		event_room["polished"] = true
-		event_room["growth_key"] = room_key + "/" + str(event_room.get("code", room_type))
 	if event_room.has("model_path") or bool(event_room.get("generated", false)):
 		if StringName(latest_room_snapshot.get("mode", &"")) != &"tutorial":
-			event_room["breakables"] = VoxelRoomBreakables.for_room(room_type, EventRoomCatalog.event_type_from_snapshot(latest_room_snapshot), room_key)
+			event_room["breakables"] = VoxelRoomBreakables.for_room(room_type, EventRoomCatalog.event_type_from_snapshot(latest_room_snapshot))
 		world_projection["event_room"] = event_room
 	_sync_event_room_art(world_projection.get("event_room", {}))
 	door_projections = _dictionary_array(world_projection.get("doors", []))
@@ -451,24 +704,33 @@ func _rebuild_world_projection() -> void:
 	_rebuild_obstacle_projection()
 
 
-func _voxel_room_entry(objects: Array[Dictionary]) -> Dictionary:
-	var event_type := EventRoomCatalog.event_type_from_snapshot(latest_room_snapshot)
+func _room_art_key(kind: StringName, event: StringName, cell: Vector2i, arrival: bool) -> String:
+	if arrival and kind == &"Normal" and event == &"":
+		return LANDING_KEY
+	return "%s/%s/%d,%d" % ["Landing" if arrival else kind, event, cell.x, cell.y]
+
+
+func _voxel_room_entry(objects: Array[Dictionary], snapshot: Dictionary) -> Dictionary:
+	var kind := StringName(snapshot.get("current_room", &"Unknown"))
+	var cell: Vector2i = snapshot.get("position", Vector2i.ZERO)
+	var event_type := StringName(snapshot.get("event_state", {}).get("event_type", ""))
 	var walls := WorldObjectProjectionScript.ROOM_WALL_RECTS
 	var props: Array[Rect2] = []
 	var units: Array[Dictionary] = []
-	for rect: Rect2 in WorldObjectProjectionScript.room_solid_rects(room_type, event_type, true, room_key):
+	for rect: Rect2 in WorldObjectProjectionScript.room_solid_rects(kind, event_type, true):
 		if rect in walls:
 			continue
 		units.append({"id": "fixture_%d" % props.size(), "ground_y": rect.end.y})
 		props.append(rect)
-	var kind := StringName({&"Chest": &"chest", &"Event": &"event", &"Exit": &"exit", &"Mine": &"mine"}.get(room_type, &""))
-	var station := _first_projection(objects, kind)
+	var object_kind := StringName({&"Chest": &"chest", &"Event": &"event", &"Exit": &"exit", &"Mine": &"mine"}.get(kind, &""))
+	var station := _first_projection(objects, object_kind)
 	var object_rect := Rect2(station.get("body_rect", Rect2()))
-	if room_type == &"Chest":
+	if kind == &"Chest":
 		for piece in ["chest", "chest_lid"]:
 			units.append({"id": piece, "ground_y": object_rect.end.y})
-	return {"generated": true, "geometry_key": "%s/%s/%s" % [room_type, event_type, room_key],
-		"room_type": room_type, "event_type": event_type, "code": String(room_type),
+	var arrival: bool = kind == &"Spawn" or snapshot.get("search_state_data", {}).get("reason", "") == "spawn"
+	return {"generated": true, "geometry_key": _room_art_key(kind, event_type, cell, arrival), "arrival": arrival,
+		"room_type": kind, "event_type": event_type, "code": String(kind),
 		"wall_rects": walls, "props": props, "units": units, "object_rect": object_rect,
 		"interaction_pos": station.get("local_pos", Vector2(0.5, 0.5))}
 
@@ -477,13 +739,53 @@ func _uses_generated_room() -> bool:
 	return b_room_view != null and b_room_view.visible and bool(b_room_view.get("entry").get("generated", false))
 
 
+func _switch_room_view(from: Vector2i, to: Vector2i) -> void:
+	if is_instance_valid(b_room_view) and b_room_view.visible:
+		b_room_view.hide()
+		b_room_view.name = "RetainedRoom_%d_%d" % [from.x, from.y]
+		b_room_view.set_process(false)
+		retained_room_views[from] = b_room_view
+	else:
+		if is_instance_valid(b_room_view):
+			b_room_view.queue_free()
+	b_room_view = retained_room_views.get(to)
+	if b_room_view == null and _staged_room_cell == to:
+		b_room_view = _staged_room_view
+		_staged_room_view = null
+		_clear_staged_room()
+	if b_room_view != null:
+		b_room_view.name = "BModelRoom"
+	retained_room_views.erase(to)
+	surroundings.memory.erase(to)
+	if retained_room_views.size() > RETAINED_ROOMS:
+		var oldest: Vector2i = retained_room_views.keys().front()
+		var view: Node = retained_room_views[oldest]
+		retained_room_views.erase(oldest)
+		surroundings.memory.erase(oldest)
+		view.queue_free()
+
+
+func _clear_retained_rooms() -> void:
+	_clear_staged_room()
+	_room_face_cache.clear()
+	for view: Node in retained_room_views.values():
+		view.queue_free()
+	retained_room_views.clear()
+	if surroundings != null:
+		surroundings.memory.clear()
+
+
 func _sync_event_room_art(room: Dictionary) -> void:
 	if room.has("model_path") or bool(room.get("generated", false)):
 		if b_room_view == null:
-			b_room_view = preload("res://scripts/presentation/B/B_event_room_view.gd").new()
+			b_room_view = RoomView.new()
 			b_room_view.name = "BModelRoom"
 			add_child(b_room_view)
+		_collect_room_faces()
+		var key := String(room.get("geometry_key", ""))
+		b_room_view.prepared_room_faces = _take_faces(key)
 		b_room_view.call("configure", room)
+		b_room_view.prepared_room_faces = {}
 		var old_layer := get_node_or_null("EventRoomDecor") as CanvasItem
 		if old_layer != null:
 			old_layer.hide()
@@ -527,7 +829,7 @@ func _rebuild_door_projection() -> void:
 		door_projections.clear()
 		_sync_door_visuals()
 		return
-	var updated := WorldObjectProjectionScript.build(latest_room_snapshot, combat_snapshot, combat_art != null)
+	var updated := WorldObjectProjectionScript.build(latest_room_snapshot, combat_snapshot)
 	door_projections = _dictionary_array(updated.get("doors", []))
 	world_projection["doors"] = door_projections.duplicate(true)
 	door_projection_revision += 1
@@ -560,7 +862,7 @@ func _sync_door_visuals() -> void:
 			surroundings.z_index = -110
 			add_child(surroundings)
 		surroundings.show()
-		surroundings.sync(latest_room_snapshot, WorldObjectProjectionScript.known_public_cells(latest_room_snapshot))
+		surroundings.sync(latest_room_snapshot, WorldObjectProjectionScript._known_public_cells(latest_room_snapshot))
 		b_room_view.call("apply_snapshot", latest_room_snapshot, door_projections)
 		b_room_view.call("update_player_depth", last_player_local_pos)
 	for projection_id in door_visuals.keys():
@@ -712,7 +1014,11 @@ func _sync_player_attack_visual(snapshot: Dictionary) -> void:
 	if attack_fx == null or mask == null or slash == null:
 		return
 	var geometry: Dictionary = snapshot.get("player_attack_geometry", {})
-	slash.self_modulate.a = 0.0 if combat_art != null else 1.0
+	# The voxel blade already clips to the authoritative obstacles. A transparent
+	# legacy sprite still allocates and renders its full-screen canvas mask.
+	if combat_art != null:
+		attack_fx.hide()
+		return
 	if geometry.is_empty() or geometry.get("shape") == &"rays" or not bool(geometry.get("visible", false)):
 		attack_fx.visible = false
 		return
@@ -767,9 +1073,15 @@ func _update_visual_depths(player_local_pos: Vector2) -> void:
 	var attack_fx := get_node_or_null("AttackFx") as Node2D
 	if attack_fx != null:
 		attack_fx.z_index = PresentationDescriptor.ground_depth(player_local_pos.y) + 1
-	for view in enemy_views.values():
-		if view is CanvasItem:
-			_apply_actor_depth(view as CanvasItem, _actor_local_position(view))
+	if not enemy_views.is_empty():
+		var foot := to_global(ActorViewScript.local_to_world(player_local_pos))
+		var reserved: Array[Rect2] = [Rect2(foot - Vector2(23, 52), Vector2(46, 60))]
+		for view: Node2D in enemy_views.values():
+			_apply_actor_depth(view, _actor_local_position(view))
+			reserved.append(Rect2(view.global_position - Vector2(19, 32), Vector2(38, 38)))
+		var ui_scale := Art10UISkinKitScript.runtime_ui_scale_factor()
+		for view in enemy_views.values():
+			view.place_health(reserved, ui_scale)
 	for view in projectile_views.values():
 		if view is CanvasItem:
 			_apply_actor_depth(view as CanvasItem, _actor_local_position(view))
@@ -816,7 +1128,10 @@ func _sync_chest(objects: Array[Dictionary]) -> void:
 		chest.name = "ChestInteractable"
 		get_node("WorldInteractables").add_child(chest)
 	chest.configure_chest(chest_projection)
-	chest.set_room_supplies_visual(_uses_generated_room())
+	if _uses_generated_room():
+		var visual := chest.get_node_or_null("VisualRoot/ArtVisual") as CanvasItem
+		if visual != null:
+			visual.hide()
 
 
 func _sync_ground_loot(objects: Array[Dictionary], same_room: bool) -> void:
@@ -1045,6 +1360,11 @@ func _update_focus(player_local_pos: Vector2, delta: float = 0.0) -> void:
 		focus_lost_elapsed += safe_delta
 		if focus_lost_elapsed < FOCUS_LOST_GRACE_SECONDS:
 			nearest = locked
+	# Never leave an empty chest in front of a pickup prompt.
+	if nearest != null and nearest == chest and chest.is_opened() and world_projection.get("chest_contents", []).is_empty():
+		var nearby = _nearest_actionable_interactable(player_local_pos, false, [&"ground_loot"])
+		if nearby != null:
+			nearest = nearby
 	var next_focus_id := "" if nearest == null else String(nearest.interaction_id)
 	if next_focus_id != focused_interaction_id:
 		focus_residence_elapsed = 0.0
@@ -1104,9 +1424,11 @@ func _refresh_context_popup(player_local_pos: Vector2, nearest = null) -> void:
 	var items: Array[Dictionary] = []
 	var kind := StringName(nearest.interaction_kind)
 	if kind == &"ground_loot":
+		# Show the keyboard target first, even when a later drop takes focus.
+		items.append(nearest.item.duplicate(true))
 		for instance_id in ground_loot_entities:
 			var entity = ground_loot_entities[instance_id]
-			if entity != null and (entity == nearest or entity.can_interact_from(player_local_pos)):
+			if entity != null and entity != nearest and entity.can_interact_from(player_local_pos):
 				items.append(entity.item.duplicate(true))
 	elif kind == &"chest" and chest != null and chest.is_opened():
 		for raw_item in (world_projection.get("chest_contents", []) as Array):
@@ -1158,6 +1480,10 @@ func _refresh_context_popup(player_local_pos: Vector2, nearest = null) -> void:
 	if popup_parent_control != null and popup_parent_control.size.x > 0.0 and popup_parent_control.size.y > 0.0:
 		overlay_size = popup_parent_control.size
 	var reserved_rects := G41RuntimeLayout.context_reserved_rects_for_viewport(overlay_size)
+	for control in get_tree().get_nodes_in_group(&"run_popup_exclusion"):
+		if control is Control and control.is_visible_in_tree() and control.get_viewport() == get_viewport():
+			var to_popup := popup_parent.get_global_transform().affine_inverse() if popup_parent != null else Transform2D.IDENTITY
+			reserved_rects.append((to_popup * control.get_global_rect()).grow(6.0))
 	if popup_parent_control != null and is_inside_tree():
 		for control in get_tree().get_nodes_in_group(G41RuntimeLayout.CONTEXT_RESERVED_UI_GROUP):
 			if control is Control and control.is_visible_in_tree():
@@ -1179,10 +1505,6 @@ func _refresh_context_popup(player_local_pos: Vector2, nearest = null) -> void:
 
 
 func _nearest_interactable(player_local_pos: Vector2):
-	# Chest rooms intentionally suppress floor entities for their container
-	# contents, so the single projected chest remains the only focus target.
-	if chest != null and chest.can_interact_from(player_local_pos):
-		return chest
 	var nearest = null
 	var nearest_distance := INF
 	var candidates: Array = []
@@ -1205,7 +1527,7 @@ func _nearest_interactable(player_local_pos: Vector2):
 	return nearest
 
 
-func _nearest_actionable_interactable(player_local_pos: Vector2, allow_visible_focus_grace: bool = false):
+func _nearest_actionable_interactable(player_local_pos: Vector2, allow_visible_focus_grace: bool = false, kinds: Array = []):
 	# The proximity surface may focus read-only hazards, but an explicit input
 	# must never turn that observation into an implicit room command.
 	var locked = _interactable_by_id(focused_interaction_id)
@@ -1216,10 +1538,12 @@ func _nearest_actionable_interactable(player_local_pos: Vector2, allow_visible_f
 	# default strict radius so stale UI cannot bypass proximity authority.
 	if (
 		_is_actionable_interactable(locked)
+		and (kinds.is_empty() or locked.interaction_kind in kinds)
 		and (
 			locked.can_interact_from(player_local_pos)
 			or (
 				allow_visible_focus_grace
+				and _can_hold_focus(locked, player_local_pos)
 				and context_popup != null
 				and context_popup.visible
 			)
@@ -1240,6 +1564,8 @@ func _nearest_actionable_interactable(player_local_pos: Vector2, allow_visible_f
 		if special != null and not bool(special.payload.get("display_only", false)):
 			candidates.append(special)
 	for candidate in candidates:
+		if not kinds.is_empty() and candidate.interaction_kind not in kinds:
+			continue
 		var distance: float = float(candidate.distance_to_local(player_local_pos))
 		if not candidate.can_interact_from(player_local_pos) or distance >= nearest_distance:
 			continue
@@ -1488,7 +1814,10 @@ func _ensure_layers() -> void:
 		label.name = "DoorPrompt"
 		label.size = Vector2(280, 24)
 		label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		label.add_theme_font_size_override("font_size", 13)
+		label.add_theme_font_size_override("font_size", 16)
+		label.add_theme_constant_override("outline_size", 5)
+		label.add_theme_color_override("font_outline_color", Color("#0c1619"))
+		label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		Art10UISkinKitScript.apply_player_ui_font(label, &"display")
 		label.z_index = DOOR_FOREGROUND_Z + 5
 		add_child(label)
@@ -1499,15 +1828,16 @@ func _update_door_prompt() -> void:
 	if prompt == null:
 		return
 	var nearby_door := _door_projection_for_direction(nearby_door_direction)
-	if nearby_door.is_empty() or nearby_door_state == &"":
+	if nearby_door.is_empty() or nearby_door_state == &"" or (drill_stage != &"" and nearby_door_state == &"available"):
 		prompt.visible = false
 		return
 	var anchor_local := _door_prompt_anchor_local(nearby_door)
-	prompt.position = ActorViewScript.local_to_world(anchor_local) - prompt.size * 0.5
+	prompt.scale = Vector2.ONE / get_global_transform().get_scale().abs().max(Vector2.ONE * 0.01)
+	prompt.position = ActorViewScript.local_to_world(anchor_local) - prompt.size * prompt.scale * 0.5
 	prompt.visible = true
 	match nearby_door_state:
 		&"available":
-			prompt.text = "继续前进"
+			prompt.text = "穿过此门"
 			prompt.add_theme_color_override("font_color", Color(0.42, 0.92, 0.76, 1.0))
 		&"combat_restricted":
 			prompt.text = "战斗中，出口已封锁"
@@ -1516,7 +1846,7 @@ func _update_door_prompt() -> void:
 			prompt.text = "该方向已标记为雷区"
 			prompt.add_theme_color_override("font_color", Color(1.0, 0.58, 0.22, 1.0))
 		&"blocked_hidden":
-			prompt.text = "先扫描该方向"
+			prompt.text = "先拾取物资再撤离" if not String(nearby_door.get("prompt_text", "")).is_empty() else "先扫描该方向"
 			prompt.add_theme_color_override("font_color", Color(0.94, 0.78, 0.34, 1.0))
 		_:
 			prompt.text = "道路不通"
@@ -1564,9 +1894,9 @@ func _rebuild_obstacle_projection() -> void:
 	logical_obstacles.clear()
 	if b_room_view != null and b_room_view.visible:
 		var b_room: Dictionary = world_projection.get("event_room", {})
-		var generated_voxel := _uses_generated_room() or b_room.has("numbered_id")
-		var event_type := EventRoomCatalog.event_type_from_snapshot(latest_room_snapshot)
-		var rects := WorldObjectProjectionScript.room_solid_rects(room_type, event_type, generated_voxel, room_key)
+		var generated_voxel := _uses_generated_room()
+		var event_type := StringName(latest_room_snapshot.get("event_state", {}).get("event_type", ""))
+		var rects := WorldObjectProjectionScript.room_solid_rects(room_type, event_type, generated_voxel)
 		if generated_voxel and room_type == &"Chest":
 			rects.append(Rect2(b_room.get("object_rect", Rect2())))
 		var resolved := bool(b_room_view.call("debug_snapshot").get("model_loaded", false))
@@ -1765,48 +2095,13 @@ func _draw() -> void:
 
 func _draw_z1_hazards() -> void:
 	for hazard: Dictionary in combat_snapshot.get("hazards", []):
-		var origin_local := Vector2(hazard.get("origin", Vector2.ZERO))
-		var origin := ActorViewScript.local_to_world(origin_local)
-		var active := StringName(hazard.get("phase", &"warning")) == &"active"
-		var edge := Color(1.0, 0.28, 0.09, 0.95) if active else Color(1.0, 0.69, 0.24, 0.8)
-		var fill := Color(edge.r, edge.g, edge.b, 0.22 if active else 0.07)
-		var width := 2.4 if active else 1.5
-		var radius_local := float(hazard.get("radius", 0.0))
-		var radius := G41RuntimeLayout.local_size_to_world(Vector2.ONE * radius_local).x
-		match StringName(hazard.get("shape", &"circle")):
-			&"ring":
-				var inner := G41RuntimeLayout.local_size_to_world(Vector2.ONE * float(hazard.get("inner_radius", 0.0))).x
-				draw_arc(origin, radius, 0, TAU, 64, edge, width)
-				draw_arc(origin, inner, 0, TAU, 64, edge, width)
-				if active and radius > inner:
-					draw_arc(origin, (radius + inner) * 0.5, 0, TAU, 64, fill, radius - inner)
-			&"sector":
-				var direction := Vector2(hazard.get("direction", Vector2.RIGHT))
-				var angle := float(hazard.get("half_angle", PI / 4.0))
-				var polygon := PackedVector2Array([origin])
-				for step in range(33):
-					var ray := Vector2.from_angle(direction.angle() - angle + 2.0 * angle * step / 32.0)
-					polygon.append(_z1_hazard_endpoint(origin_local, ray, radius_local))
-				draw_colored_polygon(polygon, fill)
-				polygon.append(origin)
-				draw_polyline(polygon, edge, width)
-			&"line":
-				var end_local := Vector2(hazard.get("endpoint", origin_local))
-				var endpoint := _z1_hazard_endpoint(origin_local, (end_local - origin_local).normalized(), origin_local.distance_to(end_local))
-				var half_width := G41RuntimeLayout.local_size_to_world(Vector2.ONE * float(hazard.get("half_width", 0.02))).x
-				draw_line(origin, endpoint, fill, maxf(2.0, half_width * 2.0))
-				draw_line(origin, endpoint, edge, width)
-			&"rectangle":
-				var size := G41RuntimeLayout.local_size_to_world(Vector2(hazard.get("size", Vector2(0.2, 0.2))))
-				var area := Rect2(origin - size * 0.5, size).intersection(G41RuntimeLayout.ROOM_RECT)
-				draw_rect(area, fill)
-				draw_rect(area, edge, false, width)
-			_:
-				var polygon := _clipped_radial_outline(origin_local, radius_local, 64)
-				if polygon.size() >= 3:
-					draw_colored_polygon(polygon, fill)
-					polygon.append(polygon[0])
-					draw_polyline(polygon, edge, width)
+		if hazard.get("behavior_id") in [&"field_slam", &"field_rush"]:
+			_draw_rank_hazard(hazard)
+		else:
+			_draw_hostile_attack(hazard)
+	if not hades_wake.is_empty() and hades_wake_elapsed > 0.0:
+		_draw_hades_shear(Vector2(hades_wake["origin"]), Vector2(hades_wake["direction"]), float(hades_wake["half_angle"]),
+			float(hades_wake["radius"]), 1.0, 0.80 * (1.0 - smoothstep(0.0, HADES_WAKE_SECONDS, hades_wake_elapsed)))
 	for enemy: Dictionary in combat_snapshot.get("enemies", []):
 		if String(enemy.get("repair_mode", "")).is_empty() or not enemy.has("repair_target"):
 			continue
@@ -1816,6 +2111,469 @@ func _draw_z1_hazards() -> void:
 		draw_circle(socket, 13.0, Color(color.r, color.g, color.b, 0.15))
 		draw_arc(socket, 13.0, 0.0, TAU, 32, color, 2.0)
 		draw_dashed_line(owner, socket, Color(color.r, color.g, color.b, 0.45), 1.5, 6.0)
+
+
+func _advance_hades_wake(delta: float, snapshot: Dictionary) -> void:
+	if snapshot.get("encounter_id", "") != combat_snapshot.get("encounter_id", ""):
+		hades_wake.clear()
+		hades_wake_elapsed = 0.0
+	for hazard: Dictionary in snapshot.get("hazards", []):
+		if hazard.get("behavior_id") == &"field_sweep" and hazard.get("phase") == &"active":
+			hades_wake = hazard.duplicate()
+			hades_wake_elapsed = 0.0
+			return
+	if not hades_wake.is_empty():
+		hades_wake_elapsed += delta
+		if hades_wake_elapsed >= HADES_WAKE_SECONDS:
+			hades_wake.clear()
+			hades_wake_elapsed = 0.0
+		queue_redraw()
+
+
+func _draw_hostile_attack(hazard: Dictionary) -> void:
+	var id := StringName(hazard["behavior_id"])
+	if id in [&"four_way_laser", &"live_cable"]:
+		_draw_electrical_attack(hazard, id)
+		return
+	var hue := EnemyPalette.cue(id)
+	var active := StringName(hazard["phase"]) == &"active"
+	var warning := smoothstep(0.0, 1.0, 1.0 - float(hazard["warning_remaining"]) / maxf(0.01, float(hazard["warning_seconds"])))
+	var progress := clampf(1.0 - float(hazard["remaining"]) / maxf(0.01, float(hazard["active_seconds"])), 0.0, 1.0)
+	var fade := 1.0 - smoothstep(0.59, 1.0, progress) if active else 1.0
+	var fill := Color(hue, (0.27 * fade if active else lerpf(0.12, 0.20, warning)))
+	var edge := Color(hue.lerp(Color("#fff1d1"), 0.26 if active else warning * 0.19), (0.92 * fade if active else lerpf(0.63, 0.92, warning)))
+	var at := Vector2(hazard["origin"])
+	var axis := Vector2(hazard["direction"]).normalized()
+	match StringName(hazard["shape"]):
+		&"line":
+			var ink := AttackTextures.EMBER
+			if id in [&"conveyor", &"rail_charge"]:
+				ink = AttackTextures.FROST
+			elif id == &"return_projectile":
+				ink = AttackTextures.VIOLET
+			_draw_hostile_line(at, Vector2(hazard["endpoint"]), float(hazard["half_width"]), fill, edge, progress if active else warning, active, ink)
+		&"rectangle":
+			var center := ActorViewScript.local_to_world(at)
+			var span := G41RuntimeLayout.local_size_to_world(Vector2(hazard["size"])) * 0.5
+			var cut := minf(span.x, span.y) * 0.15
+			var points := PackedVector2Array([
+				center + Vector2(-span.x, -span.y + cut), center + Vector2(-span.x + cut, -span.y),
+				center + Vector2(span.x - cut, -span.y), center + Vector2(span.x, -span.y + cut),
+				center + Vector2(span.x, span.y - cut), center + Vector2(span.x - cut, span.y),
+				center + Vector2(-span.x + cut, span.y), center + Vector2(-span.x, span.y - cut),
+			])
+			draw_colored_polygon(points, fill)
+			var inset := lerpf(0.7, 0.13, warning) if not active else lerpf(0.13, 0.82, progress)
+			for sign_value: float in [-1.0, 1.0]:
+				var line_y := span.y * sign_value * inset
+				draw_line(center + Vector2(-span.x * 0.84, line_y), center + Vector2(span.x * 0.84, line_y), edge, 2.0, true)
+			if active:
+				var wing := Vector2(span.x * 0.85, 0)
+				for sign_value: float in [-1.0, 1.0]:
+					var section := center + Vector2(0, span.y * sign_value * inset)
+					AttackTextures.draw_strip(self, AttackTextures.EMBER, section - wing * sign_value, section + wing * sign_value,
+						minf(27.0, span.y * 0.77), Color(1.0, 0.91, 0.88, fade * 0.75))
+		_:
+			var radius := float(hazard.get("radius", 0.0))
+			var inner := float(hazard.get("inner_radius", 0.0))
+			var angle := float(hazard.get("half_angle", PI))
+			if id == &"field_sweep" and active:
+				# The moving bident carries the bright ribbon. The floor only marks
+				# the tail end of the settled damage area.
+				edge.a *= 0.29
+				fill.a *= 0.42
+			if id == &"rookie_pulse":
+				if not active:
+					_draw_warning_disc(at, radius, warning)
+					return
+				# Center the luminous front on the query used by the simulation.
+				var front := float(hazard.get("front", 0.0))
+				radius = front + CombatSimulationScript.PULSE_HALF_WIDTH
+				inner = maxf(0.0, front - CombatSimulationScript.PULSE_HALF_WIDTH)
+				edge = Color("#fff1b8")
+				fill = Color("#ff6939", 0.84)
+			elif not active:
+				fill = Color("#ff5537", 0.16 + warning * 0.16)
+				edge = Color("#ffb16b").lerp(Color("#fff0c0"), warning)
+			_draw_hostile_band(at, axis, angle, inner, radius, fill, edge)
+			if id == &"field_sweep" and active:
+				_draw_hades_shear(at, axis, angle, radius, progress, 1.0)
+			elif id == &"magnetic_pull" and (active or warning > 0.42):
+				var collector := _enemy_emitter(hazard, at)
+				_draw_magnetic_streams(at, collector, axis, angle, radius, progress if active else warning, active)
+			elif active and id in [&"aftershock", &"marked_jump", &"rookie_pulse", &"directional_guard", &"hit_counter", &"attack_echo"]:
+				var ink := AttackTextures.SHALE if id != &"attack_echo" else AttackTextures.VIOLET
+				_draw_ground_break(at, axis, angle, inner, radius, progress, ink)
+
+
+func _draw_hades_shear(at: Vector2, axis: Vector2, half_angle: float, radius: float, time: float, opacity: float) -> void:
+	var center := ActorViewScript.local_to_world(at)
+	var head := lerpf(0.61, 1.0, smoothstep(0.0, 0.82, time))
+	var tail := maxf(0.0, head - lerpf(0.47, 0.77, time))
+	var previous := PackedVector2Array()
+	var previous_weight := 0.0
+	const SEGMENTS := 21
+	for i in range(SEGMENTS + 1):
+		var phase := float(i) / SEGMENTS
+		var angle := lerpf(half_angle, -half_angle, lerpf(tail, head, phase))
+		var ray := axis.rotated(angle)
+		var outer := _z1_hazard_endpoint(at, ray, radius)
+		var width := (0.066 + 0.065 * sin(phase * PI)) * G41RuntimeLayout.ROOM_RECT.size.x
+		var reach := center.distance_to(outer)
+		var cuts := PackedVector2Array([outer, outer.move_toward(center, minf(width, reach * 0.80))])
+		var weight := opacity * lerpf(0.33, 1.0, pow(phase, 0.74))
+		if i > 0 and reach > 9.0 and center.distance_to(previous[1]) > 2.0 and previous[0].distance_to(outer) < 21.0 and absf((outer - previous[0]).cross(previous[1] - previous[0])) > 0.01:
+			var u0 := float(i - 1) / SEGMENTS
+			draw_polygon(PackedVector2Array([previous[0], cuts[0], cuts[1], previous[1]]),
+				PackedColorArray([Color(1, 1, 1, previous_weight), Color(1, 1, 1, weight),
+					Color(1, 1, 1, weight), Color(1, 1, 1, previous_weight)]),
+				PackedVector2Array([Vector2(u0, 0), Vector2(phase, 0), Vector2(phase, 1), Vector2(u0, 1)]), AttackTextures.EMBER)
+		previous = cuts
+		previous_weight = weight
+
+
+func _enemy_emitter(hazard: Dictionary, fallback: Vector2, axis: Vector2 = Vector2.ZERO) -> Vector2:
+	if combat_art != null:
+		var port: Vector2 = combat_art.emitter_picture(String(hazard.get("owner_id", "")), axis)
+		if port.is_finite():
+			return port
+	return ActorViewScript.local_to_world(fallback)
+
+
+func _draw_electrical_attack(hazard: Dictionary, behavior: StringName) -> void:
+	var color := EnemyPalette.cue(behavior)
+	var active := StringName(hazard["phase"]) == &"active"
+	var duration := float(hazard["active_seconds"] if active else hazard["warning_seconds"])
+	var left := float(hazard["remaining"] if active else hazard["warning_remaining"])
+	var age := maxf(0.0, duration - left)
+	var strength := smoothstep(0.0, 0.075, age + 0.012) * smoothstep(0.0, 0.16, left) if active else lerpf(0.31, 0.70, smoothstep(0.0, duration, age))
+	var from := Vector2(hazard["origin"])
+	var to := Vector2(hazard["endpoint"])
+	if from.distance_squared_to(to) <= 0.000009:
+		return
+	var end := ActorViewScript.local_to_world(to)
+	if behavior == &"four_way_laser":
+		var direction := from.direction_to(to)
+		var port := _enemy_emitter(hazard, from, direction)
+		var offset := Vector2(direction.y, -direction.x).dot(Vector2(0.0, 0.5))
+		var phase := age * (2.65 if active else 1.32) + direction.angle() / TAU
+		_draw_current_arm(port, end, color, phase, strength, active, false, offset)
+		return
+	var owner_local := from.lerp(to, 0.5)
+	for enemy: Dictionary in combat_snapshot.get("enemies", []):
+		if enemy.get("enemy_id") == hazard.get("owner_id"):
+			owner_local = Vector2(enemy["pos"])
+			break
+	var knot := Geometry2D.get_closest_point_to_segment(owner_local + Vector2(hazard["direction"]) * 0.15, from, to)
+	var joint := ActorViewScript.local_to_world(knot)
+	var start := ActorViewScript.local_to_world(from)
+	var reel := _enemy_emitter(hazard, owner_local)
+	var cable_width := 4.3
+	var cable := PackedVector2Array()
+	var side := reel.direction_to(joint).orthogonal()
+	for i in range(10):
+		var t := float(i) / 9.0
+		var sag := sin(PI * t) * (7.0 + 2.9 * sin(age * 13.0))
+		cable.append(reel.lerp(joint, t) + side * sag)
+	draw_polyline(cable, Color("#352322"), cable_width + 2.2, true)
+	draw_polyline(cable, Color("#885d4c", 0.95), cable_width * 0.68, true)
+	var delivery := fposmod(age * (3.15 if active else 1.68), 1.0) * 9.0
+	var index := mini(8, floori(delivery))
+	var carrier := cable[index].lerp(cable[index + 1], delivery - index)
+	draw_line(carrier, carrier.move_toward(cable[index + 1], 6.5), Color(color, strength), 2.4, true)
+	var bracket := PackedVector2Array([joint + Vector2(0, -5), joint + Vector2(7, 0), joint + Vector2(0, 5), joint + Vector2(-7, 0)])
+	draw_colored_polygon(bracket, Color("#59403a"))
+	draw_line(joint - Vector2(3, 0), joint + Vector2(3, 0), Color(color, strength), 2.6, true)
+	_draw_current_arm(joint, start, color, age * 2.50 + 0.38, strength, active, true, -1.0)
+	_draw_current_arm(joint, end, color, age * 2.56, strength, active, true, 1.0)
+
+
+func _draw_current_arm(start: Vector2, finish: Vector2, color: Color, phase: float, strength: float, active: bool, grounded: bool, handedness: float) -> void:
+	var length := start.distance_to(finish)
+	if length <= 2.0:
+		return
+	var axis := start.direction_to(finish)
+	var normal := axis.orthogonal()
+	var trace := Color("#563b30", 0.97) if grounded else Color(color, strength * 0.32)
+	draw_line(start, finish, Color("#37282a", 0.80) if grounded else Color(color, strength * 0.15), 6.0, true)
+	draw_line(start, finish, trace, 2.7 if grounded else 1.65, true)
+	var count := clampi(int(length / 27.0), 1, 5)
+	var width := minf(25.0 if grounded else 32.0, length * 0.38)
+	var core := color.lerp(Color("#fff0cf"), 0.23 if grounded else 0.62)
+	for i in count:
+		var step := fposmod(phase + float(i) / count, 1.0)
+		var peak := smoothstep(0.02, 0.13, step) * (1.0 - smoothstep(0.84, 1.0, step))
+		var light := peak * strength
+		var head := start.lerp(finish, step)
+		var tail := head.move_toward(start, width)
+		var delta := tail.distance_to(head)
+		var snap := sin(phase * TAU * 2.0 + float(i) * 2.7 + handedness) * (3.7 if grounded else 2.2)
+		var bent := PackedVector2Array([tail, tail + axis * delta * 0.37 + normal * snap,
+			tail + axis * delta * 0.68 - normal * snap * 0.61, head])
+		draw_polyline(bent, Color(color, light * 0.59), 5.6 if active else 3.0, true)
+		draw_polyline(bent, Color(core, light), 2.0 if active else 1.3, true)
+		if active and step > 0.82:
+			var burst := smoothstep(0.82, 0.99, step) * strength
+			for sign_value: float in [-1.0, 1.0]:
+				draw_line(finish - axis * 1.0, finish - axis * 8.0 + normal * sign_value * 6.2,
+					Color(core, burst * 0.73), 1.8, true)
+
+
+func _draw_magnetic_streams(at: Vector2, collector: Vector2, axis: Vector2, angle: float, radius: float, time: float, active: bool) -> void:
+	var center := ActorViewScript.local_to_world(at)
+	for i in range(5):
+		var ray := axis.rotated(lerpf(-angle * 0.78, angle * 0.78, float(i) * 0.25))
+		var edge := _z1_hazard_endpoint(at, ray, radius * 0.97)
+		var cycle := fposmod(time * 1.9 + absf(float(i) - 2.0) * 0.17, 1.0)
+		var leading := lerpf(0.68, 0.12, cycle)
+		var trailing := minf(0.99, leading + 0.45)
+		var visibility := smoothstep(0.0, 0.16, cycle) * (1.0 - smoothstep(0.70, 1.0, cycle))
+		var stripe := minf(31.0, center.distance_to(edge) * 0.19)
+		var opacity := (0.84 if active else 0.40) * visibility
+		AttackTextures.draw_strip(self, AttackTextures.VIOLET, collector.lerp(edge, trailing), collector.lerp(edge, leading), stripe,
+			Color(0.90, 0.91, 0.97, opacity))
+
+
+func _draw_ground_break(at: Vector2, axis: Vector2, angle: float, inner: float, radius: float, time: float, ink: Texture2D) -> void:
+	if radius <= 0.008:
+		return
+	var center := ActorViewScript.local_to_world(at)
+	var spread := 7 if angle >= PI - 0.01 else 5
+	var opacity := 1.0 - smoothstep(0.35, 1.0, time)
+	for i in spread:
+		var ray := axis.rotated(lerpf(-angle, angle, (float(i) + 0.37) / spread))
+		var reach := lerpf(maxf(inner, radius * 0.39), radius, minf(1.0, time * 1.6 + (i % 3) * 0.18))
+		var tip := _z1_hazard_endpoint(at, ray, reach)
+		var start := center.move_toward(tip, maxf(inner, reach - 0.085) * G41RuntimeLayout.ROOM_RECT.size.x)
+		var width := minf(32.0 + (i % 3) * 5.0, center.distance_to(tip) * 0.46)
+		AttackTextures.draw_strip(self, ink, start, tip, width, Color(1, 1, 1, opacity * 0.83))
+
+
+func _draw_hostile_line(from: Vector2, target: Vector2, radius: float, fill: Color, edge: Color, progress: float, active: bool, ink: Texture2D) -> void:
+	var reach := from.distance_to(target)
+	if reach < 0.002:
+		return
+	var start := ActorViewScript.local_to_world(from)
+	var finish := _z1_hazard_endpoint(from, from.direction_to(target), reach)
+	var length := start.distance_to(finish)
+	if length < 2.0:
+		return
+	var front := start.direction_to(finish)
+	var side := front.orthogonal()
+	var span := radius * G41RuntimeLayout.ROOM_RECT.size.x
+	# Fade the width toward the ends, then carry a thin accent along the same
+	# centerline used by the combat hazard.
+	var shoulders := side * span
+	draw_colored_polygon(PackedVector2Array([
+		start, start.lerp(finish, 0.09) - shoulders, finish.lerp(start, 0.05) - shoulders,
+		finish, finish.lerp(start, 0.05) + shoulders, start.lerp(finish, 0.09) + shoulders,
+	]), fill)
+	var streak := start.lerp(finish, lerpf(0.03, 0.91, progress))
+	var tuft := minf(length * 0.16, 26.0)
+	draw_line(start, finish, Color(edge, edge.a * 0.30), 1.8, true)
+	var streak_end := streak.move_toward(finish, tuft)
+	draw_polygon(PackedVector2Array([streak, streak_end - side * span * 0.57,
+		streak_end, streak_end + side * span * 0.57]), PackedColorArray([
+		Color(edge, 0.0), Color(edge, edge.a * 0.33), edge, Color(edge, edge.a * 0.33),
+	]))
+	if active:
+		draw_line(streak, streak_end, edge, 2.8, true)
+		var travel := smoothstep(0.0, 0.42, progress)
+		var endpoint := start.lerp(finish, lerpf(0.53, 1.0, travel))
+		var tail := start.lerp(endpoint, smoothstep(0.26, 1.0, progress) * 0.45)
+		AttackTextures.draw_strip(self, ink, tail, endpoint, maxf(14.0, minf(54.0, span * 1.97 + 9.0)),
+			Color(1, 1, 1, 0.97 * (1.0 - smoothstep(0.62, 1.0, progress))))
+
+
+func _draw_warning_disc(center: Vector2, radius: float, progress: float) -> void:
+	# A hatched boundary stays put. The thinner inner ring fills toward it,
+	# using the actual windup time. Both stop on the occluding column.
+	var hue := Color("#ff9b4d").lerp(Color("#ff4936"), progress)
+	var liquid := Color(hue, 0.28 + 0.12 * progress)
+	var rim := Color("#ffb05c").lerp(Color("#ffe8a6"), progress)
+	var dial := 0.0 if Art24MotionSettingsScript.reduce_motion_enabled() else progress
+	_draw_hostile_band(center, Vector2.RIGHT, PI, 0.0, radius, liquid, rim, dial)
+
+
+func _draw_hostile_band(origin_local: Vector2, axis: Vector2, half_angle: float, inner: float, outer: float, fill: Color, edge: Color, dial := -1.0) -> void:
+	if outer <= 0.001 or outer <= inner:
+		return
+	var origin := ActorViewScript.local_to_world(origin_local)
+	var angle := axis.angle()
+	var count := 64 if dial >= 0.0 else (40 if half_angle >= PI - 0.01 else 24)
+	var previous := _z1_hazard_endpoint(origin_local, Vector2.from_angle(angle - half_angle), outer)
+	var inner_pixels := G41RuntimeLayout.local_size_to_world(Vector2.ONE * inner).x
+	var outer_pixels := G41RuntimeLayout.local_size_to_world(Vector2.ONE * outer).x
+	for i in range(1, count + 1):
+		var t := float(i) / count
+		var point := _z1_hazard_endpoint(origin_local, Vector2.from_angle(angle + lerpf(-half_angle, half_angle, t)), outer)
+		var previous_range := origin.distance_to(previous)
+		var next_range := origin.distance_to(point)
+		var a := previous
+		var b := point
+		if absf(previous_range - next_range) > 7.0:
+			var limit := minf(previous_range, next_range)
+			a = origin.move_toward(previous, limit)
+			b = origin.move_toward(point, limit)
+		if absf((a - origin).cross(b - origin)) > 0.02 and minf(origin.distance_to(a), origin.distance_to(b)) > inner_pixels + 0.06:
+			var a_inner := origin.move_toward(a, inner_pixels)
+			var b_inner := origin.move_toward(b, inner_pixels)
+			var fade_color := Color(fill, fill.a * (0.12 if inner <= 0.0 else 0.55))
+			if inner <= 0.0:
+				draw_polygon(PackedVector2Array([origin, a, b]), PackedColorArray([fade_color, fill, fill]))
+			else:
+				draw_polygon(PackedVector2Array([a_inner, a, b, b_inner]), PackedColorArray([fade_color, fill, fill, fade_color]))
+			if previous_range > outer_pixels - 1.1 and next_range > outer_pixels - 1.1:
+				if dial >= 0.0:
+					draw_line(a, b, Color("#651e20"), 4.6, true)
+					if i % 2 == 0:
+						var leg := origin.move_toward(b, maxf(0.0, outer_pixels - 12.0))
+						draw_line(a, leg, Color("#fd663f", 0.92), 4.0, true)
+				draw_line(a, b, edge, 2.1, true)
+			if dial > 0.0:
+				var reach := lerpf(outer_pixels * 0.28, outer_pixels - 4.0, dial)
+				if minf(previous_range, next_range) > reach + 1.0:
+					draw_line(origin.move_toward(a, reach), origin.move_toward(b, reach),
+						Color("#ffce89", 0.72), 1.7, true)
+		previous = point
+
+
+func _draw_rank_hazard(hazard: Dictionary) -> void:
+	var at := Vector2(hazard["origin"])
+	var axis := Vector2(hazard["direction"]).normalized()
+	var active := StringName(hazard["phase"]) == &"active"
+	var attack_progress := clampf(1.0 - float(hazard["remaining"]) / float(hazard.get("active_seconds", 0.2)), 0.0, 1.0)
+	var warning_progress := clampf(1.0 - float(hazard["warning_remaining"]) / float(hazard.get("warning_seconds", 0.8)), 0.0, 1.0)
+	if hazard["behavior_id"] == &"field_rush":
+		_draw_rush_warning(hazard, warning_progress, attack_progress if active else 0.0)
+		return
+	var release_fade := 1.0 - smoothstep(0.62, 1.0, attack_progress)
+	var polygon := PackedVector2Array()
+	match StringName(hazard["shape"]):
+		&"line":
+			var end := Vector2(hazard["endpoint"])
+			if at.distance_squared_to(end) < 0.00001:
+				return
+			var wing := axis.orthogonal() * float(hazard["half_width"])
+			for p: Vector2 in [at - wing, at.lerp(end, 0.83) - wing, end, at.lerp(end, 0.83) + wing, at + wing]:
+				polygon.append(ActorViewScript.local_to_world(p))
+		_:
+			var radius := float(hazard["radius"])
+			polygon = _clipped_radial_outline(at, radius, 32)
+			if active:
+				for i in range(9):
+					var d := Vector2.from_angle(i * TAU / 9.0 + sin(i * 3.0) * 0.18)
+					var stop := _z1_hazard_endpoint(at, d, radius * (0.58 + 0.42 * attack_progress))
+					var local_end := (stop - G41RuntimeLayout.ROOM_RECT.position) / G41RuntimeLayout.ROOM_RECT.size
+					_draw_rank_strip(at + d * radius * 0.11, local_end, d.orthogonal() * 0.026, RANK_CRACK_TEXTURE, Color(1, 0.92, 0.64, release_fade))
+	if polygon.size() < 3:
+		return
+	var bounds := Rect2(polygon[0], Vector2.ZERO)
+	for p: Vector2 in polygon:
+		bounds = bounds.expand(p)
+	var coords := PackedVector2Array()
+	for p: Vector2 in polygon:
+		coords.append((p - bounds.position) / bounds.size.max(Vector2.ONE))
+	var tint := Color(1.0, 0.69, 0.31, lerpf(0.16, 0.38, warning_progress) if not active else 0.38 * (1.0 - smoothstep(0.0, 0.68, attack_progress)))
+	draw_polygon(polygon, PackedColorArray([tint]), coords, RANK_WARNING_TEXTURE)
+
+
+func _draw_rush_warning(hazard: Dictionary, warning_progress: float, attack_progress: float) -> void:
+	var opacity := 1.0 - smoothstep(0.0, 0.27, attack_progress)
+	if opacity <= 0.001:
+		return
+	var floor_bounds := WorldObjectProjectionScript.room_floor_interior()
+	if b_room_view != null and b_room_view.visible:
+		# The front wall cap projects over the floor in the voxel room plate.
+		floor_bounds.size.y -= WorldObjectProjectionScript.VOXEL_FRONT_PROP_INSET
+	var from := Vector2(hazard["origin"])
+	var to := Vector2(hazard["endpoint"])
+	# The simulated endpoint already accounts for cover and the charge width.
+	# Clip the centerline to the visible ground too, especially at door mouths.
+	var entry := CombatSimulationScript.first_rect_hit_fraction(from, to, [floor_bounds])
+	var exit := CombatSimulationScript.first_rect_hit_fraction(to, from, [floor_bounds])
+	if entry + exit >= 1.0:
+		return
+	var start := ActorViewScript.local_to_world(from.lerp(to, entry))
+	var finish := ActorViewScript.local_to_world(from.lerp(to, 1.0 - exit))
+	var length := start.distance_to(finish)
+	if length < 1.0:
+		return
+	var forward := start.direction_to(finish)
+	var side := forward.orthogonal()
+	var width := G41RuntimeLayout.local_size_to_world(Vector2.ONE * float(hazard["half_width"])).x
+	var inset := minf(width * 0.18, length * 0.16)
+	var lane := PackedVector2Array([
+		start - side * (width - inset), start + forward * inset - side * width,
+		finish - forward * inset - side * width, finish - side * (width - inset),
+		finish + side * (width - inset), finish - forward * inset + side * width,
+		start + forward * inset + side * width, start + side * (width - inset),
+	])
+	var upper := ActorViewScript.local_to_world(floor_bounds.position)
+	var lower := ActorViewScript.local_to_world(floor_bounds.end)
+	var floor_outline := PackedVector2Array([upper, Vector2(lower.x, upper.y), lower, Vector2(upper.x, lower.y)])
+	var clipped := Geometry2D.intersect_polygons(lane, floor_outline)
+	if clipped.is_empty() or clipped[0].size() < 3:
+		return
+	var area: PackedVector2Array = clipped[0]
+	var still := Art24MotionSettingsScript.reduce_motion_enabled()
+	var ready := 0.46 if still else smoothstep(0.40, 0.99, warning_progress)
+	draw_colored_polygon(area, Color(Color("#9f321f"), opacity * lerpf(0.23, 0.41, ready)))
+	var uv := PackedVector2Array()
+	for point in area:
+		var along := (point - start).dot(forward) / length
+		var across := 0.5 + (point - start).dot(side) / (2.0 * width)
+		uv.append(Vector2(across, along))
+	draw_polygon(area, PackedColorArray([Color(1.0, 0.53, 0.37, 0.42 * opacity)]), uv, RANK_WARNING_TEXTURE)
+	area.append(area[0])
+	draw_polyline(area, Color(Color("#54251d"), opacity * 0.81), 6.0, true)
+	draw_polyline(area, Color(Color("#ff783b"), opacity * lerpf(0.76, 1.0, ready)), 3.0, true)
+	var world_floor := Rect2(upper, lower - upper).grow(0.001)
+	for sign_value: float in [-1.0, 1.0]:
+		var rail := side * sign_value * (width - 0.8)
+		var sweep := 0.49 if still else lerpf(0.10, 0.78, warning_progress)
+		var glint := PackedVector2Array([
+			(start.lerp(finish, sweep) + rail).clamp(upper, lower),
+			(start.lerp(finish, sweep + 0.08) + rail - side * sign_value * 2.3).clamp(upper, lower),
+			(start.lerp(finish, sweep + 0.17) + rail).clamp(upper, lower),
+		])
+		if absf((glint[1] - glint[0]).cross(glint[2] - glint[0])) > 0.001:
+			draw_polygon(glint, PackedColorArray([
+				Color(Color("#ff803f"), 0.02),
+				Color(Color("#ffe3ad"), opacity * lerpf(0.70, 1.0, ready)),
+				Color(Color("#ff8c56"), 0.05),
+			]))
+	var marker_count := 3 if length >= 98.0 else (2 if length >= 57.0 else 1)
+	for index in marker_count:
+		var progress := float(index + 1) / float(marker_count + 1)
+		var center := start.lerp(finish, progress)
+		var tip := center + forward * minf(width * 0.31, length * 0.09)
+		var half_span := width * 0.56
+		var left := center - side * half_span
+		var right := center + side * half_span
+		if not (world_floor.has_point(left) and world_floor.has_point(right) and world_floor.has_point(tip)):
+			continue
+		var sweep := 1.0 - smoothstep(0.0, 0.36, absf(warning_progress - progress))
+		var emphasis := ready if still else maxf(ready * 0.55, sweep * 0.72)
+		var chevron := PackedVector2Array([left, tip, right])
+		draw_polyline(chevron, Color(Color("#601c15"), 0.74 * opacity), 6.0, true)
+		draw_polyline(chevron, Color(Color("#ff9a58"), opacity * lerpf(0.52, 1.0, emphasis)), 3.0, true)
+		var fleck := center - forward * minf(9.0, length * 0.06) + side * width * (0.72 if index % 2 == 0 else -0.72)
+		if world_floor.has_point(fleck) and world_floor.has_point(fleck + forward * 4.0):
+			draw_line(fleck, fleck + forward * 4.0, Color(Color("#ffbf7f"), opacity * (0.28 + 0.58 * emphasis)), 2.2, true)
+	var cap := finish - forward * minf(width * 0.26, length * 0.12)
+	var cap_width := side * width * 0.53
+	draw_line((cap - cap_width).clamp(upper, lower), (cap + cap_width).clamp(upper, lower),
+		Color(Color("#ffe1b1"), opacity * lerpf(0.44, 1.0, ready)), 2.5, true)
+
+
+func _draw_rank_strip(a: Vector2, b: Vector2, offset: Vector2, tex: Texture2D, tint: Color) -> void:
+	if a.distance_squared_to(b) <= 0.00001:
+		return
+	var quad := PackedVector2Array()
+	for p: Vector2 in [a - offset, b - offset, b + offset, a + offset]:
+		quad.append(ActorViewScript.local_to_world(p))
+	draw_polygon(quad, PackedColorArray([tint]), PackedVector2Array([Vector2.ZERO, Vector2.RIGHT, Vector2.ONE, Vector2.DOWN]), tex)
 
 
 func _z1_hazard_endpoint(origin_local: Vector2, direction: Vector2, distance: float) -> Vector2:
@@ -1832,6 +2590,8 @@ func _draw_door_projection(door: Dictionary) -> void:
 	if direction_i == Vector2i.ZERO:
 		return
 	var state := StringName(door.get("visual_state", &"blocked_out_of_bounds"))
+	if state == &"available" and drill_direction_colors.has(direction_i):
+		_draw_drill_arrow(body_rect.get_center(), direction_i, drill_direction_colors[direction_i])
 	if state == &"available" and direction_i != nearby_available_door:
 		return
 	var direction := Vector2(direction_i).normalized()
@@ -1859,6 +2619,25 @@ func _draw_door_projection(door: Dictionary) -> void:
 			_draw_blocked_door_cue(center, from, to, direction, tangent, Color(0.86, 0.68, 0.24, 0.84), &"hidden")
 		&"blocked_out_of_bounds":
 			_draw_blocked_door_cue(center, from, to, direction, tangent, Color(0.34, 0.38, 0.39, 0.82), &"boundary")
+
+
+func _draw_drill_arrow(local_center: Vector2, direction_i: Vector2i, tint: Color) -> void:
+	var direction := Vector2(direction_i)
+	var cross := Vector2(-direction.y, direction.x)
+	var anchor := ActorViewScript.local_to_world(local_center) - direction * 26.0
+	var still := Art24MotionSettingsScript.reduce_motion_enabled()
+	for index in range(3):
+		var timing := 1.0 if still else smoothstep(0.0, 0.38, drill_guide_elapsed - index * 0.16)
+		var point := anchor - direction * (2 - index) * 9.0
+		var edge := PackedVector2Array([
+			point + cross * 7.0 - direction * 3.0,
+			point + direction * 4.0,
+			point - cross * 7.0 - direction * 3.0,
+			point - cross * 7.0 - direction * 6.0,
+			point,
+			point + cross * 7.0 - direction * 6.0,
+		])
+		draw_colored_polygon(edge, Color(tint, timing * (0.55 + index * 0.12)))
 
 
 func _draw_available_door_cue(center: Vector2, from: Vector2, to: Vector2, direction: Vector2, tangent: Vector2) -> void:
@@ -1938,9 +2717,35 @@ func _ray_endpoint_inside_room(origin: Vector2, direction: Vector2, room_rect: R
 
 
 func _draw_player_attack_geometry() -> void:
-	# AttackFx consumes the same authoritative arc as a clipping mask around the
-	# audited combat-slash frames. No program-colored sector is drawn here.
-	return
+	# Ground reflection of the blade, kept inside the simulation's visible arc.
+	# The classic renderer already draws its own masked slash.
+	if combat_art == null:
+		return
+	var geometry: Dictionary = combat_snapshot.get("player_attack_geometry", {})
+	if geometry.get("shape") != &"sector" or not geometry.get("visible", false):
+		return
+	var segments: Array = geometry.get("occlusion_samples", [])
+	var center := ActorViewScript.local_to_world(Vector2(geometry.origin))
+	var active: bool = geometry.phase == &"attack_active"
+	var sweep := 0.5
+	if not Art24MotionSettingsScript.reduce_motion_enabled():
+		sweep = float(_combat_slash_frame(combat_snapshot, geometry)) / 5.0
+	for i in range(1, segments.size()):
+		var first: Dictionary = segments[i - 1]
+		var second: Dictionary = segments[i]
+		if first.occluded or second.occluded:
+			continue
+		var along := (float(i) - 0.5) / float(segments.size() - 1)
+		var glow := 1.0 - smoothstep(0.0, 0.53, absf(sweep - along))
+		var a := ActorViewScript.local_to_world(Vector2(first.endpoint))
+		var b := ActorViewScript.local_to_world(Vector2(second.endpoint))
+		var shade := Color("#aaf3e9", (0.49 + 0.40 * glow) if active else 0.40)
+		if active:
+			var inset := 0.95 - 0.12 * glow
+			var span := PackedVector2Array([center.lerp(a, inset), a, b, center.lerp(b, inset)])
+			var lit := Color(shade, 0.27 + 0.37 * glow)
+			draw_polygon(span, PackedColorArray([Color(shade, 0.0), lit, lit, Color(shade, 0.0)]))
+		draw_line(a, b, shade, 2.1 if active else 1.2, true)
 
 
 func _player_attack_arc_world_points(geometry: Dictionary) -> PackedVector2Array:
@@ -1985,34 +2790,13 @@ func _draw_enemy_melee_geometry() -> void:
 		if radius_local <= 0.0:
 			continue
 		var center_local := Vector2(enemy.get("pos", Vector2.ZERO))
-		var samples := _clipped_radial_samples(center_local, radius_local, 64)
-		var outline_points := PackedVector2Array()
-		for sample in samples:
-			outline_points.append(Vector2((sample as Dictionary).get("world_point", Vector2.ZERO)))
-		if outline_points.size() < 3:
-			continue
-		var fill := Color(0.92, 0.18, 0.06, 0.035 if state == &"warning" else 0.12)
-		var outline := Color(1.0, 0.52, 0.18, 0.78 if state == &"warning" else 0.96)
-		draw_colored_polygon(outline_points, fill)
-		# Only draw the real outer danger perimeter. Closing the clipped polygon
-		# drew obstacle intersections as hard L-shaped debug lines across the
-		# floor. Missing perimeter segments now communicate that the altar
-		# blocks the attack without fabricating an internal boundary.
-		for index in range(samples.size()):
-			var next_index := (index + 1) % samples.size()
-			var current := samples[index] as Dictionary
-			var following := samples[next_index] as Dictionary
-			if bool(current.get("blocked", false)) or bool(following.get("blocked", false)):
-				continue
-			if state == &"warning" and int(index / 3) % 2 == 1:
-				continue
-			draw_line(
-				Vector2(current.get("world_point", Vector2.ZERO)),
-				Vector2(following.get("world_point", Vector2.ZERO)),
-				outline,
-				1.6 if state == &"warning" else 2.4,
-				true
-			)
+		if state == &"warning":
+			var profile := RookieCatalog.definition(StringName(enemy.get("monster_type", &"slime")))
+			var seconds := maxf(0.01, float(profile.get("warning_seconds", 0.5)))
+			_draw_warning_disc(center_local, radius_local, clampf(1.0 - float(enemy.get("state_timer", 0.0)) / seconds, 0.0, 1.0))
+		else:
+			_draw_hostile_band(center_local, Vector2.RIGHT, PI, 0.0, radius_local,
+				Color("#ff6239", 0.55), Color("#ffe6a1"))
 
 
 func _clipped_radial_outline(center: Vector2, radius: float, segment_count: int) -> PackedVector2Array:

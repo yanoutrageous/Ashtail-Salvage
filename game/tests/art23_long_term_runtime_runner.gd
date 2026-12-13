@@ -49,23 +49,23 @@ func _run() -> void:
 	_check(shell.get_node_or_null("LongTermProfileFrame") is TextureRect, "Fixed profile frame is missing")
 	_check(shell.get_node_or_null("LongTermPlayerSprite") is TextureRect, "Fixed player sprite is missing")
 	_check(shell.get_node_or_null("LongTermArchiveLever") is Button, "Bottom-left archive lever is missing")
-	_check(shell.get_node_or_null("LongTermModuleGroup/LongTermContentDetailBlock") is TextureRect, "Compatibility content detail block is missing")
+	_check(shell.get_node_or_null("LongTermModuleGroup/LongTermContentDetailBlock") is Control, "Compatibility content detail block is missing")
 	_check(shell.get_node_or_null("LongTermModuleGroup/LongTermContentListScroll") is ScrollContainer, "Scrollable module record list is missing")
 	_check(shell.get("content_detail_title_label") is Label, "Compatibility content title label is missing")
 	var player_ui_font := SkinKit.player_ui_font()
 	_check(player_ui_font != null, "Shared player UI font stack is missing")
 	_check((shell.get("content_detail_body_label") as Label).get_theme_font("font") == player_ui_font, "Body copy does not inherit the FusionPixel player UI font stack")
 	shell.call("_apply_module_immediately", &"codex")
-	shell.call("show_secondary", &"monster")
+	for group in [&"monster", &"collectible"]:
+		shell.call("show_secondary", group)
+		await _frames(3)
+		if int(shell.get("current_record_count")) == 0:
+			_check((shell.get("long_term_card_buttons") as Array).is_empty(), "An empty category contains a selectable record")
+			_check((shell.get("content_list_scroll") as Control).mouse_filter == Control.MOUSE_FILTER_IGNORE, "Empty record area intercepts input")
+			_check(not (shell.get("content_record_body_label") as Label).text.strip_edges().is_empty(), "Category empty state is missing")
+	shell.call("_apply_module_immediately", &"profile")
+	shell.call("show_secondary", &"statistics")
 	await _frames(3)
-	for button_variant in shell.get("long_term_card_buttons") as Array:
-		var button := button_variant as Button
-		_check(button != null and not button.text.contains("Unknown") and button.text.contains("未发现怪物样本"), "Monster empty state is not localized or page-specific")
-	shell.call("show_secondary", &"collectible")
-	await _frames(3)
-	for button_variant in shell.get("long_term_card_buttons") as Array:
-		var button := button_variant as Button
-		_check(button != null and not button.text.contains("Unknown") and button.text.contains("未发现藏品"), "Collectible empty state is not localized or page-specific")
 
 	# Mouse/card selection must establish the focus layer used by the staged Esc contract.
 	shell.call("_set_long_term_card_selected", 1)
@@ -78,7 +78,7 @@ func _run() -> void:
 	_check(get_root().gui_get_focus_owner() == secondary_buttons[selected_secondary], "First Esc step did not focus the selected secondary tab")
 	_check(StringName(shell.call("_handle_cancel_focus_step")) == &"primary", "Second Esc step did not return secondary focus to the primary module")
 	var primary_buttons := shell.get("tab_buttons") as Dictionary
-	_check(get_root().gui_get_focus_owner() == primary_buttons[&"codex"], "Second Esc step did not focus the selected primary module")
+	_check(get_root().gui_get_focus_owner() == primary_buttons[&"profile"], "Second Esc step did not focus the selected primary module")
 	_check(not bool(shell.call("_cancel_press_is_debounced", 1000)), "First Esc press was incorrectly debounced")
 	_check(bool(shell.call("_cancel_press_is_debounced", 1001)), "Duplicate Escape press was not debounced")
 	_check(not bool(shell.call("_cancel_press_is_debounced", 1600)), "A later intentional Escape press remained debounced")
@@ -113,7 +113,7 @@ func _run() -> void:
 			_check(((shell.get("secondary_buttons") as Dictionary)[group_id] as Button).button_pressed, "Secondary lacks selected state: %s/%s" % [String(module_id), String(group_id)])
 			var record_count := int(shell.get("current_record_count"))
 			var display_count := (shell.get("long_term_card_buttons") as Array).size()
-			_check(display_count == maxi(1, record_count), "Secondary page lost records or padded fake cards: %s/%s records=%d display=%d" % [String(module_id), String(group_id), record_count, display_count])
+			_check(display_count == record_count, "Secondary page lost records or padded fake cards: %s/%s records=%d display=%d" % [String(module_id), String(group_id), record_count, display_count])
 			for card_variant in shell.get("current_content_cards") as Array:
 				var card := card_variant as Dictionary
 				_check(not str(card.get("title", "")).contains("预留档案位") and not str(card.get("title", "")).contains("暂无更多记录"), "Secondary page contains a fake padding card: %s/%s" % [String(module_id), String(group_id)])
@@ -271,12 +271,24 @@ func _run() -> void:
 	var deploy_shell_script := load("res://scripts/ui/deploy_prep/deploy_prep_shell.gd")
 	var deploy_shell := deploy_shell_script.new() as Control
 	deploy_shell.connect("navigation_intent_requested", _on_deploy_route_intent)
-	deploy_shell.call("_request_long_term")
-	_check(deploy_route_intents.size() == 1, "Deploy long-term plaque did not emit a route intent")
-	if deploy_route_intents.size() == 1:
-		var deploy_payload := deploy_route_intents[0].get("payload", {}) as Dictionary
-		_check(StringName(deploy_payload.get("module_id", &"")) == &"task_archive", "Deploy long-term route did not default to task_archive")
-	deploy_shell.free()
+	canvas.add_child(deploy_shell)
+	deploy_shell.call("build")
+	var hall_button := deploy_shell.find_child("DeployNavMain", true, false) as Button
+	_check(hall_button != null, "Deployment is missing its return to lobby button")
+	if hall_button != null:
+		hall_button.pressed.emit()
+	_check(deploy_route_intents.size() == 1 and deploy_route_intents[0].get("target") == &"main_menu", "Deployment did not return to the lobby")
+	deploy_shell.queue_free()
+	var hall := load("res://scripts/ui/main_menu/main_menu_shell.gd").new() as Control
+	canvas.add_child(hall)
+	hall.call("build")
+	hall.connect("navigation_intent_requested", _on_deploy_route_intent)
+	var growth_button := hall.find_child("MainMenuEntry_long_term", true, false) as Button
+	_check(growth_button != null, "The lobby is missing its growth entry")
+	if growth_button != null:
+		growth_button.pressed.emit()
+	_check(deploy_route_intents.size() == 2 and deploy_route_intents[1].get("target") == &"long_term_placeholder", "The lobby growth entry did not open the archive")
+	hall.queue_free()
 
 	_finish()
 

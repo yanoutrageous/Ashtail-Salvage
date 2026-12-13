@@ -1,6 +1,8 @@
 extends RefCounted
 class_name Z1EventRoomCatalog
 
+const BRooms := preload("res://scripts/presentation/B/B_event_room_catalog.gd")
+const EventRules := preload("res://scripts/core/content/z1_event_catalog.gd")
 const INDEX_PATH := "res://data/assets/z1_event_room_art_manifest.json"
 const SHELL_PATH := "res://assets/z1/event_rooms/shell.png"
 const SHELL_ASSET_ID := &"z1.room.shell"
@@ -9,23 +11,21 @@ static var _loaded := false
 static var _rooms: Dictionary = {}
 
 
-static func event_type_from_snapshot(snapshot: Dictionary, voxel := false) -> StringName:
+static func event_type_from_snapshot(snapshot: Dictionary) -> StringName:
 	var state: Dictionary = snapshot.get("event_state", {})
 	var encounter: Dictionary = snapshot.get("encounter_view_model", {})
 	return StringName(state.get("event_type", encounter.get("encounter_type", &"")))
 
 
-static func from_snapshot(snapshot: Dictionary, voxel := false) -> Dictionary:
+static func from_snapshot(snapshot: Dictionary) -> Dictionary:
 	if StringName(snapshot.get("current_room", &"Unknown")) != &"Event":
 		return {}
-	return room(event_type_from_snapshot(snapshot), voxel)
+	return room(event_type_from_snapshot(snapshot))
 
 
-static func room(event_type: StringName, voxel := false) -> Dictionary:
-	var number := Z1EventCatalog.number(event_type)
-	if voxel and number > 0:
-		return preload("res://scripts/presentation/B/B_event_room_catalog.gd").numbered_room(number)
-	var b_room := preload("res://scripts/presentation/B/B_event_room_catalog.gd").room(event_type)
+static func room(event_type: StringName) -> Dictionary:
+	var number := EventRules.number(event_type)
+	var b_room := BRooms.numbered_room(number) if number > 0 else BRooms.room(event_type)
 	if not b_room.is_empty():
 		return b_room
 	if not _loaded:
@@ -53,9 +53,4 @@ static func _load_rooms() -> void:
 			if entry.has(key):
 				var value: Array = entry[key]
 				converted[key] = Vector2(float(value[0]), float(value[1]))
-		var body: Rect2 = converted.body_rect
-		var offset := Vector2(0.50, 0.50) - body.get_center()
-		converted.body_rect = Rect2(body.position + offset, body.size)
-		for key in ["station_anchor", "interaction_pos", "loot_anchor"]:
-			converted[key] += offset
 		_rooms[StringName(event_type)] = converted

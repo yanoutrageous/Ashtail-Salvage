@@ -70,8 +70,17 @@ static func build(context, ending: String, selected_instance_ids: Array = [], pr
 	}
 	settlement["settlement_source"] = "RunSettlementService"
 	return {"ok": true, "run_id": str(context.run_id), "preview": preview,
-		"input_fingerprint": Snapshot.fingerprint(Snapshot.capture_context(context)), "candidate_ledger": Snapshot.capture_data(ledger),
+		"input_fingerprint": _input_fingerprint(context), "candidate_ledger": Snapshot.capture_data(ledger),
 		"settlement": settlement}
+
+
+# Plan and apply run in one process. Bind the exact, typed input, including
+# all inventory facts, without constructing a second JSON tree of the run.
+static func _input_fingerprint(context) -> String:
+	var hash := HashingContext.new()
+	hash.start(HashingContext.HASH_SHA256)
+	hash.update(var_to_bytes(Snapshot.capture_context(context)))
+	return hash.finish().hex_encode()
 
 
 static func apply(context, plan: Dictionary) -> Dictionary:
@@ -79,7 +88,7 @@ static func apply(context, plan: Dictionary) -> Dictionary:
 		return plan.duplicate(true)
 	if plan.get("preview", false):
 		return {"ok": false, "reason": "settlement_plan_not_committable"}
-	if str(plan.get("run_id", "")) != str(context.run_id) or plan.get("input_fingerprint", "") != Snapshot.fingerprint(Snapshot.capture_context(context)):
+	if str(plan.get("run_id", "")) != str(context.run_id) or plan.get("input_fingerprint", "") != _input_fingerprint(context):
 		return {"ok": false, "reason": "stale_settlement_plan"}
 	Snapshot.install_data(context.asset_ledger, plan.candidate_ledger)
 	return plan.settlement.duplicate(true)

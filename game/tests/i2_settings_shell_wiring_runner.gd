@@ -19,6 +19,7 @@ const EXPECTED_FIELDS := [
 	"ui_scale_percent",
 	"master_volume",
 	"effects_volume",
+	"music_volume",
 	"haptics_enabled",
 	"reduce_motion",
 ]
@@ -40,9 +41,13 @@ class FakeClock:
 class FakeDisplayAdapter:
 	extends RefCounted
 	var calls: Array[Dictionary] = []
+	var reject_once := false
 
 	func apply_settings(settings: Dictionary, _resolution_size: Vector2i) -> Dictionary:
 		calls.append(settings.duplicate(true))
+		if reject_once:
+			reject_once = false
+			return {"ok": false}
 		return {"ok": true}
 
 
@@ -120,6 +125,37 @@ func _run() -> void:
 	_require(not bool(deploy.call("is_page_active")) and not bool(long_term.call("is_page_active")), "hidden pages started active")
 
 	if panel != null:
+		shell.show_settings()
+		await _frames(3)
+		var controls_tab := panel.find_child("SettingsSections", true, false) as HBoxContainer
+		for button: Button in controls_tab.get_children():
+			if button.text == "键鼠操作":
+				button.pressed.emit()
+		await _frames(3)
+		var controls := panel.find_child("ActionReference", true, false) as GridContainer
+		_require(controls != null and controls.is_visible_in_tree(), "missing field quick reference")
+		if controls != null:
+			var copy := PackedStringArray()
+			for label in controls.find_children("*", "Label", true, false):
+				copy.append(label.text)
+				_require(controls.get_global_rect().encloses(label.get_global_rect()), "key overflows crib sheet")
+			for token in ["E", "G", "T", "K", "鼠标右键", "J", "Tab", "Q", "R", "Esc", "Shift", "1", "3"]:
+				_require(" ".join(copy).contains(token), "missing action hint " + token)
+		controls_tab.get_child(1).pressed.emit()
+		panel.music_volume_slider.value = 45.0
+		adapter.reject_once = true
+		panel.apply_button.pressed.emit()
+		await _frames(3)
+		_require("未能应用" in panel.status_label.text, "failed apply was replaced with generic instructions")
+		_require(manager.get_applied_settings().music_volume == 65, "failed volume adjustment leaked to runtime")
+		panel.apply_button.pressed.emit()
+		await _frames(3)
+		_require("已应用" in panel.status_label.text and manager.get_applied_settings().music_volume == 45, "successful retry was not acknowledged")
+		panel.reset_button.pressed.emit()
+		_require("应用" in panel.status_label.text and manager.get_applied_settings().music_volume == 45, "defaults should be a draft")
+		panel.apply_button.pressed.emit()
+		panel.close_button.pressed.emit()
+		await _frames(4)
 		await _check_real_panel_timeout_rollback(shell, panel, manager, clock, main, deploy, long_term)
 	await _check_main_transition_snap(shell, manager, main, deploy, long_term)
 	await _check_deploy_tween_snap(manager, deploy)
@@ -223,6 +259,7 @@ func _check_real_panel_timeout_rollback(
 	var confirmation_actions := confirmation_box.get_node_or_null("DisplayConfirmationActions") as HBoxContainer
 	var confirm_button := panel.get("confirm_button") as Button
 	var revert_button := panel.get("revert_button") as Button
+	_require(not panel.close_button.is_visible_in_tree(), "external close button obstructs confirmation")
 	_require(confirmation_box.visible, "real SettingsPanel did not expose the dangerous confirmation controls")
 	_require(confirmation_actions != null, "dangerous confirmation action group is missing")
 	_require(confirmation_box.size.y >= panel.size.y * 0.55, "dangerous confirmation did not occupy the available content area")
@@ -248,6 +285,7 @@ func _check_real_panel_timeout_rollback(
 	manager.call("_process", 0.0)
 	await _frames(2)
 	_require(not bool(manager.call("is_confirmation_pending")), "dangerous preview did not time out")
+	_require("恢复" in panel.status_label.text and panel.close_button.is_visible_in_tree(), "display rollback is not visible")
 	_require_equal(manager.call("get_applied_settings").get("resolution_id"), "auto", "timeout resolution rollback")
 	_require_equal(manager.call("get_applied_settings").get("master_volume"), 80, "timeout master-volume rollback")
 	_require_equal(manager.call("get_applied_settings").get("reduce_motion"), false, "timeout reduce-motion rollback")
@@ -422,7 +460,8 @@ func _check_long_term_tween_snap(shell: AppShell, manager: Node, deploy: Control
 	var secondary_ids: Array[StringName] = long_term.call("get_secondary_ids")
 	if secondary_ids.size() > 1:
 		long_term.call("show_secondary", secondary_ids[1])
-	long_term.call("show_module", &"codex")
+	# The codex now has its own entry. Change to a visible growth tab.
+	long_term.call("show_module", &"research")
 	long_term.call("set_archive_collapsed", true, true)
 	var module_tween: Variant = long_term.get("module_tween")
 	var collapse_tween: Variant = long_term.get("collapse_tween")
@@ -439,7 +478,7 @@ func _check_long_term_tween_snap(shell: AppShell, manager: Node, deploy: Control
 	_require(module_tween == null or not module_tween.is_valid(), "reduce-motion did not kill long-term module tween")
 	_require(collapse_tween == null or not collapse_tween.is_valid(), "reduce-motion did not kill long-term collapse tween")
 	_require(content_tween == null or not content_tween.is_valid(), "reduce-motion did not kill long-term content tween")
-	_require(StringName(long_term.get("displayed_module_id")) == &"codex", "long-term module did not snap to requested target")
+	_require(StringName(long_term.get("displayed_module_id")) == &"research", "long-term module did not snap to requested target")
 	_require(not bool(long_term.get("switch_running")), "long-term switch coroutine remained locked")
 	var module_group := long_term.get("module_group") as Control
 	_require(module_group != null and module_group.position.is_equal_approx(LongTermLayoutContractScript.COLLAPSED_OFFSET), "long-term archive did not snap to collapsed target")

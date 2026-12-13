@@ -17,6 +17,7 @@ const PLAYER_SPEED := 0.385
 const PLAYER_ACCELERATION := 16.0
 const PLAYER_DECELERATION := 22.0
 const PLAYER_RADIUS := G41RuntimeLayout.PLAYER_BODY_RADIUS
+const PULSE_HALF_WIDTH := 0.014
 const PLAYER_ATTACK_RANGE := 0.21
 const PLAYER_ATTACK_CONE_DOT := 0.50
 const PLAYER_ATTACK_COOLDOWN := 0.85
@@ -87,6 +88,12 @@ var previous_enemy_positions: Dictionary = {}
 var previous_projectile_positions: Dictionary = {}
 var previous_laser_origins: Dictionary = {}
 var arena_obstacles: Array[Rect2] = []
+# Derived from intact furniture in the room. Ballistics keep their own wall list.
+var furniture_bounds: Array[Rect2] = []
+var _walk_bounds: Array[Rect2] = []
+var walking_obstacles: Array[Rect2]:
+	get:
+		return arena_obstacles if furniture_bounds.is_empty() else _walk_bounds
 var encounter_profile: Dictionary = {}
 var encounter_id: String = ""
 var next_hit_index: int = 1
@@ -384,8 +391,32 @@ func start(config: Dictionary = {}) -> void:
 		_spawn_enemy(StringName(monster_types[monster_index]), monster_index, "", null, enemy_profile)
 		if monster_index == 0 and not enemy_profile.is_empty():
 			encounter_profile = enemy_profile.duplicate(true)
+	if enemies.size() == 1 and config.has("arrival_room"):
+		_space_room_arrival(enemies[0], player_spawn, config.arrival_room == &"Event")
 	_capture_previous_transforms()
 	_emit_event(&"combat_started", {"seed": encounter_seed, "enemy_count": enemies.size()})
+
+
+# Only the initial room arrival uses this rule. Restored encounters and
+# secondary spawns keep their exact positions and deterministic random stream.
+func _space_room_arrival(enemy: Dictionary, landing: Vector2, cage: bool) -> void:
+	var start := Vector2(enemy.pos)
+	if not cage and start.distance_to(landing) >= 0.225:
+		return
+	var radius := _enemy_body_radius(enemy)
+	if not cage:
+		enemy.pos = _resolve_spawn_outside_obstacles(Vector2(1.0 - start.x, start.y), radius)
+		return
+	# On any side of the bars, put the opponent in the same open aisle.
+	# A player already inside the pen must be able to meet them inside it.
+	var best := -1.0
+	for point: Vector2 in [Vector2(0.75, 0.24), Vector2(0.25, 0.24), Vector2(0.75, 0.74), Vector2(0.25, 0.74),
+			Vector2(0.60, 0.56), Vector2(0.40, 0.56), Vector2(0.60, 0.44), Vector2(0.40, 0.44)]:
+		var distance := point.distance_squared_to(landing)
+		if distance <= best or _position_hits_obstacle(point, radius) or _line_occluded(landing, point):
+			continue
+		enemy.pos = point
+		best = distance
 
 
 func set_arena_obstacles(next_obstacles: Array) -> void:
@@ -397,6 +428,16 @@ func set_arena_obstacles(next_obstacles: Array) -> void:
 		if obstacle.size.x <= 0.0 or obstacle.size.y <= 0.0:
 			continue
 		arena_obstacles.append(obstacle)
+	set_furniture_bounds([])
+
+
+func set_furniture_bounds(rects: Array[Rect2]) -> void:
+	furniture_bounds.assign(rects)
+	if rects.is_empty():
+		_walk_bounds.clear()
+		return
+	_walk_bounds.assign(arena_obstacles)
+	_walk_bounds.append_array(rects)
 
 
 func set_paused(next_paused: bool) -> void:
@@ -680,6 +721,8 @@ func _step(before_physics: Callable = Callable()) -> void:
 		_update_enemy(enemy_index, FIXED_STEP)
 		if not step_error.is_empty():
 			return
+		if enemy_index < enemies.size() and _has_boss_footprint(enemies[enemy_index]):
+			_settle_boss_feet(enemies[enemy_index])
 	_update_projectiles(FIXED_STEP)
 	if not step_error.is_empty():
 		return
@@ -715,10 +758,10 @@ func _update_player(delta: float) -> void:
 	player["invulnerability"] = maxf(0.0, float(player.get("invulnerability", 0.0)) - delta)
 	var player_state := StringName(player.get("state", &"idle"))
 	var current_velocity := Vector2(player.get("velocity", Vector2.ZERO))
-	if player_state in [&"attack_windup", &"attack_active"]:
-		# The attack contract freezes its origin and facing. Lock locomotion for
-		# the damaging cycle so the visible sector cannot detach from the actor.
-		# Recovery keeps the authored facing but returns locomotion immediately.
+	var ranged := FieldWeapons.PROFILES.has(active_player_attack.get("weapon", FieldWeapons.AXE))
+	if not ranged and player_state in [&"attack_windup", &"attack_active"]:
+		# A planted melee swing uses its original sector. A gun fires from
+		# the moving shooter's position on the authoritative impact tick.
 		current_velocity = Vector2.ZERO
 	else:
 		var target_velocity := move_input * PLAYER_SPEED * Z2Talents.speed_multiplier(player.get("z2_talents", {}), "movement_speed_percent")
@@ -726,7 +769,13 @@ func _update_player(delta: float) -> void:
 		current_velocity = current_velocity.move_toward(target_velocity, acceleration * delta)
 	player["velocity"] = current_velocity
 	var player_pos := Vector2(player.get("pos", Vector2.ZERO))
-	player["pos"] = _resolve_body_motion(player_pos, player_pos + current_velocity * delta, PLAYER_RADIUS)
+	var stepped := _resolve_body_motion(player_pos, player_pos + current_velocity * delta, PLAYER_RADIUS)
+	for enemy: Dictionary in enemies:
+		if _has_boss_footprint(enemy):
+			stepped = _outside_boss_feet(stepped, enemy, player_pos)
+	player["pos"] = stepped
+	if ranged and not bool(active_player_attack.get("resolved", false)):
+		active_player_attack["origin"] = player["pos"]
 	if aim_input.length_squared() > EPSILON and player_state not in [&"attack_windup", &"attack_active", &"attack_recovery"]:
 		player["facing"] = aim_input.normalized()
 	_update_player_attack(delta)
@@ -839,7 +888,20 @@ func _perform_player_attack() -> void:
 	resolved_geometry["hit_count"] = hit_ids.size()
 	resolved_geometry["blocked_enemy_ids"] = blocked_ids
 	resolved_geometry["blocked_count"] = blocked_ids.size()
+	if hit_ids.is_empty():
+		resolved_geometry["miss_reason"] = _miss_reason(origin, attack_range, not blocked_ids.is_empty())
 	_emit_event(&"player_attack_resolved", resolved_geometry)
+
+
+# Distinguish a missed target from merely striking a wall. Only run
+# after the contact pass so neither damage nor its RNG order can change.
+func _miss_reason(origin: Vector2, reach: float, blocked_target: bool) -> StringName:
+	if blocked_target:
+		return &"blocked"
+	for enemy in enemies:
+		if int(enemy.get("hp", 0)) > 0 and origin.distance_to(enemy.pos) < reach + _enemy_body_radius(enemy):
+			return &"aim"
+	return &"range"
 
 
 func _apply_player_strike(enemy_index: int, base_damage: int) -> void:
@@ -856,6 +918,7 @@ func _fire_field_weapon(origin: Vector2, facing: Vector2, weapon: StringName, po
 	var endpoints: Array[Vector2] = []
 	var blocked: Array[Vector2] = []
 	var pellets := {}
+	var blocked_target := false
 	for angle: float in profile["rays"]:
 		var finish := origin + facing.rotated(angle) * float(profile["range"])
 		var obstacle_fraction := _first_obstacle_hit_fraction(origin, finish, 0.0)
@@ -868,6 +931,8 @@ func _fire_field_weapon(origin: Vector2, facing: Vector2, weapon: StringName, po
 			var contact := _segment_circle_hit_fraction(origin, finish, enemy["pos"], _enemy_body_radius(enemy))
 			if contact < limit:
 				contacts.append(Vector2(contact, index))
+			elif contact < 1.0:
+				blocked_target = true
 		contacts.sort_custom(func(left: Vector2, right: Vector2) -> bool:
 			return left.x < right.x or (left.x == right.x and left.y < right.y)
 		)
@@ -894,6 +959,8 @@ func _fire_field_weapon(origin: Vector2, facing: Vector2, weapon: StringName, po
 	var event := active_player_attack.duplicate(true)
 	event.merge({"hit_enemy_ids": hit_ids, "hit_count": hit_ids.size(), "shot_endpoints": endpoints,
 		"shot_obstacle_endpoints": blocked, "blocked_count": blocked.size()}, true)
+	if hit_ids.is_empty():
+		event["miss_reason"] = _miss_reason(origin, float(profile["range"]), blocked_target)
 	_emit_event(&"player_attack_resolved", event)
 
 
@@ -932,14 +999,22 @@ func _update_enemy(enemy_index: int, delta: float) -> void:
 		enemy["entry_grace_remaining"] = 0.0
 		if StringName(enemy.get("state", &"arrival")) == &"arrival":
 			enemy["state"] = &"idle"
-			enemy["state_timer"] = float(_enemy_definition(enemy).get("idle_seconds", 0.0))
+			enemy["state_timer"] = float(
+				MonsterCatalogScript.definition(
+					StringName(enemy.get("monster_type", &"slime"))
+				).get("idle_seconds", 0.0)
+			)
 		enemies[enemy_index] = enemy
 		return
 	if StringName(enemy.get("state", &"idle")) == &"hurt":
 		enemy["state_timer"] = maxf(0.0, float(enemy.get("state_timer", 0.0)) - delta)
 		if float(enemy["state_timer"]) <= EPSILON:
 			enemy["state"] = &"idle"
-			enemy["state_timer"] = float(_enemy_definition(enemy).get("idle_seconds", 0.0))
+			enemy["state_timer"] = float(
+				MonsterCatalogScript.definition(
+					StringName(enemy.get("monster_type", &"slime"))
+				).get("idle_seconds", 0.0)
+			)
 			if StringName(enemy.get("behavior_id", &"")) == &"attack_echo":
 				for hazard in hazards:
 					if String(hazard["owner_id"]) != String(enemy["enemy_id"]):
@@ -964,29 +1039,17 @@ func _update_enemy(enemy_index: int, delta: float) -> void:
 				_update_z1_hazard_enemy(enemy_index, delta)
 		return
 	match monster_type:
-		MonsterCatalogScript.TYPE_SLIME, MonsterCatalogScript.TYPE_SLIMELING:
+		&"rookie_melee", MonsterCatalogScript.TYPE_SLIME, MonsterCatalogScript.TYPE_SLIMELING:
 			_update_melee_enemy(enemy_index, delta)
-		MonsterCatalogScript.TYPE_BAT:
+		&"rookie_bat", MonsterCatalogScript.TYPE_BAT:
 			_update_bat(enemy_index, delta)
 		MonsterCatalogScript.TYPE_DRONE:
 			_update_drone(enemy_index, delta)
 
 
-func _enemy_definition(enemy: Dictionary) -> Dictionary:
-	return MonsterCatalogScript.definition(StringName(enemy.get("monster_type", &"slime")), bool(enemy.get("tutorial_enemy", false)))
-
-
-func _take_enemy_attack_slot(enemy: Dictionary, definition: Dictionary) -> bool:
-	if tick_index < int(enemy.get("next_attack_tick", 0)):
-		return false
-	if definition.has("attack_period"):
-		enemy["next_attack_tick"] = tick_index + ceili(float(definition["attack_period"]) / FIXED_STEP)
-	return true
-
-
 func _update_melee_enemy(enemy_index: int, delta: float) -> void:
 	var enemy := enemies[enemy_index]
-	var definition := _enemy_definition(enemy)
+	var definition := MonsterCatalogScript.definition(StringName(enemy.get("monster_type", &"slime")))
 	var state := StringName(enemy.get("state", &"idle"))
 	var distance := Vector2(enemy.get("pos", Vector2.ZERO)).distance_to(Vector2(player.get("pos", Vector2.ZERO)))
 	var melee_radius := _enemy_melee_hit_radius(enemy, definition)
@@ -1026,7 +1089,7 @@ func _update_melee_enemy(enemy_index: int, delta: float) -> void:
 				0.0,
 				float(enemy.get("state_timer", definition.get("idle_seconds", 0.0))) - delta
 			)
-			if float(enemy["state_timer"]) <= EPSILON and _take_enemy_attack_slot(enemy, definition):
+			if float(enemy["state_timer"]) <= EPSILON:
 				enemy["state"] = &"warning"
 				enemy["state_timer"] = float(definition.get("warning_seconds", 0.5))
 				_emit_event(&"melee_warning_started", {
@@ -1082,11 +1145,11 @@ func _obstacle_aware_melee_direction(enemy: Dictionary, desired_direction: Vecto
 	var body_radius := _enemy_body_radius(enemy)
 	var blocking_obstacle := Rect2()
 	var blocking_fraction := INF
-	for obstacle in arena_obstacles:
+	for obstacle in walking_obstacles:
 		var hit_fraction := _segment_rect_hit_fraction(
 			enemy_pos,
 			player_pos,
-			_expanded_obstacle(obstacle, body_radius)
+			_walking_clearance(obstacle, body_radius)
 		)
 		if hit_fraction < blocking_fraction:
 			blocking_fraction = hit_fraction
@@ -1102,7 +1165,7 @@ func _obstacle_aware_melee_direction(enemy: Dictionary, desired_direction: Vecto
 	# actor from pushing forever into the visible altar. Re-evaluating the
 	# shortest visible corner each fixed tick naturally advances from the near
 	# corner to the far corner, then resumes direct pursuit.
-	var clearance_rect := _expanded_obstacle(
+	var clearance_rect := _walking_clearance(
 		blocking_obstacle,
 		body_radius + MELEE_NAVIGATION_MARGIN
 	)
@@ -1164,7 +1227,7 @@ func _stable_navigation_side(enemy_id: String) -> int:
 
 func _update_bat(enemy_index: int, delta: float) -> void:
 	var enemy := enemies[enemy_index]
-	var definition := _enemy_definition(enemy)
+	var definition := MonsterCatalogScript.definition(StringName(enemy.get("monster_type", MonsterCatalogScript.TYPE_BAT)))
 	var state := StringName(enemy.get("state", &"idle"))
 	if state == &"aim":
 		enemy["state_timer"] = float(enemy.get("state_timer", 0.0)) - delta
@@ -1180,11 +1243,11 @@ func _update_bat(enemy_index: int, delta: float) -> void:
 	elif state == &"cooldown":
 		enemy["state_timer"] = float(enemy.get("state_timer", 0.0)) - delta
 		_move_keep_distance(enemy, definition, delta)
-		if float(enemy["state_timer"]) <= EPSILON and _take_enemy_attack_slot(enemy, definition):
+		if float(enemy["state_timer"]) <= EPSILON:
 			enemy["state"] = &"aim"
 			enemy["state_timer"] = float(definition.get("aim_seconds", 0.5))
 			_prepare_bat_special_attack(enemy, definition)
-	elif _take_enemy_attack_slot(enemy, definition):
+	else:
 		enemy["state"] = &"aim"
 		enemy["state_timer"] = float(definition.get("aim_seconds", 0.5))
 		_prepare_bat_special_attack(enemy, definition)
@@ -1257,13 +1320,15 @@ func _spawn_bat_spread(enemy: Dictionary, definition: Dictionary) -> void:
 	var origin := Vector2(enemy.get("pos", Vector2.ZERO))
 	var base_direction := _normalized_or(Vector2(player.get("pos", Vector2.ZERO)) - origin, Vector2.LEFT)
 	var returning := StringName(enemy.get("behavior_id", &"")) == &"return_projectile"
-	if returning:
+	if returning or enemy.get("monster_type") == &"rookie_bat":
 		base_direction = Vector2(enemy.get("facing", base_direction))
 	var count := int(definition.get("spread_count", 3))
 	var half_angle := deg_to_rad(float(definition.get("spread_half_angle_degrees", 25.0)))
 	for spread_index in range(count):
 		var ratio := 0.5 if count <= 1 else float(spread_index) / float(count - 1)
 		var extra: Dictionary = {}
+		if definition.has("projectile_speed"):
+			extra["velocity"] = base_direction * float(definition["projectile_speed"])
 		if returning and spread_index == count / 2:
 			var return_point := Vector2(enemy["projectile_return_point"])
 			var return_distance := origin.distance_to(return_point)
@@ -1272,10 +1337,7 @@ func _spawn_bat_spread(enemy: Dictionary, definition: Dictionary) -> void:
 				"return_distance": return_distance, "distance_remaining": return_distance,
 				"inbound": false,
 			}
-		var direction := base_direction.rotated(lerpf(-half_angle, half_angle, ratio))
-		if definition.has("projectile_speed"):
-			extra["velocity"] = direction * float(definition["projectile_speed"])
-		_spawn_projectile(String(enemy.get("enemy_id", "")), origin, direction, int(enemy.get("damage", MonsterCatalogScript.base_damage(int(player.get("power", 1)), MonsterCatalogScript.TYPE_BAT))), extra)
+		_spawn_projectile(String(enemy.get("enemy_id", "")), origin, base_direction.rotated(lerpf(-half_angle, half_angle, ratio)), int(enemy.get("damage", MonsterCatalogScript.base_damage(int(player.get("power", 1)), MonsterCatalogScript.TYPE_BAT))), extra)
 	_emit_event(&"ranged_fired", {"enemy_id": enemy.get("enemy_id", ""), "projectile_count": count})
 
 
@@ -1432,10 +1494,10 @@ func _damage_enemy(enemy_index: int, damage: int, critical: bool = false) -> voi
 	var behavior := StringName(enemy.get("behavior_id", &""))
 	if enemy.has("visual_lift"):
 		enemy["visual_lift"] = 0.0
-	if behavior == &"directional_guard" and (StringName(enemy.get("state", &"")) != &"cooldown" or bool(enemy.get("tutorial_enemy", false))):
+	if behavior == &"directional_guard" and StringName(enemy.get("state", &"")) != &"cooldown":
 		var incoming := _normalized_or(Vector2(player.get("pos", Vector2.ZERO)) - Vector2(enemy["pos"]), Vector2.LEFT)
 		if incoming.dot(Vector2(enemy.get("facing", Vector2.LEFT))) >= 0.5:
-			var definition := _enemy_definition(enemy)
+			var definition := MonsterCatalogScript.definition(StringName(enemy["monster_type"]))
 			applied = maxi(1, int(round(float(applied) * float(definition.get("guard_multiplier", 0.25)))))
 			_emit_event(&"guard_blocked", {"enemy_id": enemy["enemy_id"], "damage": applied})
 	enemy["hp"] = maxi(0, int(enemy.get("hp", 0)) - applied)
@@ -1528,16 +1590,13 @@ func _spawn_enemy(
 	forced_pos: Variant = null,
 	enemy_profile: Dictionary = {}
 ) -> void:
-	var teaching := bool(enemy_profile.get("tutorial_enemy", false))
-	var definition := MonsterCatalogScript.definition(monster_type, teaching)
+	var definition := MonsterCatalogScript.definition(monster_type)
 	if definition.is_empty():
 		return
 	var positions := [Vector2(0.70, 0.50), Vector2(0.68, 0.28), Vector2(0.70, 0.74), Vector2(0.56, 0.62)]
 	var spawn_pos: Vector2 = positions[encounter_index % positions.size()]
 	if forced_pos is Vector2:
 		spawn_pos = forced_pos
-	elif definition.has("spawn_position"):
-		spawn_pos = Vector2(definition["spawn_position"])
 	else:
 		spawn_pos += Vector2(rng.range_float(-0.025, 0.025), rng.range_float(-0.025, 0.025))
 	var enemy_id := forced_id if not forced_id.is_empty() else "enemy_%02d_%s" % [encounter_index + 1, String(monster_type)]
@@ -1569,8 +1628,10 @@ func _spawn_enemy(
 		spawned_enemy["enemy_name"] = String(enemy_profile.get("enemy_name", "异常体"))
 	if enemy_profile.has("enemy_power"):
 		spawned_enemy["enemy_power"] = int(enemy_profile.get("enemy_power", 0))
-	if teaching:
-		spawned_enemy["tutorial_enemy"] = true
+	if monster_type == &"rookie_pulse":
+		spawned_enemy["behavior_id"] = &"rookie_pulse"
+	if MonsterCatalogScript.FieldRanks.PROFILES.has(monster_type) or MonsterCatalogScript.BEGINNERS.has(monster_type):
+		spawned_enemy["damage"] = int(definition["damage"])
 	if definition.has("source_id"):
 		spawned_enemy["visual_key"] = definition["visual_key"]
 		spawned_enemy["visual_subject"] = monster_type
@@ -1625,6 +1686,9 @@ func _check_terminal_state() -> void:
 
 func _prepare_bat_special_attack(enemy: Dictionary, definition: Dictionary) -> void:
 	var behavior := StringName(enemy.get("behavior_id", &""))
+	if enemy.get("monster_type") == &"rookie_bat":
+		enemy["facing"] = _direction_to_player(enemy)
+		return
 	if behavior not in [&"return_projectile", &"conveyor"]:
 		return
 	var direction := _direction_to_player(enemy)
@@ -1649,7 +1713,7 @@ func _prepare_bat_special_attack(enemy: Dictionary, definition: Dictionary) -> v
 
 func _update_z1_hazard_enemy(enemy_index: int, delta: float) -> void:
 	var enemy := enemies[enemy_index]
-	var definition := _enemy_definition(enemy)
+	var definition := MonsterCatalogScript.definition(StringName(enemy["monster_type"]))
 	var behavior := StringName(enemy["behavior_id"])
 	var state := StringName(enemy.get("state", &"idle"))
 	if state == &"warning" and int(enemy.get("action_started_tick", -1)) == tick_index:
@@ -1658,12 +1722,14 @@ func _update_z1_hazard_enemy(enemy_index: int, delta: float) -> void:
 		if behavior in [&"hit_counter", &"attack_echo"]:
 			return
 		var distance := Vector2(enemy["pos"]).distance_to(Vector2(player["pos"]))
-		var approach_range := 0.19 if behavior == &"directional_guard" else 0.40
-		if behavior in [&"directional_guard", &"magnetic_pull"] and distance > approach_range:
+		var ranked := MonsterCatalogScript.FieldRanks.is_behavior(behavior)
+		var approach_range := float(definition.get("engage", 0.19 if behavior == &"directional_guard" else 0.40))
+		var blocked := ranked and _line_occluded(Vector2(enemy["pos"]), Vector2(player["pos"]))
+		if (ranked or behavior in [&"directional_guard", &"magnetic_pull"]) and (distance > approach_range or blocked):
 			var from := Vector2(enemy["pos"])
 			enemy["pos"] = _resolve_body_motion(from, from + _obstacle_aware_melee_direction(enemy, _direction_to_player(enemy)) * float(definition.get("move_speed", 0.18)) * delta, _enemy_body_radius(enemy))
 			enemy["state"] = &"move"
-		elif _take_enemy_attack_slot(enemy, definition):
+		else:
 			_start_z1_action(enemy, definition)
 	elif state == &"warning":
 		enemy["state_timer"] = float(enemy["state_timer"]) - delta
@@ -1672,16 +1738,15 @@ func _update_z1_hazard_enemy(enemy_index: int, delta: float) -> void:
 			enemy["state_timer"] = float(definition.get("active_seconds", 0.28))
 			enemy["attack_done"] = false
 	elif state == &"active":
-		if behavior == &"rail_charge":
+		if behavior in [&"rail_charge", &"field_rush"]:
 			_advance_rail_charge(enemy, definition, delta)
-		elif behavior == &"directional_guard" and definition.has("guard_push_speed"):
-			var from := Vector2(enemy["pos"])
-			var to := from + Vector2(enemy["facing"]) * float(definition["guard_push_speed"]) * delta
-			enemy["pos"] = _resolve_body_motion(from, to, _enemy_body_radius(enemy))
 		elif behavior == &"marked_jump":
 			var duration := float(definition.get("active_seconds", 0.25))
 			var progress := clampf(1.0 - (float(enemy["state_timer"]) - delta) / duration, 0.0, 1.0)
-			enemy["pos"] = Vector2(enemy["jump_origin"]).lerp(Vector2(enemy["jump_target"]), progress)
+			var origin := Vector2(enemy["jump_origin"])
+			var target := Vector2(enemy["jump_target"])
+			var landing := _jump_landing(enemy, origin, target)
+			enemy["pos"] = origin.lerp(target, progress).lerp(landing, smoothstep(0.60, 1.0, progress))
 			enemy["visual_lift"] = sin(progress * PI) * 22.0
 		if StringName(enemy["state"]) == &"active":
 			enemy["state_timer"] = float(enemy["state_timer"]) - delta
@@ -1690,7 +1755,6 @@ func _update_z1_hazard_enemy(enemy_index: int, delta: float) -> void:
 				enemy["state_timer"] = float(definition.get("cooldown_seconds", 0.55))
 				enemy["visual_lift"] = 0.0
 				if behavior == &"marked_jump":
-					enemy["pos"] = enemy["jump_target"]
 					_emit_event(&"jump_landed", {"enemy_id": enemy["enemy_id"], "position": enemy["pos"]})
 	elif state == &"cooldown":
 		enemy["state_timer"] = float(enemy["state_timer"]) - delta
@@ -1711,6 +1775,20 @@ func _start_z1_action(enemy: Dictionary, definition: Dictionary, requested_direc
 	enemy["action_started_tick"] = tick_index
 	var common := {"warning_seconds": warning_seconds, "active_seconds": active_seconds, "direction": direction}
 	match behavior:
+		&"rookie_pulse":
+			common.merge({"shape": &"circle", "origin": origin, "radius": float(definition["attack_radius"])})
+			_start_hazard(enemy, common)
+		&"field_thrust":
+			_start_hazard(enemy, _line_hazard(origin, direction, float(definition["range"]), float(definition["half_width"]), common))
+		&"field_rush":
+			common["damage"] = 0
+			_start_hazard(enemy, _line_hazard(origin, direction, float(definition["range"]), _enemy_body_radius(enemy), common))
+		&"field_slam":
+			common.merge({"shape": &"circle", "origin": origin, "radius": float(definition["range"])}, true)
+			_start_hazard(enemy, common)
+		&"field_sweep":
+			common.merge({"shape": &"sector", "origin": origin, "radius": float(definition["range"]), "half_angle": float(definition["half_angle"])}, true)
+			_start_hazard(enemy, common)
 		&"rail_charge":
 			var length := float(definition.get("charge_speed", 0.90)) * active_seconds
 			common["damage"] = 0
@@ -1736,9 +1814,6 @@ func _start_z1_action(enemy: Dictionary, definition: Dictionary, requested_direc
 		&"pressure_pulse":
 			common["pressure_delta"] = 4
 			_start_hazard(enemy, _line_hazard(origin, direction, 0.70, 0.018, common))
-		&"teaching_shockwave":
-			common.merge({"shape": &"circle", "origin": origin, "radius": 0.28}, true)
-			_start_hazard(enemy, common)
 		&"live_cable":
 			var center := _clamp_position(origin + direction * 0.15)
 			var tangent := direction.orthogonal()
@@ -1747,7 +1822,7 @@ func _start_z1_action(enemy: Dictionary, definition: Dictionary, requested_direc
 			common.merge({"shape": &"line", "origin": first["endpoint"], "endpoint": second["endpoint"], "half_width": LASER_RADIUS, "tick_seconds": 0.30}, true)
 			_start_hazard(enemy, common)
 		&"marked_jump":
-			var target := _resolve_spawn_outside_obstacles(_clamp_position(Vector2(player["pos"])), _enemy_body_radius(enemy))
+			var target := _jump_landing(enemy, origin, Vector2(player["pos"]))
 			enemy["jump_origin"] = origin
 			enemy["jump_target"] = target
 			common.merge({"shape": &"circle", "origin": target, "radius": 0.13, "warning_seconds": warning_seconds + active_seconds, "active_seconds": 0.18}, true)
@@ -1757,16 +1832,43 @@ func _start_z1_action(enemy: Dictionary, definition: Dictionary, requested_direc
 func _advance_rail_charge(enemy: Dictionary, definition: Dictionary, delta: float) -> void:
 	var from := Vector2(enemy["pos"])
 	var desired := from + Vector2(enemy["facing"]) * float(definition.get("charge_speed", 0.90)) * delta
-	var resolved := _resolve_body_motion(from, desired, _enemy_body_radius(enemy))
+	var radius := _enemy_body_radius(enemy)
+	var resolved := _resolve_body_motion(from, desired, radius)
+	var hero := Vector2(player["pos"])
+	var contact := _segment_circle_hit_fraction(from, resolved, hero, radius + PLAYER_RADIUS)
+	var hit_player := contact <= 1.0 and not _line_occluded(from.lerp(resolved, contact), hero)
+	var hit_cover := resolved.distance_to(desired) > GEOMETRY_EPSILON
+	if hit_player:
+		resolved = from.lerp(resolved, maxf(0.0, contact - GEOMETRY_EPSILON))
 	enemy["pos"] = resolved
-	if not bool(enemy.get("attack_done", false)) and _distance_point_to_segment(Vector2(player["pos"]), from, resolved) <= _enemy_body_radius(enemy) + PLAYER_RADIUS:
-		_damage_player(int(enemy["damage"]), String(enemy["enemy_id"]), &"charge")
-		enemy["attack_done"] = true
-	if resolved.distance_to(desired) > GEOMETRY_EPSILON:
+	if hit_player or hit_cover:
+		var id := String(enemy["enemy_id"])
+		if hit_player and not bool(enemy.get("attack_done", false)):
+			_damage_player(int(enemy["damage"]), id, &"charge")
+			enemy["attack_done"] = true
 		enemy["state"] = &"cooldown"
-		enemy["state_timer"] = float(definition.get("wall_stun_seconds", 1.0))
-		_cancel_enemy_hazards(String(enemy["enemy_id"]))
-		_emit_event(&"charge_blocked", {"enemy_id": enemy["enemy_id"], "position": resolved})
+		enemy["state_timer"] = float(definition.get("cooldown_seconds", 1.0))
+		_cancel_enemy_hazards(id)
+		_emit_event(&"charge_contact" if hit_player else &"charge_blocked", {
+			"enemy_id": id, "position": resolved, "direction": enemy["facing"],
+		})
+
+
+func _jump_landing(enemy: Dictionary, origin: Vector2, target: Vector2) -> Vector2:
+	var radius := _enemy_body_radius(enemy)
+	var end := _clamp_position(target)
+	var limit := INF
+	for obstacle in walking_obstacles:
+		limit = minf(limit, _segment_rect_hit_fraction(origin, end, _walking_clearance(obstacle, radius)))
+	if limit <= 1.0:
+		end = origin.lerp(end, maxf(0.0, limit - 0.001))
+	end = _resolve_spawn_outside_obstacles(end, radius)
+	var hero := Vector2(player["pos"])
+	var clearance := _foot_separation(enemy)
+	if end.distance_squared_to(hero) >= clearance * clearance:
+		return end
+	var outward := _normalized_or(end - hero, _normalized_or(origin - hero, -Vector2(enemy["facing"])))
+	return _resolve_body_motion(end, hero + outward * clearance, radius)
 
 
 func _line_hazard(origin: Vector2, direction: Vector2, length: float, half_width: float, values: Dictionary) -> Dictionary:
@@ -1819,6 +1921,9 @@ func _update_hazards(delta: float) -> void:
 				continue
 			hazard["phase"] = &"active"
 			_emit_event(&"hazard_activated", {"hazard_id": hazard["hazard_id"], "owner_id": hazard["owner_id"], "behavior_id": hazard["behavior_id"]})
+		if hazard["behavior_id"] == &"rookie_pulse":
+			var progress := clampf(1.0 - float(hazard["remaining"]) / float(hazard["active_seconds"]), 0.0, 1.0)
+			hazard["front"] = float(hazard["radius"]) * progress
 		var intersects := _hazard_hits_player(hazard)
 		if intersects:
 			_apply_hazard_control(hazard, delta)
@@ -1844,6 +1949,8 @@ func _hazard_hits_player(hazard: Dictionary) -> bool:
 	var origin := Vector2(hazard.get("origin", Vector2.ZERO))
 	if _line_occluded(origin, point):
 		return false
+	if hazard.has("front"):
+		return absf(point.distance_to(origin) - float(hazard["front"])) <= PULSE_HALF_WIDTH + PLAYER_RADIUS
 	match StringName(hazard.get("shape", &"circle")):
 		&"line":
 			return _distance_point_to_segment(point, origin, Vector2(hazard["endpoint"])) <= float(hazard.get("half_width", 0.01)) + PLAYER_RADIUS
@@ -2165,6 +2272,43 @@ func _clamp_position(value: Vector2) -> Vector2:
 	return Vector2(clampf(value.x, ROOM_MIN, ROOM_MAX), clampf(value.y, ROOM_MIN, ROOM_MAX))
 
 
+# Contact uses a smaller ground footprint than the silhouette or hurtbox. A
+# cape or a raised weapon may overlap the player while the feet pass beside it.
+func _has_boss_footprint(enemy: Dictionary) -> bool:
+	var behavior := StringName(enemy.get("behavior_id", &""))
+	if behavior == &"marked_jump":
+		return int(enemy.get("hp", 0)) > 0 and enemy.get("state") != &"active"
+	return int(enemy.get("hp", 0)) > 0 and behavior in [&"field_rush", &"field_slam", &"field_sweep", &"directional_guard", &"four_way_laser", &"magnetic_pull"]
+
+
+func _foot_separation(enemy: Dictionary) -> float:
+	return 0.58 * PLAYER_RADIUS + 0.65 * _enemy_body_radius(enemy)
+
+
+func _outside_boss_feet(candidate: Vector2, enemy: Dictionary, previous: Vector2) -> Vector2:
+	var center := Vector2(enemy.pos)
+	var delta := candidate - center
+	var radius := _foot_separation(enemy)
+	if delta.length_squared() >= radius * radius:
+		return candidate
+	var outward := _normalized_or(delta, _normalized_or(previous - center, Vector2.RIGHT))
+	return _resolve_body_motion(candidate, center + outward * radius, PLAYER_RADIUS)
+
+
+func _settle_boss_feet(enemy: Dictionary) -> void:
+	var hero := Vector2(player.pos)
+	var center := Vector2(enemy.pos)
+	var delta := center - hero
+	var radius := _foot_separation(enemy)
+	if delta.length_squared() >= radius * radius:
+		return
+	var previous := Vector2(previous_enemy_positions.get(String(enemy.enemy_id), center))
+	var outward := _normalized_or(delta, _normalized_or(previous - previous_player_pos, Vector2.RIGHT))
+	enemy.pos = _resolve_body_motion(center, hero + outward * radius, _enemy_body_radius(enemy))
+	if hero.distance_squared_to(enemy.pos) < radius * radius - GEOMETRY_EPSILON:
+		player.pos = _outside_boss_feet(hero, enemy, previous_player_pos)
+
+
 func _resolve_body_motion(from: Vector2, to: Vector2, radius: float) -> Vector2:
 	var current := _resolve_spawn_outside_obstacles(_clamp_position(from), radius)
 	var target := _clamp_position(to)
@@ -2180,8 +2324,8 @@ func _resolve_axis_coordinate(origin: Vector2, target_coordinate: float, horizon
 	var motion := resolved - origin_coordinate
 	if absf(motion) <= EPSILON:
 		return resolved
-	for obstacle in arena_obstacles:
-		var expanded := _expanded_obstacle(obstacle, radius)
+	for obstacle in walking_obstacles:
+		var expanded := _walking_clearance(obstacle, radius)
 		var orthogonal_min := expanded.position.y if horizontal else expanded.position.x
 		var orthogonal_max := expanded.end.y if horizontal else expanded.end.x
 		if orthogonal_coordinate < orthogonal_min - GEOMETRY_EPSILON or orthogonal_coordinate > orthogonal_max + GEOMETRY_EPSILON:
@@ -2200,10 +2344,10 @@ func _resolve_spawn_outside_obstacles(candidate: Vector2, radius: float) -> Vect
 	# Obstacles do not overlap in the production contract. A small bounded loop
 	# still makes imported fixtures deterministic if one rectangle touches
 	# another after radius expansion.
-	for _pass in range(maxi(1, arena_obstacles.size() + 1)):
+	for _pass in range(maxi(1, walking_obstacles.size() + 1)):
 		var displaced := false
-		for obstacle in arena_obstacles:
-			var expanded := _expanded_obstacle(obstacle, radius)
+		for obstacle in walking_obstacles:
+			var expanded := _walking_clearance(obstacle, radius)
 			if not _point_inside_rect_inclusive(resolved, expanded):
 				continue
 			var distance_left := absf(resolved.x - expanded.position.x)
@@ -2231,6 +2375,11 @@ func _position_hits_obstacle(position: Vector2, radius: float) -> bool:
 		if _point_inside_rect_inclusive(position, _expanded_obstacle(obstacle, radius)):
 			return true
 	return false
+
+
+func _walking_clearance(obstacle: Rect2, radius: float) -> Rect2:
+	var foot_radius := preload("res://scripts/gameplay/rooms/voxel_room_breakables.gd").FOOT_CLEARANCE
+	return _expanded_obstacle(obstacle, minf(foot_radius, radius) if furniture_bounds.has(obstacle) else radius)
 
 
 func _expanded_obstacle(obstacle: Rect2, radius: float) -> Rect2:

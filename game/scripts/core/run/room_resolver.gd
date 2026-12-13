@@ -33,12 +33,18 @@ func resolve_entry(_room_id: StringName, _context: Variant = null) -> Dictionary
 	return {}
 
 
-func enter_room(context: RunContext) -> Dictionary:
+func enter_room(context: RunContext, target: Variant = null, count_move: bool = false) -> Dictionary:
 	if context == null or context.truth_map == null or context.intel_map == null:
 		return {"ok": false, "message": "No active run."}
 
-	var pos := context.get_current_pos()
+	# A rejected entry must restore the origin and the walk counters together.
 	var before := StateSnapshotScript.capture_context(context)
+	if target != null:
+		context.player_pos = target
+		context.current_pos = target
+		if count_move:
+			RunInventory.record_move(context)
+	var pos := context.get_current_pos()
 	var entry_failure := EntryFailure.new()
 	var difficulty := StringName(context.run_start_config.get("difficulty", context.run_start_config.get("selected_difficulty", &"standard")))
 	if context.mode == &"tutorial":
@@ -63,9 +69,6 @@ func enter_room(context: RunContext) -> Dictionary:
 	context.encounter_tags = encounter.get("encounter_tags", []).duplicate(true)
 	_record_room_event(context, RunEventLog.EVENT_ROOM_ENTERED, {"position": pos, "room_type": context.current_room_type, "encounter_type": context.encounter_type, "first_visit": first_visit})
 
-	if context.current_room_type == &"Chest" and context.profile_fields.get("tutorial_chest_learning", false):
-		context.profile_fields["flag_unlocked"] = true
-
 	var first_explore := not context.explored_cells.has(context.cell_key(pos))
 	var exploration_cost := ProtocolService.exploration_cost(difficulty, entry_protocol, first_explore)
 	if first_explore:
@@ -78,11 +81,12 @@ func enter_room(context: RunContext) -> Dictionary:
 			StateSnapshotScript.install_context(context, before)
 			return applied
 	if z2:
-		var opening := Z2Hooks.opening_hook(context, {"kind": "room_entered", "fact_id": "room:" + context.cell_key(pos), "actual": true, "pos": pos, "first_visit": first_visit})
-		if not opening.get("ok", false):
-			StateSnapshotScript.install_context(context, before)
-			return opening
-	if Z2Events.applies_to(context):
+		# Opening receipts are per cell. Room and event state still refresh on every visit.
+		if first_visit:
+			var opening := Z2Hooks.opening_hook(context, {"kind": "room_entered", "fact_id": "room:" + context.cell_key(pos), "actual": true, "pos": pos, "first_visit": true})
+			if not opening.get("ok", false):
+				StateSnapshotScript.install_context(context, before)
+				return opening
 		var event_id := ""
 		if context.current_room_type == &"Event":
 			var selected := EventService.select_z2_event(context, pos)
@@ -90,8 +94,6 @@ func enter_room(context: RunContext) -> Dictionary:
 				StateSnapshotScript.install_context(context, before)
 				return selected
 			event_id = str(selected.event_type)
-			if first_visit:
-				context.run_stats["visited_event_" + Z2Events.canonical(event_id)] = true
 		var hooks := Z2Events.hooks_for(runtime_controller, context, pos, event_id)
 		var continued := Z2Events.on_room_entered(context, pos, event_id, hooks)
 		if not continued.get("ok", false):
@@ -125,7 +127,7 @@ func enter_room(context: RunContext) -> Dictionary:
 	elif context.current_room_type == &"Monster" and not context.truth_map.is_cleared(pos):
 		context.enemy_state = CombatState.build_enemy_state(context, pos, context.current_adjacent_mines)
 		context.last_message = RunTextCatalogScript.monster_available()
-	elif context.current_room_type == &"Event" and (Z2Events.applies_to(context) or not context.interacted_cells.has(context.cell_key(pos)) or EventService.get_event_type(context, pos) == &"z1_event_e25"):
+	elif context.current_room_type == &"Event" and (z2 or not context.interacted_cells.has(context.cell_key(pos)) or EventService.get_event_type(context, pos) == &"z1_event_e25"):
 		context.event_state = EventService.get_event_state(context, pos)
 		context.last_message = RunTextCatalogScript.event_available(context.event_state.get("event_type", &"event"))
 	elif context.current_room_type == &"Chest" and not context.searched_cells.has(context.cell_key(pos)):
@@ -236,10 +238,6 @@ func _finish_event_result(context: RunContext, pos: Vector2i, result: Dictionary
 		context.current_pos = context.player_pos
 		RunInventory.record_move(context)
 		var entered := enter_room(context)
-		if not bool(entered.get("ok", false)):
-			# Keep the preparation error authoritative so the outer action also
-			# rolls back the shortcut fee, completion, movement and entry costs.
-			return entered
 		result["room_entry_result"] = entered.get("room_entry_result", {})
 		result["position"] = context.get_current_pos()
 	return result
@@ -333,7 +331,13 @@ func resolve_runtime_combat(context: RunContext, payload: Dictionary) -> Diction
 		CombatState.build_enemy_state(context, pos, context.current_adjacent_mines).get("enemy_power", 0)
 	))
 	var reward_gold := CombatState.reward_gold_for_enemy_power(enemy_power)
-	var reward_result := RunRuleService.apply_combat_reward(context, pos, reward_gold)
+	var origin := Vector2(-1, -1)
+	var final_id := String(payload.get("defeated_id", ""))
+	for enemy: Dictionary in combat_snapshot.get("enemies", []):
+		if not final_id.is_empty() and enemy.get("enemy_id") == final_id and enemy.get("hp", 1) == 0:
+			origin = enemy.get("simulation_pos", origin)
+			break
+	var reward_result := RunRuleService.apply_combat_reward(context, pos, reward_gold, origin)
 	if not reward_result.get("ok", false):
 		return reward_result
 	RunEffectApplierScript.apply_effects(context, [RunEffectApplierScript.effect(RunEffectApplierScript.EFFECT_MONSTER_MARK_DEFEATED, "runtime_combat_cleared", {"position": pos}, pos)], runtime_controller)
@@ -352,6 +356,7 @@ func resolve_runtime_combat(context: RunContext, payload: Dictionary) -> Diction
 	context.enemy_state["reward_committed"] = true
 	context.enemy_state["combat_seed"] = int(payload.get("combat_seed", 0))
 	context.last_message = RunTextCatalogScript.monster_cleared(0, reward_gold)
+	TutorialService.show_first_recovery_loot_exit(context)
 	var monster_types: Array[String] = []
 	for raw_enemy in combat_snapshot.get("enemies", []):
 		var enemy: Dictionary = raw_enemy if raw_enemy is Dictionary else {}

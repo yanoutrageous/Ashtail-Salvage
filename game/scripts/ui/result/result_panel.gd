@@ -1,21 +1,15 @@
 extends Control
 class_name ResultPanel
 
+const ReturnScene := preload("res://scripts/ui/result/return_scene.gd")
+const StationSkin := preload("res://scripts/ui/shell/station_ui_skin.gd")
+const Desk := preload("res://scripts/ui/deploy_prep/dispatch_desk_art.gd")
 const ResultPresentationModelScript := preload("res://scripts/ui/result/result_presentation_model.gd")
-const Art09ManifestAssetMappingScript := preload("res://scripts/presentation/art09_manifest_asset_mapping.gd")
 const Art10UISkinKitScript := preload("res://scripts/presentation/art10_ui_skin_kit.gd")
 const Art21UIPlacementContractScript := preload("res://scripts/presentation/art21_ui_placement_contract.gd")
 const Art24ItemVisualCatalogScript := preload("res://scripts/presentation/art24/art24_item_visual_catalog.gd")
 const UILayerContractScript := preload("res://scripts/ui/shell/ui_layer_contract.gd")
 const LEGACY_RESULT_VALIDATION_MARKERS := ["Outcome:", "Mode:", "Moves:", "Mine Hits:", "Monsters Defeated:", "Failure Pending Lost:", "Failure Salvaged Items:", "Carried Items:", "Carried Value:", "Safe Gold:", "Final HP:", "Final Pressure:", "Black Coin:", "Gold Coin:", "Warehouse Lite Items:", "Room Floor Lost:", "Settlement Log Entries:"]
-const RESULT_BANNER_ASSET_BY_STATE := {
-	&"success": &"ui.art24.ui.result_banner.success",
-	&"failure": &"ui.art24.ui.result_banner.failure",
-	&"failed": &"ui.art24.ui.result_banner.failure",
-	&"abandon": &"ui.art24.ui.result_banner.abandoned",
-	&"abandoned": &"ui.art24.ui.result_banner.abandoned",
-}
-const RESULT_BANNER_FALLBACK_ASSET := &"ui.art21.shared.panel.card.normal"
 const RESULT_BANNER_SIZE := Vector2(416.0, 96.0)
 const RESULT_TITLE_COLOR_BY_STATE := {
 	&"success": Color(0.43, 0.91, 0.74, 1.0),
@@ -66,6 +60,7 @@ var current_result_model: Dictionary = {}
 var current_result_id := ""
 var discard_unsaved_confirmation_step: int = 0
 var ui_scale_factor := 1.0
+var return_scene: ReturnScene
 
 
 func _ready() -> void:
@@ -82,8 +77,9 @@ func set_result_summary(title: String, summary: String) -> void:
 	var summary_node := get_node_or_null("ResultSummary") as Label
 
 	if title_node != null:
-		_set_scaled_font_size(title_node, 26)
-		title_node.add_theme_constant_override("outline_size", maxi(5, int(round(5.0 * ui_scale_factor))))
+		Art10UISkinKitScript.apply_player_ui_font(title_node, &"display")
+		_set_scaled_font_size(title_node, 44 if title == "演练完成" else 38)
+		title_node.add_theme_constant_override("outline_size", 4)
 		title_node.add_theme_color_override("font_outline_color", Color(0.005, 0.010, 0.012, 0.98))
 		title_node.z_index = 4
 		title_node.visible = true
@@ -91,7 +87,7 @@ func set_result_summary(title: String, summary: String) -> void:
 
 	if summary_node != null:
 		summary_node.add_theme_color_override("font_color", PresentationTheme.text_color())
-		_set_scaled_font_size(summary_node, 13)
+		_set_scaled_font_size(summary_node, 17)
 		_set_scaled_constant(summary_node, &"line_spacing", 2)
 		summary_node.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		summary_node.clip_text = false
@@ -106,14 +102,32 @@ func show_summary(snapshot: Dictionary) -> void:
 	var model: Dictionary = ResultPresentationModelScript.build(snapshot)
 	current_result_model = model.duplicate(true)
 	current_result_id = String(snapshot.get("result_id", ""))
-	set_result_summary(String(model.get("title", "结算")), String(model.get("summary", "")))
-	_apply_result_title_plate(_result_state_from_snapshot(snapshot))
+	_set_report_copy(model)
+	var result_state: StringName = model.result_state
+	return_scene.present(result_state, snapshot)
 	_configure_result_metrics(model)
 	_configure_result_item_sections(model)
 	_configure_persistence_actions(model)
 	_configure_failure_salvage(snapshot)
 	visible = true
-	Art10UISkinKitScript.play_panel_open(self)
+	apply_layout_profile(current_layout_profile)
+	if not Art10UISkinKitScript.reduce_motion_enabled():
+		StationSkin.reveal(self, Vector2(0.23, 0.45) if result_state == &"success" else Vector2(0.67, 0.40), 0.40)
+
+
+func _set_report_copy(model: Dictionary) -> void:
+	var summary := String(model.get("summary", ""))
+	# Tutorial results explain practice loot; ordinary results itemize it below.
+	if not model.get("awaiting_salvage", false) and not model.get("currency_metrics", []).is_empty():
+		summary = String(model.get("reason_text", ""))
+		var has_items := false
+		for section: Dictionary in model.get("item_sections", []):
+			if not section.get("items", []).is_empty():
+				has_items = true
+				break
+		if not has_items:
+			summary += "　无物资入账。"
+	set_result_summary(String(model.get("title", "结算")), summary)
 
 
 func update_persistence_state(snapshot: Dictionary) -> void:
@@ -130,6 +144,14 @@ func update_persistence_state(snapshot: Dictionary) -> void:
 		show_summary(snapshot)
 		return
 	var refreshed_model: Dictionary = ResultPresentationModelScript.build(snapshot)
+	# Preserve the frozen list, focus and scroll when a delayed receipt supplies
+	# the earned commission. Only its caption and totals change in place.
+	var paid: bool = refreshed_model.get("persistence_state") in [&"committed", &"duplicate_ignored"]
+	if paid and (refreshed_model.currency_metrics != current_result_model.currency_metrics or refreshed_model.reason_text != current_result_model.reason_text):
+		for key in ["reason_text", "summary", "currency_metrics"]:
+			current_result_model[key] = refreshed_model[key]
+		_set_report_copy(current_result_model)
+		_configure_result_metrics(current_result_model)
 	for key in [
 		"persistence_state",
 		"persistence_text",
@@ -138,6 +160,7 @@ func update_persistence_state(snapshot: Dictionary) -> void:
 		"progression_tooltip",
 		"career_follow_up",
 		"normal_exit_allowed",
+		"can_claim_first_supplies",
 		"retry_save_allowed",
 		"discard_unsaved_allowed",
 		"discard_unsaved_confirmation_count",
@@ -169,6 +192,10 @@ func _ensure_backdrop() -> void:
 	backdrop.color = Color(0.0, 0.0, 0.0, 0.66)
 	backdrop.visible = true
 	backdrop.z_index = 0
+	if return_scene == null:
+		return_scene = ReturnScene.new()
+		return_scene.name = "ReturnScene"
+		backdrop.add_child(return_scene)
 	result_modal_backing = get_node_or_null("ResultModalOpaqueBacking") as ColorRect
 	if result_modal_backing == null:
 		result_modal_backing = ColorRect.new()
@@ -192,12 +219,7 @@ func _ensure_backdrop() -> void:
 		result_modal_art.draw_center = true
 		add_child(result_modal_art)
 	result_modal_art.z_index = 2
-	var modal_texture := Art21UIPlacementContractScript.texture_for_visual_key(
-		&"shared.panel.page_frame.normal",
-		&"ui.art19.panel.terminal_main"
-	)
-	if modal_texture != null:
-		result_modal_art.texture = modal_texture
+	result_modal_art.texture = preload("res://assets/voxel/station/ledger.png")
 	result_summary_art = _ensure_modal_patch(&"ResultSummaryPanelArt", &"art21r2.modal.section.panel", 32, 0.96)
 	# The legacy action-strip bitmap contains three painted slots. Result pages
 	# expose exactly two real actions, so use a continuous framed section and
@@ -211,9 +233,10 @@ func _ensure_backdrop() -> void:
 		result_title_art.name = "ResultTitlePlate"
 		result_title_art.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		result_title_art.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-		result_title_art.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		result_title_art.stretch_mode = TextureRect.STRETCH_SCALE
 		result_title_art.modulate = Color(1.0, 1.0, 1.0, 0.94)
 		add_child(result_title_art)
+	result_title_art.texture = preload("res://assets/voxel/station/inscription.png")
 	result_title_art.z_index = 2
 	var title_node := get_node_or_null("ResultTitle") as Label
 	if title_node != null:
@@ -232,52 +255,54 @@ func _ensure_result_metrics() -> void:
 	result_metrics_row.z_index = 4
 	add_child(result_metrics_row)
 	for index in range(3):
-		var card := PanelContainer.new()
-		card.name = "ResultMetricCard%d" % index
-		card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		var card_style := StyleBoxFlat.new()
-		card_style.bg_color = Color(0.016, 0.043, 0.046, 0.94)
-		card_style.border_color = Color(0.20, 0.50, 0.46, 0.78)
-		card_style.border_width_left = 1
-		card_style.border_width_top = 1
-		card_style.border_width_right = 1
-		card_style.border_width_bottom = 1
-		card_style.content_margin_left = 8
-		card_style.content_margin_top = 6
-		card_style.content_margin_right = 8
-		card_style.content_margin_bottom = 6
-		card.add_theme_stylebox_override("panel", card_style)
-		result_metrics_row.add_child(card)
-		var stack := VBoxContainer.new()
-		stack.alignment = BoxContainer.ALIGNMENT_CENTER
-		_set_scaled_constant(stack, &"separation", 1)
-		card.add_child(stack)
+		var line := HBoxContainer.new()
+		line.name = "ResultMetricCard%d" % index
+		line.alignment = BoxContainer.ALIGNMENT_CENTER
+		line.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		_set_scaled_constant(line, &"separation", 8)
+		result_metrics_row.add_child(line)
+		if index == 2:
+			var coin := TextureRect.new()
+			coin.name = "BankedGold"
+			coin.texture = preload("res://assets/ui/hall_insignia/gold.png")
+			coin.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+			coin.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+			coin.custom_minimum_size = Vector2(23, 23)
+			coin.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			line.add_child(coin)
 		var metric_title := Label.new()
-		metric_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		_set_scaled_font_size(metric_title, 13)
-		metric_title.add_theme_color_override("font_color", PresentationTheme.color_for_key(&"ui.muted"))
-		stack.add_child(metric_title)
+		_set_scaled_font_size(metric_title, 15 if index == 2 else 13)
+		metric_title.add_theme_color_override("font_color", PresentationTheme.text_color() if index == 2 else PresentationTheme.color_for_key(&"ui.muted"))
+		line.add_child(metric_title)
 		result_metric_title_labels.append(metric_title)
 		var metric_value := Label.new()
-		metric_value.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		_set_scaled_font_size(metric_value, 20)
-		metric_value.add_theme_color_override("font_color", PresentationTheme.color_for_key(&"ui.accent"))
-		stack.add_child(metric_value)
+		_set_scaled_font_size(metric_value, 24 if index == 2 else 15)
+		line.add_child(metric_value)
 		result_metric_value_labels.append(metric_value)
+	result_metrics_row.move_child(result_metric_title_labels[2].get_parent(), 0)
 
 
 func _configure_result_metrics(model: Dictionary) -> void:
 	_ensure_result_metrics()
 	var metrics: Array = model.get("currency_metrics", []) if model.get("currency_metrics", []) is Array else []
+	var breakdown: Array[String] = []
+	for metric: Dictionary in metrics:
+		breakdown.append("%s %d" % [metric.get("label", ""), int(metric.get("value", 0))])
+	var split_gain := metrics.size() >= 3 and int(metrics[0].get("value", 0)) != 0 and int(metrics[1].get("value", 0)) != 0
 	for index in range(result_metric_title_labels.size()):
 		var metric: Dictionary = metrics[index] if index < metrics.size() and metrics[index] is Dictionary else {}
+		var line := result_metric_title_labels[index].get_parent() as HBoxContainer
+		var loss := StringName(metric.get("tone", &"positive")) == &"negative"
+		line.visible = not metric.is_empty() and (index == 2 or ((split_gain or loss) and int(metric.get("value", 0)) != 0))
+		line.mouse_filter = Control.MOUSE_FILTER_STOP
+		line.tooltip_text = "　".join(breakdown)
 		result_metric_title_labels[index].text = String(metric.get("label", ""))
 		result_metric_value_labels[index].text = str(metric.get("value", 0))
 		result_metric_value_labels[index].add_theme_color_override(
 			"font_color",
 			Color(0.95, 0.52, 0.35, 1.0) if StringName(metric.get("tone", &"positive")) == &"negative" else Color(0.43, 0.91, 0.74, 1.0)
 		)
-	result_metrics_row.visible = not bool(model.get("awaiting_salvage", false))
+	result_metrics_row.visible = not metrics.is_empty() and not bool(model.get("awaiting_salvage", false))
 
 
 func _ensure_result_items() -> void:
@@ -449,11 +474,12 @@ func _ensure_actions() -> void:
 	return_deploy_button.tooltip_text = "关闭本次结算并返回出发整备。"
 	_set_scaled_minimum_size(return_deploy_button, Vector2(170, 40))
 	return_deploy_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_apply_art21r2_modal_button(return_deploy_button, &"art21r2.modal.button.primary", &"primary", 13)
+	_apply_art21r2_modal_button(return_deploy_button, &"art21r2.modal.button.primary", &"primary", 21)
 	return_deploy_button.pressed.connect(func() -> void:
 		if normal_exit_allowed():
 			return_deploy_requested.emit()
 	)
+	Desk.button_face(return_deploy_button, false, true)
 	actions.add_child(return_deploy_button)
 
 	career_follow_up_button = Button.new()
@@ -467,19 +493,21 @@ func _ensure_actions() -> void:
 		if normal_exit_allowed() and not notification.is_empty() and career_follow_up_button.is_visible_in_tree():
 			career_follow_up_requested.emit(notification.duplicate(true))
 	)
+	Desk.button_face(career_follow_up_button, false)
 	actions.add_child(career_follow_up_button)
 
 	return_main_button = Button.new()
 	return_main_button.name = "ResultReturnMainButton"
-	return_main_button.text = "返回菜单"
+	return_main_button.text = "返回大厅"
 	return_main_button.tooltip_text = "关闭本次结算并返回主界面。"
 	_set_scaled_minimum_size(return_main_button, Vector2(170, 40))
 	return_main_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_apply_art21r2_modal_button(return_main_button, &"art21r2.modal.button.secondary", &"secondary", 13)
+	_apply_art21r2_modal_button(return_main_button, &"art21r2.modal.button.secondary", &"secondary", 19)
 	return_main_button.pressed.connect(func() -> void:
 		if normal_exit_allowed():
 			return_main_requested.emit()
 	)
+	Desk.button_face(return_main_button, false)
 	actions.add_child(return_main_button)
 
 	retry_save_button = Button.new()
@@ -516,13 +544,26 @@ func _configure_persistence_actions(model: Dictionary) -> void:
 	var can_exit := bool(model.get("normal_exit_allowed", false))
 	var can_retry := bool(model.get("retry_save_allowed", false))
 	var can_discard := bool(model.get("discard_unsaved_allowed", false))
+	var pending := not awaiting and not can_exit and (can_retry or can_discard)
+	var title := get_node_or_null("ResultTitle") as Label
+	if title != null:
+		title.text = "结果待保存" if pending else String(model.get("title", "结算"))
+		var state := StringName(model.get("result_state", &"abandon"))
+		var title_tint := Color("#ffda86") if state == &"success" else Color(RESULT_TITLE_COLOR_BY_STATE.get(state, Desk.LIGHT))
+		title.add_theme_color_override("font_color", Color("#ffaf78") if pending else title_tint)
+		title.set_meta(&"result_title_tone", state)
+	if result_metric_title_labels.size() == 3 and model.get("currency_metrics", []).size() >= 3:
+		result_metric_title_labels[2].text = "待入账金币" if pending else str(model.currency_metrics[2].label)
 	if persistence_label != null:
 		var xp_text := String(model.get("career_xp_text", ""))
 		persistence_label.text = String(model.get("persistence_text", "本次结果尚未保存。")) if xp_text.is_empty() else xp_text
+		var tutorial_status := persistence_label.text == "演练进度已保存"
+		Art10UISkinKitScript.apply_player_ui_font(persistence_label, &"display" if tutorial_status else &"readable")
+		_set_scaled_font_size(persistence_label, 18 if tutorial_status else 13)
 		persistence_label.tooltip_text = String(model.get("progression_tooltip", ""))
 		persistence_label.add_theme_color_override(
 			"font_color",
-			PresentationTheme.text_color() if xp_text.is_empty() else PresentationTheme.color_for_key(&"ui.accent")
+			Color("#ffbd85") if pending else (Color("#b5e2c1") if xp_text.is_empty() else PresentationTheme.color_for_key(&"ui.accent"))
 		)
 		persistence_label.visible = not awaiting
 		career_map_label.text = String(model.get("career_map_text", ""))
@@ -531,6 +572,9 @@ func _configure_persistence_actions(model: Dictionary) -> void:
 	if return_deploy_button != null:
 		return_deploy_button.visible = can_exit and not awaiting
 		return_deploy_button.disabled = not can_exit
+		var follow_up := leads_to_first_supplies()
+		return_deploy_button.text = "去领首次补给" if follow_up else "返回出发整备"
+		return_deploy_button.tooltip_text = "前往申领页，在那里领取正式补给。" if follow_up else "关闭本次结算并返回出发整备。"
 	if return_main_button != null:
 		return_main_button.visible = can_exit and not awaiting
 		return_main_button.disabled = not can_exit
@@ -544,6 +588,10 @@ func _configure_persistence_actions(model: Dictionary) -> void:
 	if discard_unsaved_button != null:
 		discard_unsaved_button.visible = can_discard and not awaiting
 		discard_unsaved_button.disabled = not can_discard
+
+
+func leads_to_first_supplies() -> bool:
+	return bool(current_result_model.get("can_claim_first_supplies", false))
 
 
 func normal_exit_allowed() -> bool:
@@ -677,7 +725,7 @@ func _configure_failure_salvage(snapshot: Dictionary) -> void:
 	if result_actions_art != null:
 		result_actions_art.visible = false
 	if result_metrics_row != null:
-		result_metrics_row.visible = not awaiting
+		result_metrics_row.visible = not awaiting and not current_result_model.get("currency_metrics", []).is_empty()
 	if result_items_scroll != null:
 		result_items_scroll.visible = not awaiting
 	if persistence_label != null:
@@ -718,7 +766,7 @@ func _configure_failure_salvage(snapshot: Dictionary) -> void:
 	if candidates.is_empty():
 		var empty_label := Label.new()
 		empty_label.name = "FailureSalvageEmptyNotice"
-		empty_label.text = "没有可保全的非消耗品；可以直接确认结算。"
+		empty_label.text = "当前没有可保全的物资，可直接确认结算。"
 		_set_scaled_font_size(empty_label, 13)
 		empty_label.add_theme_color_override("font_color", PresentationTheme.color_for_key(&"ui.muted"))
 		salvage_candidates_box.add_child(empty_label)
@@ -843,7 +891,7 @@ func apply_layout_profile(profile: Dictionary) -> void:
 	var is_high := bool(profile.get("is_high_resolution", false))
 	var summary_node := get_node_or_null("ResultSummary") as Label
 	if summary_node != null:
-		_set_scaled_font_size(summary_node, 14 if is_low else (16 if is_high else 14))
+		_set_scaled_font_size(summary_node, 16 if is_low else (19 if is_high else 17))
 		_set_scaled_constant(summary_node, &"line_spacing", 3 if is_low else (5 if is_high else 4))
 		summary_node.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		summary_node.vertical_alignment = VERTICAL_ALIGNMENT_TOP
@@ -879,7 +927,12 @@ func apply_layout_profile(profile: Dictionary) -> void:
 			Vector2(rect.position.x + _scaled_metric(34.0), rect.position.y + 18.0),
 			Vector2(rect.size.x - _scaled_metric(68.0), RESULT_BANNER_SIZE.y)
 		)
+		var title_font := title_node.get_theme_font(&"font")
+		var title_size := title_node.get_theme_font_size(&"font_size")
+		while title_size > 16 and (title_font.get_height(title_size) > title_rect.size.y - 5.0 or title_font.get_string_size(title_node.text, HORIZONTAL_ALIGNMENT_LEFT, -1, title_size).x > title_rect.size.x - 16.0):
+			title_size -= 1
 		_set_absolute_rect(title_node, title_rect)
+		title_node.add_theme_font_size_override(&"font_size", title_size)
 		title_node.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		title_node.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	# UI scale grows glyphs and interactive rows. Decorative whitespace remains
@@ -890,9 +943,13 @@ func apply_layout_profile(profile: Dictionary) -> void:
 	var bottom_inset := 18.0
 	var summary_top := rect.position.y + 18.0 + RESULT_BANNER_SIZE.y + section_gap
 	var summary_height := _scaled_metric(54.0)
+	if summary_node != null:
+		summary_node.size.x = rect.size.x - horizontal_inset * 2.0
+		summary_height = maxf(_scaled_metric(35.0), summary_node.get_minimum_size().y + 4.0)
 	var metrics_top := summary_top + summary_height + section_gap
-	var metrics_height := _scaled_metric(64.0)
-	var items_top := metrics_top + metrics_height + section_gap
+	var has_currency: bool = not current_result_model.get("currency_metrics", []).is_empty()
+	var metrics_height := _scaled_metric(43.0) if has_currency else 0.0
+	var items_top := metrics_top + metrics_height + (section_gap if has_currency else 0.0)
 	var persistence_height := _scaled_metric(32.0)
 	var map_height := 0.0
 	if persistence_label != null:
@@ -901,19 +958,21 @@ func apply_layout_profile(profile: Dictionary) -> void:
 			career_map_label.size.x = persistence_label.size.x
 			map_height = career_map_label.get_minimum_size().y
 		persistence_height = maxf(persistence_height, persistence_label.get_minimum_size().y + map_height)
-	var action_height := _scaled_metric(48.0)
+	var actions := get_node("ResultActions") as HBoxContainer
+	_fit_result_actions(actions, rect.size.x - horizontal_inset * 2.0)
+	var action_height := maxf(_scaled_metric(58.0), actions.get_combined_minimum_size().y)
 	var persistence_top := 0.0
 	var action_strip_top := 0.0
 	if result_has_visible_items:
 		action_strip_top = rect.end.y - bottom_inset - action_height
 		persistence_top = action_strip_top - section_gap - persistence_height
 	else:
-		persistence_top = items_top
-		action_strip_top = persistence_top + persistence_height + section_gap
+		action_strip_top = maxf(items_top + persistence_height + section_gap, rect.end.y - bottom_inset - action_height - 8.0)
+		persistence_top = floorf((items_top + action_strip_top - persistence_height) * 0.5)
 	if result_summary_art != null:
 		result_summary_art.visible = false
 	if result_metrics_row != null:
-		result_metrics_row.visible = not awaiting_salvage
+		result_metrics_row.visible = not awaiting_salvage and not current_result_model.get("currency_metrics", []).is_empty()
 		_set_absolute_rect(result_metrics_row, Rect2(Vector2(rect.position.x + horizontal_inset, metrics_top), Vector2(rect.size.x - horizontal_inset * 2.0, metrics_height)))
 	if summary_node != null:
 		_set_absolute_rect(summary_node, Rect2(Vector2(rect.position.x + horizontal_inset, summary_top), Vector2(rect.size.x - horizontal_inset * 2.0, summary_height)))
@@ -932,9 +991,7 @@ func apply_layout_profile(profile: Dictionary) -> void:
 			_set_absolute_rect(career_map_label, Rect2(Vector2(rect.position.x + horizontal_inset, persistence_top + status_height), Vector2(persistence_width, map_height)))
 	if result_actions_art != null:
 		result_actions_art.visible = false
-	var actions := get_node_or_null("ResultActions") as HBoxContainer
-	if actions != null:
-		_set_absolute_rect(actions, Rect2(Vector2(rect.position.x + horizontal_inset, action_strip_top), Vector2(rect.size.x - horizontal_inset * 2.0, action_height)))
+	_set_absolute_rect(actions, Rect2(Vector2(rect.position.x + horizontal_inset, action_strip_top), Vector2(rect.size.x - horizontal_inset * 2.0, action_height)))
 	if salvage_panel != null:
 		var salvage_height := rect.end.y - summary_top - bottom_inset if salvage_has_candidates else _scaled_metric(220.0)
 		salvage_height = minf(salvage_height, rect.end.y - summary_top - bottom_inset)
@@ -942,6 +999,24 @@ func apply_layout_profile(profile: Dictionary) -> void:
 			Vector2(rect.position.x + horizontal_inset, summary_top),
 			Vector2(rect.size.x - horizontal_inset * 2.0, salvage_height)
 		))
+
+
+func _fit_result_actions(actions: HBoxContainer, available: float) -> void:
+	var count := 0
+	for child in actions.get_children():
+		if child.visible:
+			count += 1
+	if count == 0:
+		return
+	var slot := floorf((available - (count - 1) * actions.get_theme_constant("separation")) / count)
+	for button: Button in actions.get_children():
+		if not button.visible:
+			continue
+		button.custom_minimum_size.x = minf(button.custom_minimum_size.x, slot)
+		var font_size := button.get_theme_font_size(&"font_size")
+		while font_size > 14 and button.get_minimum_size().x > slot:
+			font_size -= 1
+			button.add_theme_font_size_override(&"font_size", font_size)
 
 
 func _set_absolute_rect(control: Control, rect: Rect2) -> void:
@@ -966,15 +1041,19 @@ func _main_game_modal_rect(profile: Dictionary, salvage_state: bool = false) -> 
 		# not reserve the same deep well as a long final item report.
 		modal_height = 520.0 if salvage_has_candidates else 380.0
 	else:
-		modal_height = 600.0 if result_has_visible_items else 376.0
+		modal_height = 550.0 if result_has_visible_items else 360.0
 	modal_width *= ui_scale_factor
 	modal_height *= ui_scale_factor
 	if is_high:
 		modal_width *= 1.12
 		modal_height *= 1.08
 	modal_width = minf(modal_width, width - 48.0)
+	if width >= 1100.0:
+		modal_width = minf(modal_width, width * 0.50 + 90.0 * (ui_scale_factor - 1.0))
 	modal_height = minf(modal_height, height - 48.0)
 	var x: float = (width - modal_width) * 0.5
+	if width >= 1100.0:
+		x = width - modal_width - maxf(width * 0.033, 28.0)
 	var y: float = (height - modal_height) * 0.5
 	return Rect2(x, y, modal_width, modal_height)
 
@@ -1023,47 +1102,6 @@ func _refresh_ui_scale_metrics(node: Node = self) -> void:
 			)
 	for child in node.get_children():
 		_refresh_ui_scale_metrics(child)
-
-
-func _apply_result_title_plate(state: StringName) -> void:
-	if result_title_art == null:
-		_ensure_backdrop()
-	var asset_id: StringName = RESULT_BANNER_ASSET_BY_STATE.get(state, &"")
-	var texture := Art09ManifestAssetMappingScript.resolve_texture(
-		Art09ManifestAssetMappingScript.asset_ref(
-			asset_id,
-			RESULT_BANNER_FALLBACK_ASSET,
-			&"result_banner",
-			state
-		)
-	)
-	if texture != null and result_title_art != null:
-		result_title_art.texture = texture
-		result_title_art.visible = true
-	var title_node := get_node_or_null("ResultTitle") as Label
-	if title_node != null:
-		# ART24 result banners are intentionally text-free. Keep the localized live
-		# title visible for every state instead of relying on legacy baked copy.
-		var title_state := state if RESULT_TITLE_COLOR_BY_STATE.has(state) else &"abandon"
-		title_node.add_theme_color_override("font_color", RESULT_TITLE_COLOR_BY_STATE[title_state])
-		title_node.set_meta(&"result_title_tone", title_state)
-		title_node.visible = true
-
-
-func _result_state_from_snapshot(snapshot: Dictionary) -> StringName:
-	var outcome := String(snapshot.get("outcome", ""))
-	var settlement_outcome := String(snapshot.get("settlement_outcome", ""))
-	var settlement_variant: Variant = snapshot.get("settlement", {})
-	if settlement_variant is Dictionary:
-		var settlement: Dictionary = settlement_variant
-		settlement_outcome = String(settlement.get("outcome", settlement_outcome))
-	if outcome == "Extracted" or settlement_outcome == "success":
-		return &"success"
-	if outcome == "Failed" or settlement_outcome == "failure":
-		return &"failure"
-	if outcome == "Abandoned" or settlement_outcome == "abandon":
-		return &"abandon"
-	return &"extract_confirm"
 
 
 func _ensure_modal_patch(node_name: StringName, visual_key: StringName, margin: int, alpha: float) -> NinePatchRect:

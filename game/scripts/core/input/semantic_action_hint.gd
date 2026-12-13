@@ -216,5 +216,8 @@ static func _event_label(event: InputEvent) -> String:
 		return str(JOYPAD_AXIS_LABELS.get(Vector2i(motion_event.axis, direction), "手柄轴 %d" % motion_event.axis))
 	if event is InputEventMouseButton:
 		var mouse_event := event as InputEventMouseButton
-		return "鼠标左键" if mouse_event.button_index == MOUSE_BUTTON_LEFT else "鼠标键 %d" % mouse_event.button_index
+		match mouse_event.button_index:
+			MOUSE_BUTTON_LEFT: return "鼠标左键"
+			MOUSE_BUTTON_RIGHT: return "鼠标右键"
+			_: return "鼠标键 %d" % mouse_event.button_index
 	return ""

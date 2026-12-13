@@ -8,9 +8,10 @@ const SettingsPanelScript := preload("res://scripts/ui/settings/settings_panel.g
 const WorldContextPopupScript := preload("res://scripts/gameplay/interaction/g41_world_context_popup.gd")
 const ResultPanelScene := preload("res://scenes/ui/result/result_panel.tscn")
 
-const DISPLAY_FONT_PATH := "res://assets/fonts/FusionPixel.otf"
+const DISPLAY_FONT_PATH := "res://assets/fonts/FZXS12.ttf"
+const FUSION_FONT_PATH := "res://assets/fonts/FusionPixel.otf"
 const READABLE_FONT_PATH := "res://assets/fonts/NotoSansCJKsc-Regular.otf"
-const LICENSE_PATH := "res://assets/licenses/FusionPixel-OFL.txt"
+const LICENSE_PATH := "res://assets/licenses/FZXS12-OFL.txt"
 const MANIFEST_PATH := "res://data/assets/asset_manifest.csv"
 const FUSION_SHA256 := "c20a65db093dad1a7b5947311d5294bfb9f72f1dd3141c19314e10ae457302e2"
 
@@ -55,9 +56,9 @@ func _check_font_bindings() -> void:
 	var readable_font := SkinKit.readable_font()
 	_check_player_font(display_font, "display accessor")
 	_check_player_font(readable_font, "readable accessor")
-	_check(display_font != readable_font, "font role accessors were not separated")
-	_check(_font_base_path(display_font) == DISPLAY_FONT_PATH, "display accessor is not FusionPixel")
-	_check(_font_base_path(readable_font) == DISPLAY_FONT_PATH, "readable accessor is not FusionPixel")
+	_check(display_font == readable_font, "font role accessors must share the player UI font")
+	_check(_font_base_path(display_font) == DISPLAY_FONT_PATH, "display accessor is not FZXS12")
+	_check(_font_base_path(readable_font) == DISPLAY_FONT_PATH, "readable accessor is not FZXS12")
 
 	var shared_theme := SkinKit.player_ui_theme()
 	_check(shared_theme != null, "player UI theme is missing")
@@ -65,20 +66,20 @@ func _check_font_bindings() -> void:
 		_check_player_font(shared_theme.default_font, "theme default")
 		_check_player_font(shared_theme.get_font(&"font", &"TooltipLabel"), "native tooltip theme")
 		_check_player_font(shared_theme.get_font(&"font", &"PopupMenu"), "popup menu theme")
-		_check(_font_base_path(shared_theme.default_font) == DISPLAY_FONT_PATH, "theme default is not FusionPixel")
-		_check(_font_base_path(shared_theme.get_font(&"font", &"Button")) == DISPLAY_FONT_PATH, "theme buttons are not FusionPixel")
-		_check(_font_base_path(shared_theme.get_font(&"font", &"TooltipLabel")) == DISPLAY_FONT_PATH, "theme tooltip is not FusionPixel")
+		_check(_font_base_path(shared_theme.default_font) == DISPLAY_FONT_PATH, "theme default is not FZXS12")
+		_check(_font_base_path(shared_theme.get_font(&"font", &"Button")) == DISPLAY_FONT_PATH, "theme buttons are not FZXS12")
+		_check(_font_base_path(shared_theme.get_font(&"font", &"TooltipLabel")) == DISPLAY_FONT_PATH, "theme tooltip is not FZXS12")
 
 	var title := Label.new()
 	SkinKit.apply_composition_label(title, &"title")
 	_check_player_font(title.get_theme_font("font"), "title")
-	_check(_font_base_path(title.get_theme_font("font")) == DISPLAY_FONT_PATH, "title did not use FusionPixel")
+	_check(_font_base_path(title.get_theme_font("font")) == DISPLAY_FONT_PATH, "title did not use FZXS12")
 	_check(title.get_meta("ui_composition_role", &"") == &"title", "title composition metadata missing")
 
 	var body := Label.new()
 	SkinKit.apply_label(body)
 	_check_player_font(body.get_theme_font("font"), "generic/body label")
-	_check(_font_base_path(body.get_theme_font("font")) == DISPLAY_FONT_PATH, "body did not use FusionPixel")
+	_check(_font_base_path(body.get_theme_font("font")) == DISPLAY_FONT_PATH, "body did not use FZXS12")
 
 	var token_body := Label.new()
 	SkinKit.apply_label_token(token_body, &"body")
@@ -87,7 +88,7 @@ func _check_font_bindings() -> void:
 	var button := Button.new()
 	SkinKit.apply_button_token(button, &"secondary", &"button")
 	_check_player_font(button.get_theme_font("font"), "button")
-	_check(_font_base_path(button.get_theme_font("font")) == DISPLAY_FONT_PATH, "button did not use FusionPixel")
+	_check(_font_base_path(button.get_theme_font("font")) == DISPLAY_FONT_PATH, "button did not use FZXS12")
 	_check(button.get_meta("ui_composition_role", &"") == &"button", "button composition metadata missing")
 
 	var long_button := Button.new()
@@ -151,9 +152,9 @@ func _check_texture_style(style: StyleBox, label: String) -> void:
 
 
 func _check_asset_governance() -> void:
-	_check(FileAccess.file_exists(DISPLAY_FONT_PATH), "FusionPixel runtime font missing")
+	_check(FileAccess.file_exists(FUSION_FONT_PATH), "Retained FusionPixel font evidence asset missing")
 	_check(FileAccess.file_exists(LICENSE_PATH), "FusionPixel license evidence file missing")
-	_check(FileAccess.get_sha256(DISPLAY_FONT_PATH).to_lower() == FUSION_SHA256, "FusionPixel hash drifted")
+	_check(FileAccess.get_sha256(FUSION_FONT_PATH).to_lower() == FUSION_SHA256, "FusionPixel hash drifted")
 	var license_text := FileAccess.get_file_as_string(LICENSE_PATH)
 	_check(license_text.contains("Copyright (c) 2022, TakWolf"), "FusionPixel copyright evidence missing")
 	_check(license_text.contains("SIL OPEN FONT LICENSE Version 1.1"), "FusionPixel OFL text missing")
@@ -166,7 +167,7 @@ func _check_asset_governance() -> void:
 
 	var row := _manifest_row(&"ui.font.fusion_pixel")
 	_check(not row.is_empty(), "FusionPixel manifest row missing")
-	_check(String(row.get("godot_path", "")) == DISPLAY_FONT_PATH, "FusionPixel manifest path drifted")
+	_check(String(row.get("godot_path", "")) == FUSION_FONT_PATH, "FusionPixel manifest path drifted")
 	_check(String(row.get("license_status", "")) == "verified_ofl_1_1", "FusionPixel manifest license is not verified OFL 1.1")
 	_check(String(row.get("replacement_needed", "")).to_lower() == "false", "FusionPixel remains blocked from production")
 	_check(String(row.get("source_status", "")) == "verified_upstream_ofl_with_font_identity", "FusionPixel evidence source status drifted")
@@ -385,7 +386,7 @@ func _check_player_font(font: Font, consumer: String) -> void:
 		return
 	var variation := font as FontVariation
 	var base_path := _resource_path(variation.base_font)
-	_check(base_path == DISPLAY_FONT_PATH, "%s primary font is not FusionPixel: %s" % [consumer, base_path])
+	_check(base_path == DISPLAY_FONT_PATH, "%s primary font is not FZXS12: %s" % [consumer, base_path])
 	var fallback_paths: Array[String] = []
 	for fallback in variation.fallbacks:
 		fallback_paths.append(_resource_path(fallback))
@@ -405,7 +406,7 @@ func _check(condition: bool, message: String) -> void:
 
 func _finish() -> void:
 	if failures.is_empty():
-		print("I3R_UI_COMPOSITION_CONTRACT=PASS primary=FusionPixel fallback=Noto roles=display,readable surfaces=settings,tooltip,item,world,option_popup,result texture_safe=5 license=upstream_ofl")
+		print("I3R_UI_COMPOSITION_CONTRACT=PASS primary=FZXS12 fallback=Noto roles=display,readable surfaces=settings,tooltip,item,world,option_popup,result texture_safe=5 license=upstream_ofl")
 		quit(0)
 		return
 	for failure in failures:

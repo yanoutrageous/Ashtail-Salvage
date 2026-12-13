@@ -55,6 +55,9 @@ const MOUSE_BUTTON_BINDINGS := {
 
 const BUTTON_BINDINGS := {
 	"interact": JOY_BUTTON_A,
+	# A is contextual. The field router handles one interaction per press.
+	"open_ground_loot": JOY_BUTTON_A,
+	"request_extract": JOY_BUTTON_A,
 	"ui_accept": JOY_BUTTON_A,
 	"cancel": JOY_BUTTON_B,
 	"ui_cancel": JOY_BUTTON_B,
@@ -140,7 +143,7 @@ static func semantic_action_names() -> PackedStringArray:
 
 static func semantic_profile() -> Dictionary:
 	return {
-		"a": PackedStringArray(["interact", "ui_accept"]),
+		"a": PackedStringArray(["interact", "ui_accept", "open_ground_loot", "request_extract"]),
 		"b": PackedStringArray(["cancel", "ui_cancel"]),
 		"x": PackedStringArray(["attack"]),
 		"mouse_primary": PackedStringArray(["attack"]),
@@ -175,7 +178,14 @@ static func current_joypad_device() -> int:
 static func event_pressed(event: InputEvent, action_name: StringName) -> bool:
 	if event == null or event.is_echo() or not InputMap.has_action(String(action_name)):
 		return false
-	return event.is_action_pressed(String(action_name), false, true)
+	# Sprint is held alongside other actions. Keep exact matching for chords
+	# involving system modifiers and for joypad axis direction.
+	var sprint: bool = (
+		event is InputEventWithModifiers and event.shift_pressed
+		and not (event.ctrl_pressed or event.alt_pressed or event.meta_pressed)
+		and action_name in KEY_BINDINGS
+	)
+	return event.is_action_pressed(String(action_name), false, not sprint)
 
 
 static func movement_direction(event: InputEvent) -> Vector2:

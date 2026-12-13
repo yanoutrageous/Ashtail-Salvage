@@ -10,11 +10,26 @@ const Art10UISkinKitScript := preload("res://scripts/presentation/art10_ui_skin_
 const Art21UIPlacementContractScript := preload("res://scripts/presentation/art21_ui_placement_contract.gd")
 const Art23LongTermAssetContractScript := preload("res://scripts/presentation/art23_long_term_asset_contract.gd")
 const CharacterPresentationCatalogScript := preload("res://scripts/presentation/character/character_presentation_catalog.gd")
+const Wayfinding := preload("res://scripts/presentation/station/wayfinding.gd")
+const StationActor := preload("res://scripts/presentation/station/headhouse_view.gd")
 const StationCharacterFrames := preload("res://scripts/ui/shell/station_character_frames.gd")
+const Dispatch := preload("res://scripts/ui/deploy_prep/deploy_config.gd")
+const WORKSHOP := preload("res://assets/ui/station/front_station.png")
 const STATION_GATE_SHADER := preload("res://scripts/ui/main_menu/main_menu_station_gate.gdshader")
 const STATION_APPROACH_OFFSET := Vector2(37, -118)
+const Desk := preload("res://scripts/ui/deploy_prep/dispatch_desk_art.gd")
 const StationSkin := preload("res://scripts/ui/shell/station_ui_skin.gd")
 const MainMenuSignButtonScript := preload("res://scripts/ui/main_menu/main_menu_sign_button.gd")
+
+const Arsenal := preload("res://scripts/gameplay/combat/field_weapons.gd")
+signal departure_weapon_requested(weapon: StringName)
+var wallet: Button
+var tokens: Button
+var contract: Button
+var equipped_caption: Label
+var profile_badge: Button
+var gear_button: Button
+var inventory_window: Window
 
 signal navigation_intent_requested(intent: Dictionary)
 signal navigation_transition_requested(intent: Dictionary, profile_id: StringName, entry_id: StringName)
@@ -31,6 +46,7 @@ const ENTRY_BOARD_NAMES := {
 
 const ENTRY_TRANSITION_PROFILES := {
 	&"deploy": &"enter_cave",
+	&"briefing": &"enter_cave",
 	&"long_term": &"descend",
 	&"settings": &"open_overlay",
 	&"exit_game": &"open_confirm",
@@ -96,6 +112,11 @@ var generic_focus_texture: Panel
 var explore_focus_texture: TextureRect
 var transition_texture: ColorRect
 var station_gate_material: ShaderMaterial
+var lobby_actor: StationActor
+var sign_sheet: Wayfinding
+var return_time := -1.0
+var pose_delta := 0.0
+var supplies_ready := false
 
 var animated_groups: Array[Dictionary] = []
 var idle_elapsed := 0.0
@@ -127,17 +148,16 @@ func build(model: Dictionary = {}, initial_snapshot: Dictionary = {}) -> void:
 	reduced_motion = Art10UISkinKitScript.reduce_motion_enabled()
 	_create_layer_roots()
 	_build_background_scene()
-	_build_brand_sign()
+	# Keep the station gate and the animated character clear of the dashboard.
 	_build_character_scene()
-	_build_notice_board()
+	_build_brand_sign()
 	_build_menu_signpost()
 	_build_transition_layer()
 	_index_entries()
-	_connect_focus_neighbors()
+	apply_snapshot(current_snapshot)
 	_set_focus_state(&"deploy")
 	_refresh_ui_scaled_copy()
 	set_page_active(true)
-	call_deferred("_grab_default_focus")
 
 
 func set_ui_scale_factor(value: float) -> void:
@@ -150,12 +170,86 @@ func set_ui_scale_factor(value: float) -> void:
 	_refresh_ui_scaled_copy()
 
 
+var displayed_weapon: StringName = &"axe"
+
 func apply_snapshot(snapshot: Dictionary) -> void:
+	var next_weapon := StationCharacterFrames.equipped_weapon(snapshot)
+	if next_weapon != displayed_weapon:
+		displayed_weapon = next_weapon
+		if lobby_actor == null:
+			character_idle_frames = StationCharacterFrames.lobby_frames(true,displayed_weapon)
+			for clip_id in character_clip_frames.keys():
+				_load_character_clip(clip_id)
+
 	current_snapshot = snapshot.duplicate(true)
+	if is_instance_valid(inventory_window) and inventory_window.visible:
+		inventory_window.refresh_stock(current_snapshot)
+	var button := _dictionary_from(entry_nodes.get(&"deploy", {})).get("button") as Button
+	if button != null:
+		var active := bool(snapshot.get("run_active", false))
+		var progress: Dictionary = snapshot.get("meta_progress_summary", {})
+		var first_drill := not progress.is_empty() and not bool(progress.get("tutorial_completed", false))
+		if lobby_actor != null:
+			lobby_actor.held = displayed_weapon
+			lobby_actor.night(active)
+			if transition_token == 0 and return_time < 0.0:
+				lobby_actor.pose(0.0, 28.0, 0.0)
+		supplies_ready = not active and not first_drill and bool(Dispatch.initial_supply_claim_state({"meta_progress_summary": progress}).enabled)
+		var board: Button = entry_nodes[&"briefing"].button
+		board.text = "出发整备" if first_drill or active else "选择地图"
+		board.tooltip_text = "查看本次出勤的整备信息" if active else ("查看 5×5 综合演练，了解整备和地图。" if first_drill else "选择出发地区和难度。")
+		_fit_hall_entry_copy(board, false)
+		if active:
+			button.text = "继续演练" if StringName(snapshot.get("mode", &"")) == &"tutorial" else "继续探索"
+		else:
+			button.text = "开始新手演练" if first_drill else ("领取首次补给" if supplies_ready else "整备出发")
+		var hint := _root(&"PrimaryActionRoot").get_node("DepartureHint") as Label
+		if active:
+			var pos := Vector2i(snapshot.get("position", Vector2i.ZERO))
+			hint.text = "返回上次停留的房间  ·  %d, %d" % [pos.x, pos.y]
+		else:
+			hint.text = "首次回收  ·  3×2 短程演练" if first_drill else ("基地配发  ·  免费领取一次" if supplies_ready else "核对委托和携带物，再进入矿井")
+		_fit_hall_entry_copy(button, true)
+		var weapon := StringName(progress.get("departure_weapon", "axe"))
+		var combat: Dictionary = snapshot.get("combat_runtime", {})
+		if active:
+			weapon = StringName(combat.get("field_weapons", {}).get("selected", weapon))
+		var gear := MainMenuModelScript.equipped_names(snapshot)
+		profile_badge.text = "灰尾 · Lv.%d" % int(progress.get("profile_level", 0))
+		wallet.text = "金币 %d" % int(progress.get("gold", 0))
+		tokens.visible = active
+		tokens.get_parent_control().size.x = 504 if active else 350
+		tokens.text = "本局黑币 %d" % int(snapshot.get("black_coin", 0))
+		var order := str(snapshot.get("run_start_config", {}).get("selected_objective_label", "")) if active else ""
+		if not active:
+			order = str(snapshot.get("departure_order", ""))
+		if first_drill and not active:
+			_update_contract_caption("首次出勤", "带回一件物资")
+			contract.tooltip_text = "首次演练时，拾取一件物资再撤离。点击查看教学委托。"
+		else:
+			_update_contract_caption("当前委托" if active else "出勤委托", order if not order.is_empty() else ("本局未接委托" if active else "选择出勤委托"))
+			contract.tooltip_text = contract.text
+		equipped_caption.text = str(Arsenal.profile(weapon).name)
+		gear_button.tooltip_text = equipped_caption.text if gear.is_empty() else equipped_caption.text + " · " + "、".join(gear)
+		gear_button.disabled = false
+		if active:
+			button.tooltip_text = "回到当前探索。"
+		elif supplies_ready:
+			button.tooltip_text = "前往申领处，领取首次补给后可在仓库选择携带。"
+		elif bool(progress.get("tutorial_completed", false)):
+			button.tooltip_text = "进入出发整备。"
+		else:
+			button.tooltip_text = "用雷数选路，开箱拿物资，再从出口撤离。"
 
 
 func set_page_active(value: bool) -> void:
+	if not value:
+		_finish_return()
+		if inventory_window.visible:
+			inventory_window.hide()
 	page_active = value
+	# The hall stays visible behind settings and the exit confirmation.
+	focus_behavior_recursive = Control.FOCUS_BEHAVIOR_INHERITED if value else Control.FOCUS_BEHAVIOR_DISABLED
 	if page_active:
 		process_mode = Node.PROCESS_MODE_INHERIT
 		set_process(transition_active or not reduced_motion)
@@ -163,18 +257,23 @@ func set_page_active(value: bool) -> void:
 		set_process_unhandled_input(true)
 		if reduced_motion:
 			_apply_reduced_motion_pose()
-		if is_visible_in_tree():
-			call_deferred("_grab_default_focus")
+		# The shell can reactivate us before its visibility reaches child controls.
+		call_deferred("_grab_default_focus")
 		return
 	set_process(false)
 	set_process_input(false)
 	set_process_unhandled_input(false)
 	_reset_navigation_transition(false)
+	_release_hall_focus()
+	process_mode = Node.PROCESS_MODE_DISABLED
+
+
+func _release_hall_focus() -> void:
+	current_focus = &""
 	if is_inside_tree():
 		var focus := get_viewport().gui_get_focus_owner()
 		if focus != null and (focus == self or is_ancestor_of(focus)):
 			get_viewport().gui_release_focus()
-	process_mode = Node.PROCESS_MODE_DISABLED
 
 
 func is_page_active() -> bool:
@@ -183,7 +282,12 @@ func is_page_active() -> bool:
 
 func set_reduced_motion_enabled(value: bool) -> void:
 	reduced_motion = value
+	if lobby_actor != null:
+		lobby_actor.still = value
+		if value and transition_token == 0:
+			lobby_actor.pose(0.0, 28.0, 0.0)
 	if reduced_motion:
+		_finish_return()
 		_apply_reduced_motion_pose()
 		if transition_active and transition_token > 0:
 			var terminal_pose: Dictionary = transition_presenter.snap_to_end(transition_token)
@@ -208,6 +312,7 @@ func play_navigation_transition(token: int, profile_id: StringName, entry_id: St
 		return false
 	if StringName(ENTRY_TRANSITION_PROFILES[entry_id]) != profile_id:
 		return false
+	_finish_return()
 	transition_origin_focus = current_focus
 	transition_token = token
 	transition_profile_id = profile_id
@@ -221,6 +326,10 @@ func play_navigation_transition(token: int, profile_id: StringName, entry_id: St
 	transition_active = not bool(initial_pose.get("complete", false))
 	_apply_transition_pose(initial_pose)
 	if transition_active:
+		if profile_id == &"enter_cave" and not reduced_motion_enabled:
+			get_tree().call_group(&"station_score", &"gate", true)
+		elif profile_id == &"descend":
+			get_tree().call_group(&"station_score", &"turn_page")
 		set_process(true)
 	else:
 		_finish_navigation_transition()
@@ -248,6 +357,9 @@ func cancel_navigation_transition(token: int, restore_focus: bool = true) -> boo
 func _clear_children() -> void:
 	main_menu_visuals = null
 	station_gate_material = null
+	lobby_actor = null
+	sign_sheet = null
+	return_time = -1.0
 	for child in get_children():
 		remove_child(child)
 		child.queue_free()
@@ -307,15 +419,23 @@ func _build_background_scene() -> void:
 		fixed_underlay.z_as_relative = false
 	var background_root := _root(&"BackgroundRoot")
 	_add_color_rect(background_root, "MainMenuSceneBackdrop", Rect2(0, 0, 1280, 720), Color(0.035, 0.12, 0.20, 1.0))
-	var texture := load("res://assets/ui/station/front_station.png") as Texture2D
+	var texture: Texture2D = WORKSHOP
+	if DisplayServer.get_name() != "headless" and ResourceLoader.exists(StationActor.SETS + "headhouse.scn"):
+		lobby_actor = StationActor.new()
+		lobby_actor.name = "MineHead"
+		background_root.add_child(lobby_actor)
+		lobby_actor.still = reduced_motion
+		lobby_actor.prepare(StationActor.render_size(get_window().size) if is_inside_tree() else Vector2i(1280, 720))
+		texture = lobby_actor.get_texture()
 	var backdrop := _add_texture_from_texture(background_root, "MainMenuSceneCleanPlate", Rect2(0, 0, 1280, 720), texture, 1)
-	if backdrop != null:
-		backdrop.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+	backdrop.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+	if lobby_actor == null:
 		station_gate_material = ShaderMaterial.new()
 		station_gate_material.shader = STATION_GATE_SHADER
 		_set_station_gate_lift(0.0)
 		backdrop.material = station_gate_material
-	_add_color_rect(background_root, "MainMenuTopFade", Rect2(0, 0, 1280, 6), StationSkin.JADE.darkened(0.50)).z_index = 2
+	else:
+		StationActor.shade_edges(backdrop)
 
 
 func _build_environment_motion() -> void:
@@ -371,16 +491,31 @@ func _build_architecture_scene() -> void:
 
 
 func _build_brand_sign() -> void:
-	var content_root := _root(&"MainContentRoot")
-	StationSkin.add_plate(content_root, "MainMenuNameplateFrame", Rect2(26, 25, 345, 147))
-	_add_texture_from_texture(content_root, "MainMenuWorkshopBadge", Rect2(309, 64, 42, 42), preload("res://assets/ui/station/station_badge.svg"), 1)
-	StationSkin.add_trim(content_root, &"title", StationSkin.BRASS, Rect2(48, 134, 279, 14))
-	_add_scene_label(content_root, "MainMenuTitle", Rect2(46, 42, 398, 86), String(current_model.get("title", "灰尾回收")), 62, StationSkin.INK, 1, 0)
+	var root := _root(&"MainContentRoot")
+	if lobby_actor != null and ResourceLoader.exists(Wayfinding.SET):
+		sign_sheet = Wayfinding.new()
+		sign_sheet.name = "Wayfinding"
+		root.add_child(sign_sheet)
+		sign_sheet.prepare()
+		var plaque := _add_texture_from_texture(root, "MainMenuNameplateFrame", Rect2(12, -4, 376, 171), sign_sheet.region("title"), 0)
+		plaque.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+	else:
+		_add_texture_from_texture(root, "MainMenuNameplateFrame", Rect2(24, 30, 350, 157),
+			preload("res://assets/ui/art21/main_menu/scene/environment/dungeon_title_sign.png"), 0)
+	var title := _add_scene_label(root, "MainMenuTitle", Rect2(64, 51, 272, 74),
+		String(current_model.title), 58, Color("#ffdd88"), 1, 4)
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	title.pivot_offset = title.size * 0.5
+	title.rotation = 0.047
+	title.add_theme_color_override(&"font_shadow_color", Color("#50200e"))
+	title.add_theme_constant_override(&"shadow_offset_y", 4)
 
 
 func _build_character_scene() -> void:
+	if lobby_actor != null:
+		return # The rig is already standing in the lit scene.
 	var character_root := _root(&"CharacterRoot")
-	character_shadow_texture = _add_texture_from_texture(character_root, "MainMenuCharacterShadow", Rect2(549, 514, 192, 42), StationCharacterFrames.floor_shadow(), 0)
+	character_shadow_texture = _add_texture_from_texture(character_root, "MainMenuCharacterShadow", Rect2(544, 492, 221, 42), StationCharacterFrames.floor_shadow(), 0)
 	character_shadow_texture.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
 	var presentation := _dictionary_from(current_model.get("character_presentation", {}))
 	character_actor_id = StringName(presentation.get("actor_id", CharacterPresentationCatalogScript.DEFAULT_ACTOR_ID))
@@ -388,7 +523,7 @@ func _build_character_scene() -> void:
 	_load_character_clip(&"focus_deploy")
 	_load_character_clip(&"focus_long_term")
 	_load_character_clip(&"walk_dungeon")
-	character_idle_frames = StationCharacterFrames.lobby_frames(true)
+	character_idle_frames = StationCharacterFrames.lobby_frames(true,displayed_weapon)
 	for focus_clip_id in [&"focus_deploy", &"focus_long_term"]:
 		for frame in character_clip_frames.get(focus_clip_id, []) as Array:
 			if frame is Texture2D:
@@ -443,13 +578,216 @@ func _build_notice_board() -> void:
 
 func _build_menu_signpost() -> void:
 	var action_root := _root(&"PrimaryActionRoot")
-	StationSkin.add_plate(action_root, "MainMenuControlsHousing", Rect2(26, 217, 330, 346), StationSkin.RAIL)
-	StationSkin.add_trim(action_root, &"fascia", StationSkin.BRASS, Rect2(34, 225, 314, 14))
-	var index := 0
-	for raw_entry in _array_from(current_model, "entries"):
-		if raw_entry is Dictionary:
-			_build_entry(action_root, raw_entry, index)
-			index += 1
+	_band(action_root, "StationOptions", Rect2(1002, 19, 236, 58))
+	_band(action_root, "DeparturePlaque", Rect2(932, 553, 306, 40))
+	for i in current_model.entries.size():
+		_build_entry(action_root, current_model.entries[i], i)
+	var header := _band(action_root, "IdentityBand", Rect2(24, 166, 350, 58))
+	profile_badge = _dashboard_button(header, "Profile", Rect2(8, 3, 188, 52), "", func(): _emit_entry({"target":NavigationIntentScript.TARGET_LONG_TERM,"payload":{"module_id":&"profile"}}))
+	_set_hall_insignia(profile_badge, "portrait", 53)
+	profile_badge.add_theme_font_size_override(&"font_size", 21)
+	profile_badge.tooltip_text = "灰尾档案 · 角色资料、战绩和收藏外观"
+	wallet = _dashboard_button(header, "Wallet", Rect2(199, 3, 145, 52), "", Callable())
+	_set_hall_insignia(wallet, "gold", 24)
+	Art10UISkinKitScript.apply_player_ui_font(wallet, &"readable")
+	tokens = _dashboard_button(header, "Tokens", Rect2(344, 3, 154, 52), "", Callable())
+	_set_hall_insignia(tokens, "token", 24)
+	contract = _dashboard_button(action_root, "CurrentContract", Rect2(24, 240, 260, 78), "", func(): _emit_entry({"target":NavigationIntentScript.TARGET_DEPLOY,"payload":{"tab":&"objective"}}))
+	_add_clips(contract)
+	for state in [&"font_color", &"font_hover_color", &"font_pressed_color", &"font_focus_color", &"font_hover_pressed_color", &"font_disabled_color"]:
+		contract.add_theme_color_override(state, Color.TRANSPARENT)
+	for spec: Array in [["ContractHeading", 9, 15, &"readable"], ["ContractOrder", 33, 22, &"display"]]:
+		var label := Label.new()
+		label.name = spec[0]
+		label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		Art10UISkinKitScript.apply_player_ui_font(label, spec[3])
+		label.add_theme_font_size_override(&"font_size", spec[2])
+		label.add_theme_color_override(&"font_color", Color("#e5d7b6"))
+		contract.add_child(label)
+		_set_rect(label, Rect2(74, spec[1], 175, 26))
+		if label.name == &"ContractHeading":
+			label.add_theme_color_override(&"font_color", Color("#efbb71"))
+	var hint := _add_scene_label(action_root, "DepartureHint", Rect2(925, 553, 320, 40), "", 17, Color("#ffdfa4"), 1, 3)
+	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	var dock := _band(action_root, "EquipmentDock", Rect2(24, 602, 509, 78))
+	gear_button = _dashboard_button(dock, "Gear", Rect2(7, 0, 190, 74), "装备", _open_arsenal)
+	gear_button.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	gear_button.text = ""
+	var equipment_title := Label.new()
+	equipment_title.text = "装备"
+	equipment_title.add_theme_font_override("font", StationSkin.FONT)
+	equipment_title.add_theme_font_size_override("font_size", 24)
+	equipment_title.add_theme_color_override("font_color", Color("#e5d7b6"))
+	gear_button.add_child(equipment_title)
+	_set_rect(equipment_title, Rect2(76, 11, 103, 27))
+	equipped_caption = Label.new()
+	Art10UISkinKitScript.apply_player_ui_font(equipped_caption, &"readable")
+	equipped_caption.add_theme_font_size_override("font_size", 14)
+	equipped_caption.add_theme_color_override("font_color", Color("#bbaf92"))
+	equipped_caption.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	gear_button.add_child(equipped_caption)
+	_set_rect(equipped_caption, Rect2(76, 39, 103, 24))
+	gear_button.accessibility_name = "装备"
+	var warehouse := _dashboard_button(dock, "Warehouse", Rect2(202, 0, 148, 74), "仓库", func(): inventory_window.display("warehouse",current_snapshot))
+	var codex := _dashboard_button(dock, "Codex", Rect2(354, 0, 148, 74), "图鉴", func(): _emit_entry(current_model.shortcuts[2]))
+	_connect_focus_neighbors(warehouse, codex)
+	for x in [199, 352]:
+		_add_color_rect(dock, "Seam%d" % x, Rect2(x, 14, 1, 46), Color("#3b4140"))
+	_add_clips(dock)
+	inventory_window = preload("res://scripts/ui/main_menu/hall_inventory_window.gd").new()
+	inventory_window.visible = false
+	add_child(inventory_window)
+	inventory_window.visibility_changed.connect(func():
+		if inventory_window.visible:
+			_release_hall_focus()
+		else:
+			inventory_window.gui_release_focus())
+	inventory_window.manage_requested.connect(func(tab: StringName):
+		if not bool(current_snapshot.get("run_active", false)):
+			_activate_entry({"id": &"briefing", "target": NavigationIntentScript.TARGET_DEPLOY,
+				"payload": {"tab": tab, "first_supplies": tab == &"claim"}}))
+	inventory_window.equip_requested.connect(func(id: StringName):
+		departure_weapon_requested.emit(id)
+		inventory_window.data = current_snapshot
+		inventory_window.render())
+
+
+
+func _update_contract_caption(heading: String, order: String) -> void:
+	contract.text = "%s\n%s" % [heading, order]
+	var heading_label := contract.get_node("ContractHeading") as Label
+	var order_label := contract.get_node("ContractOrder") as Label
+	heading_label.text = heading
+	order_label.text = order
+	var font := order_label.get_theme_font(&"font")
+	var font_size := 22
+	while font_size > 13 and font.get_string_size(order, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x > order_label.size.x:
+		font_size -= 1
+	order_label.add_theme_font_size_override(&"font_size", font_size)
+
+
+func _open_arsenal() -> void:
+	inventory_window.display("gear",current_snapshot)
+
+
+func _band(parent: Control, id: String, bounds: Rect2) -> Panel:
+	var band := Panel.new()
+	band.name = id
+	band.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var box := Desk.surface(Desk.IRON, 13)
+	band.add_theme_stylebox_override("panel", box)
+	parent.add_child(band)
+	_set_rect(band, bounds)
+	return band
+
+
+func _add_clips(panel: Control) -> void:
+	for bottom in [false, true]:
+		var clip := TextureRect.new()
+		clip.texture = preload("res://assets/ui/hall_insignia/corner.png")
+		clip.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		clip.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		panel.add_child(clip)
+		clip.size = Vector2(19, 16)
+		if bottom:
+			clip.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_RIGHT, Control.PRESET_MODE_KEEP_SIZE)
+			clip.flip_h = true
+			clip.flip_v = true
+
+
+func _hall_skin(button: Button, id: String) -> void:
+	if id == "deploy":
+		Desk.button_face(button, false, true)
+		for state in [&"normal", &"hover", &"pressed", &"hover_pressed", &"disabled"]:
+			var plate := button.get_theme_stylebox(state) as StyleBoxTexture
+			if sign_sheet != null and state != &"disabled":
+				plate = StyleBoxTexture.new()
+				var casting := sign_sheet.region(id)
+				plate.texture = casting.atlas
+				plate.region_rect = casting.region
+				plate.modulate_color = Color(1.11, 1.16, 1.25) if state == &"hover" else (Color(0.86, 0.84, 0.82) if String(state).contains("pressed") else Color.WHITE)
+				button.add_theme_stylebox_override(state, plate)
+			plate.content_margin_left = 18
+			plate.content_margin_right = 18
+		return
+	var board := id in ["long_term", "briefing"]
+	for state in ["normal", "disabled", "hover", "pressed", "hover_pressed"]:
+		var box: StyleBox
+		if board:
+			var plank := StyleBoxTexture.new()
+			if id == "briefing":
+				plank.texture = preload("res://assets/ui/art21/main_menu/scene/menu/explore_normal.png")
+				plank.content_margin_left = 53
+				plank.content_margin_right = 24
+				plank.content_margin_bottom = 12
+			else:
+				plank.texture = preload("res://assets/ui/art21/main_menu/scene/menu/long_term_normal.png")
+				plank.content_margin_left = 18
+				plank.content_margin_right = 18
+				plank.content_margin_top = 14
+			if sign_sheet != null:
+				var carving := sign_sheet.region(id)
+				plank.texture = carving.atlas
+				plank.region_rect = carving.region
+			plank.modulate_color = Color(1.38, 1.33, 1.16) if state == "hover" else (Color(0.71, 0.68, 0.62) if state.contains("pressed") else Color.WHITE)
+			box = plank
+		elif id == "CurrentContract":
+			box = Desk.surface(Desk.IRON, 12)
+			if state == "hover":
+				box.modulate_color = Color(1.26, 1.2, 1.10)
+		else:
+			var flat := StyleBoxFlat.new()
+			flat.bg_color = Color("#ddab5736") if state == "hover" else (Color("#080c10aa") if state.contains("pressed") else Color.TRANSPARENT)
+			flat.set_corner_radius_all(3)
+			box = flat
+		if not board:
+			box.content_margin_left = 8
+			box.content_margin_right = 8
+		button.add_theme_stylebox_override(state, box)
+	var ink := Color("#ffdd91") if board else Color("#f2e5c8")
+	for key in ["font_color", "font_pressed_color", "font_hover_pressed_color"]:
+		button.add_theme_color_override(key, ink)
+	button.add_theme_color_override("font_hover_color", Color("#fff5d6"))
+	button.add_theme_color_override("font_focus_color", Color("#fff3c1"))
+	if board:
+		button.add_theme_constant_override("outline_size", 3)
+		button.add_theme_color_override("font_outline_color", Color("#27130a"))
+
+
+func _dashboard_button(parent: Control, id: String, bounds: Rect2, caption: String, action: Callable) -> Button:
+	var b := Button.new()
+	b.name = id
+	b.text = caption
+	StationSkin.style_button(b, &"normal")
+	_hall_skin(b, id)
+	var insignia := id
+	if id == "CurrentContract":
+		insignia = "briefing"
+	if id in ["Gear", "Warehouse", "Codex", "CurrentContract"]:
+		_set_hall_insignia(b, insignia, 58 if id in ["Gear", "Warehouse", "Codex"] else 44)
+	b.add_theme_font_size_override("font_size", 22 if id in ["Warehouse", "Codex"] else 18)
+	parent.add_child(b)
+	_set_rect(b, bounds)
+	if action.is_valid():
+		b.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+		b.focus_entered.connect(_set_focus_state.bind(StringName(id.to_snake_case())))
+		b.pressed.connect(action)
+	else:
+		b.focus_mode = Control.FOCUS_NONE
+		b.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return b
+
+
+
+func _set_hall_insignia(button: Button, id: String, width: int) -> void:
+	var folder := "salvage_skin" if id in ["exit_game", "settings"] else "hall_insignia"
+	button.icon = load("res://assets/ui/%s/%s.png" % [folder, id])
+	button.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+	button.add_theme_constant_override("icon_max_width", width)
+	button.icon_alignment = HORIZONTAL_ALIGNMENT_LEFT
+	button.add_theme_constant_override("h_separation", 5)
 
 
 func _build_entry(parent: Control, entry: Dictionary, index: int) -> void:
@@ -461,21 +799,20 @@ func _build_entry(parent: Control, entry: Dictionary, index: int) -> void:
 	button.tooltip_text = String(entry.get("description", ""))
 	button.focus_mode = Control.FOCUS_ALL
 	button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-	var rect := Rect2(48, 252 if primary else 347 + (index - 1) * 64, 286, 70 if primary else 50)
+	var rect: Rect2 = [Rect2(925, 600, 320, 80), Rect2(950, 196, 296, 108), Rect2(1025, 291, 201, 85), Rect2(1117, 24, 113, 48), Rect2(1010, 24, 96, 48)][index]
+	if entry_id == &"briefing": button.text = "出发整备"
+	if entry_id == &"long_term": button.text = "回收员成长"
+	if entry_id == &"exit_game": button.text = "退出"
 	_set_rect(button, rect)
 	StationSkin.style_button(button, &"primary" if primary else &"normal")
 	button.add_theme_font_size_override("font_size", 31 if primary else 21)
 	button.focus_entered.connect(func() -> void: _set_focus_state(entry_id))
 	button.pressed.connect(func() -> void: _activate_entry(entry))
 	parent.add_child(button)
-	var icon_id: StringName = {
-		&"deploy": &"launch",
-		&"long_term": &"archive",
-		&"settings": &"settings",
-		&"exit_game": &"exit",
-	}.get(entry_id, &"")
-	if not icon_id.is_empty():
-		StationSkin.add_trim(button, icon_id, Color("#50391f") if primary else StationSkin.JADE)
+	_hall_skin(button, String(entry_id))
+	_set_hall_insignia(button, String(entry_id), 54 if primary else (34 if index < 3 else 25))
+	button.set_meta("hall_entry_width", rect.size.x)
+	_fit_hall_entry_copy(button, primary)
 	entry_nodes[entry_id] = {"button": button}
 
 
@@ -484,16 +821,30 @@ func _refresh_ui_scaled_copy() -> void:
 		var label := get_node_or_null(path) as Label
 		if label == null:
 			continue
-		var base := 62 if label.name == &"MainMenuTitle" else (19 if label.name == &"MainMenuNoticeTitle" else 15)
-		var cap := 76 if base == 62 else 23
+		var base := 56 if label.name == &"MainMenuTitle" else (19 if label.name == &"MainMenuNoticeTitle" else 15)
+		var cap := 60 if base == 56 else 23
 		label.add_theme_font_size_override("font_size", mini(cap, Art10UISkinKitScript.scaled_font_size(base, ui_scale_factor)))
 		label.set_meta("runtime_ui_scale_factor", ui_scale_factor)
 	for entry_id in entry_nodes:
 		var button := _dictionary_from(entry_nodes[entry_id]).get("button") as Button
 		if button != null:
 			var primary: bool = entry_id == &"deploy"
-			button.add_theme_font_size_override("font_size", mini(42 if primary else 28, Art10UISkinKitScript.scaled_font_size(31 if primary else 21, ui_scale_factor)))
+			_fit_hall_entry_copy(button, primary)
 			button.set_meta("runtime_ui_scale_factor", ui_scale_factor)
+
+
+func _fit_hall_entry_copy(button: Button, primary: bool) -> void:
+	var base := 32 if primary else (28 if button.name == &"MainMenuEntry_briefing" else 21)
+	var size := mini(40 if primary else 31, Art10UISkinKitScript.scaled_font_size(base, ui_scale_factor))
+	var font := button.get_theme_font(&"font")
+	var panel := button.get_theme_stylebox(&"normal")
+	var available := float(button.get_meta("hall_entry_width", button.size.x))
+	available -= panel.get_margin(SIDE_LEFT) + panel.get_margin(SIDE_RIGHT)
+	if button.icon != null:
+		available -= button.get_theme_constant(&"icon_max_width") + button.get_theme_constant(&"h_separation")
+	while size > 12 and font.get_string_size(button.text, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x > available:
+		size -= 1
+	button.add_theme_font_size_override(&"font_size", size)
 
 
 func _build_ambient_fx() -> void:
@@ -525,50 +876,65 @@ func _index_entries() -> void:
 			entry_by_id[StringName(entry.get("id", &""))] = entry
 
 
-func _connect_focus_neighbors() -> void:
-	var order: Array[StringName] = [&"deploy", &"long_term", &"settings", &"exit_game"]
-	for index in range(order.size()):
-		var id := order[index]
-		if not entry_nodes.has(id):
-			continue
-		var button := _dictionary_from(entry_nodes[id]).get("button") as Button
-		if button == null:
-			continue
-		var previous := order[maxi(0, index - 1)]
-		var next := order[mini(order.size() - 1, index + 1)]
-		button.focus_neighbor_top = button.get_path_to(_dictionary_from(entry_nodes[previous]).get("button") as Button)
-		button.focus_neighbor_bottom = button.get_path_to(_dictionary_from(entry_nodes[next]).get("button") as Button)
-		button.focus_neighbor_left = button.focus_neighbor_top
-		button.focus_neighbor_right = button.focus_neighbor_bottom
+func _connect_focus_neighbors(warehouse: Button, codex: Button) -> void:
+	var deploy: Button = entry_nodes[&"deploy"].button
+	var growth: Button = entry_nodes[&"long_term"].button
+	var briefing: Button = entry_nodes[&"briefing"].button
+	var settings: Button = entry_nodes[&"settings"].button
+	var exit_game: Button = entry_nodes[&"exit_game"].button
+	# Down and Tab follow the perimeter from departure. Left/right cross the hall by row.
+	var order: Array[Button] = [
+		deploy, growth, briefing, settings, exit_game, profile_badge, contract, gear_button, warehouse, codex,
+	]
+	var ring := StationSkin.panel(Color.TRANSPARENT, Color("#ffdfa4"))
+	ring.draw_center = false
+	ring.set_border_width_all(3)
+	ring.shadow_color = StationSkin.SURFACE
+	ring.shadow_size = 2
+	for index in order.size():
+		var button := order[index]
+		# Keep the press out of the suspended tutorial while BaseButton waits for release.
+		button.button_down.connect(button.accept_event)
+		button.add_theme_stylebox_override(&"focus", ring)
+		button.focus_previous = button.get_path_to(order[index - 1])
+		button.focus_next = button.get_path_to(order[(index + 1) % order.size()])
+		button.focus_neighbor_top = button.focus_previous
+		button.focus_neighbor_bottom = button.focus_next
+	for row: Array in [
+		[exit_game, settings], [profile_badge, briefing], [contract, growth], [gear_button, warehouse, codex, deploy],
+	]:
+		for index in row.size():
+			var button: Button = row[index]
+			button.focus_neighbor_left = button.get_path_to(row[maxi(0, index - 1)])
+			button.focus_neighbor_right = button.get_path_to(row[mini(row.size() - 1, index + 1)])
 
 
 func _grab_default_focus() -> void:
-	if page_active and is_visible_in_tree() and entry_nodes.has(&"deploy"):
-		var button := _dictionary_from(entry_nodes[&"deploy"]).get("button") as Button
-		if button != null and is_instance_valid(button):
-			button.grab_focus()
+	if not page_active or not is_visible_in_tree() or transition_token > 0 or inventory_window.visible:
+		return
+	if get_viewport().gui_get_focus_owner() == null and entry_nodes.has(&"deploy"):
+		entry_nodes[&"deploy"].button.grab_focus()
 
 
 func _set_focus_state(entry_id: StringName) -> void:
-	if not entry_nodes.has(entry_id) or transition_token > 0:
+	if not page_active or transition_token > 0:
+		return
+	current_focus = entry_id
+	if not entry_nodes.has(entry_id):
 		return
 	character_focus_pose_remaining = 0.65
-	current_focus = entry_id
 	_update_character_focus_texture()
 
 
 func _update_character_focus_texture() -> void:
 	if character_texture == null or transition_token > 0:
 		return
-	if not reduced_motion and character_focus_pose_remaining > 0.0:
-		if current_focus == &"deploy" and _apply_character_clip_pose(&"focus_deploy"):
-			return
-		if current_focus == &"long_term" and _apply_character_clip_pose(&"focus_long_term"):
-			return
 	_apply_lobby_frame(0.0 if reduced_motion else idle_elapsed)
 
 
 func _apply_lobby_frame(elapsed: float) -> void:
+	if lobby_actor != null:
+		return
 	if character_texture == null or character_idle_frames.is_empty():
 		return
 	var frame := character_idle_frames[StationCharacterFrames.lobby_frame_index(elapsed)]
@@ -597,6 +963,10 @@ func _process(delta: float) -> void:
 		main_menu_visuals.advance(delta, reduced_motion)
 	if not reduced_motion:
 		_update_cloud_drift()
+	pose_delta = minf(0.05, delta)
+	if return_time >= 0.0:
+		_advance_return(pose_delta)
+		return
 	if transition_active:
 		_update_transition(delta)
 		return
@@ -604,7 +974,9 @@ func _process(delta: float) -> void:
 		return
 	if not reduced_motion:
 		character_focus_pose_remaining = maxf(0.0, character_focus_pose_remaining - delta)
-		idle_elapsed += delta
+		idle_elapsed += delta * (1.0 + 0.35 * smoothstep(0.0, 0.65, character_focus_pose_remaining))
+		if lobby_actor != null:
+			lobby_actor.pose(pose_delta, 28.0, 0.0)
 		_update_character_focus_texture()
 		_update_ambient_motion(delta)
 	else:
@@ -734,22 +1106,78 @@ func _finish_navigation_transition() -> void:
 		set_process(not reduced_motion)
 
 
+func emerge_from_gate() -> void:
+	if reduced_motion or lobby_actor == null or not page_active or transition_token > 0:
+		return
+	_capture_transition_character_state()
+	get_tree().call_group(&"station_score", &"gate", false)
+	return_time = 0.0
+	_advance_return(0.0)
+
+
+func _advance_return(delta: float) -> void:
+	# The first part overlaps the vertical camera move. The actor crosses the
+	# threshold only once the doorway has come into view.
+	return_time += delta
+	var step := smoothstep(0.20, 0.72, return_time)
+	_set_station_gate_lift(1.0 - smoothstep(0.42, 0.79, return_time))
+	lobby_actor.travel = 1.0 - step
+	lobby_actor.pose(delta, lerpf(-8.0, 28.0, step), 4.0 * sin(PI * step))
+	for layer in [&"PrimaryActionRoot", &"MainContentRoot"]:
+		_root(layer).modulate.a = smoothstep(0.29, 0.58, return_time)
+	if return_time >= 0.79:
+		_finish_return()
+
+
+func _finish_return() -> void:
+	if return_time < 0.0:
+		return
+	return_time = -1.0
+	_restore_transition_character_state()
+	_root(&"PrimaryActionRoot").modulate.a = 1.0
+	_root(&"MainContentRoot").modulate.a = 1.0
+	_set_station_gate_lift(0.0)
+	lobby_actor.travel = 0.0
+	lobby_actor.pose(0.0, 28.0, 0.0)
+
+
 func _apply_transition_pose(pose: Dictionary) -> void:
 	if int(pose.get("token", 0)) != transition_token:
 		return
 	_apply_transition_scene_offset(pose.get("scene_offset", Vector2.ZERO) as Vector2)
+	if transition_profile_id in [&"enter_cave", &"descend"]:
+		var progress := float(pose.get("progress", 0.0))
+		var fade := 1.0 - smoothstep(0.04, 0.48, progress)
+		_root(&"PrimaryActionRoot").modulate.a = fade
+		_root(&"MainContentRoot").modulate.a = fade
 	var overlay_color := pose.get("overlay_color", Color(0.018, 0.024, 0.032, 0.0)) as Color
 	overlay_color.a = clampf(float(pose.get("overlay_alpha", 0.0)), 0.0, 1.0)
+	var drill_or_resume: bool = transition_entry_id == &"deploy" and (
+		bool(current_snapshot.get("run_active", false))
+		or not current_snapshot.get("meta_progress_summary", {}).get("tutorial_completed", false)
+	)
+	if not reduced_motion and not bool(pose.get("reduced_motion", false)) and not drill_or_resume and transition_profile_id in [&"enter_cave", &"descend"]:
+		# The lift carries the opened arch into the next room in full view.
+		overlay_color.a = 0.0
 	if transition_texture != null:
 		transition_texture.color = overlay_color
 		transition_texture.visible = overlay_color.a > 0.001
 	_set_station_gate_lift(float(pose.get("station_gate_lift", 0.0)))
 	_apply_activation_alpha(cave_activation_texture, float(pose.get("cave_activation_alpha", 0.0)))
 	_apply_activation_alpha(company_activation_texture, float(pose.get("company_activation_alpha", 0.0)))
-	_apply_character_transition_pose(
-		StringName(pose.get("character_pose", &"idle")),
-		int(pose.get("character_clip_step", 0))
-	)
+	if lobby_actor != null:
+		var t := float(pose.get("progress", 0.0))
+		lobby_actor.travel = float(pose.get("character_travel_progress", 0.0))
+		if transition_profile_id == &"enter_cave":
+			var speed := 4.45 * smoothstep(0.13, 0.32, t) * (1.0 - smoothstep(0.78, 0.99, t))
+			lobby_actor.pose(pose_delta, lerpf(28.0, 173.0, smoothstep(0.035, 0.39, t)), speed)
+		else:
+			lobby_actor.pose(pose_delta, 28.0, 0.0)
+	else:
+		_apply_character_transition_pose(
+			StringName(pose.get("character_pose", &"idle")),
+			int(pose.get("character_clip_step", 0))
+		)
 	_apply_character_transition_transform(pose)
 	if character_shadow_texture != null and not transition_character_base_state.is_empty():
 		var shadow_modulate := transition_character_base_state["shadow_modulate"] as Color
@@ -758,7 +1186,9 @@ func _apply_transition_pose(pose: Dictionary) -> void:
 
 
 func _set_station_gate_lift(lift: float) -> void:
-	if station_gate_material != null:
+	if lobby_actor != null:
+		lobby_actor.gate = lift
+	elif station_gate_material != null:
 		station_gate_material.set_shader_parameter(&"gate_lift", lift)
 
 
@@ -799,7 +1229,9 @@ func _apply_character_transition_transform(pose: Dictionary) -> void:
 	character_texture.pivot_offset = Vector2(character_texture.size.x * 0.5, character_texture.size.y)
 	character_texture.position = base_position + travel_offset
 	character_texture.scale = Vector2(base_scale.x * scale_factor, base_scale.y * scale_factor)
-	character_texture.modulate = Color(base_modulate.r, base_modulate.g, base_modulate.b, base_modulate.a * alpha)
+	var tint := base_modulate.lerp(Color("#635974"), smoothstep(0.65, 1.0, travel_progress))
+	tint.a = base_modulate.a * alpha
+	character_texture.modulate = tint
 	if character_shadow_texture != null:
 		var shadow_position := transition_character_base_state["shadow_position"] as Vector2
 		character_shadow_texture.position = shadow_position + travel_offset
@@ -812,7 +1244,7 @@ func _load_character_clip(clip_id: StringName) -> void:
 		clip_id
 	)
 	character_clip_descriptors[clip_id] = descriptor
-	character_clip_frames[clip_id] = CharacterPresentationCatalogScript.load_frames(descriptor, StationCharacterFrames.front_frame)
+	character_clip_frames[clip_id] = CharacterPresentationCatalogScript.load_frames(descriptor, StationCharacterFrames.front_frame.bind(displayed_weapon))
 
 
 func _apply_character_clip_pose(clip_id: StringName, step: int = 0) -> bool:
@@ -892,6 +1324,8 @@ func _reset_navigation_transition(restore_focus_owner: bool) -> void:
 	var focus_to_restore := transition_origin_focus if transition_token > 0 else current_focus
 	_restore_transition_root_positions()
 	_restore_transition_character_state()
+	_root(&"PrimaryActionRoot").modulate = Color.WHITE
+	_root(&"MainContentRoot").modulate = Color.WHITE
 	if transition_texture != null:
 		transition_texture.color = Color(0.018, 0.024, 0.032, 0.0)
 		transition_texture.visible = false
@@ -906,6 +1340,9 @@ func _reset_navigation_transition(restore_focus_owner: bool) -> void:
 	transition_profile_id = &""
 	transition_entry_id = &""
 	transition_finished_emitted = false
+	if lobby_actor != null:
+		lobby_actor.travel = 0.0
+		lobby_actor.pose(0.0, 28.0, 0.0)
 	if entry_nodes.has(focus_to_restore):
 		current_focus = focus_to_restore
 		_set_focus_state(focus_to_restore)
@@ -952,8 +1389,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		if _emit_shortcut_index(0):
 			get_viewport().set_input_as_handled()
 	elif event.is_action_pressed("menu_shortcut_secondary"):
-		if _emit_shortcut_index(1):
-			get_viewport().set_input_as_handled()
+		inventory_window.display("warehouse",current_snapshot)
+		get_viewport().set_input_as_handled()
 
 
 func _emit_shortcut_index(index: int) -> bool:
@@ -977,6 +1414,11 @@ func _intent_from_entry(entry: Dictionary) -> Dictionary:
 	var raw_payload: Variant = entry.get("payload", {})
 	if raw_payload is Dictionary:
 		payload = (raw_payload as Dictionary).duplicate(true)
+	if entry.get("id", &"") == &"deploy" and not bool(current_snapshot.get("run_active", false)):
+		if supplies_ready:
+			payload.merge({"tab":&"claim", "first_supplies":true}, true)
+		elif current_snapshot.get("meta_progress_summary", {}).get("tutorial_completed", false):
+			payload["tab"] = &"loadout"
 	var intent := NavigationIntentScript.make_run(&"main_menu", payload) if target == NavigationIntentScript.TARGET_RUN else NavigationIntentScript.make(
 		target,
 		&"main_menu",

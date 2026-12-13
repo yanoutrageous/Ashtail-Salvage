@@ -15,6 +15,10 @@ const CUE_PICKUP := &"pickup"
 const CUE_CHEST_OPEN := &"chest_open"
 const CUE_ITEM_RECOVERY := &"item_recovery"
 const CUE_ATTACK := &"attack"
+const ATTACK_VARIANTS := {
+	&"rifle": "res://assets/audio/ropeway/snap.wav",
+	&"scattergun": "res://assets/audio/ropeway/chord.wav",
+}
 const CUE_HIT := &"hit"
 const CUE_PLAYER_HURT := &"player_hurt"
 const CUE_MINE_EXPLOSION := &"mine_explosion"
@@ -43,6 +47,7 @@ const ROUTES := {
 		"asset_key": &"audio.sfx.pickup",
 		"path": "res://assets/audio/sfx/sfx_pickup.wav",
 		"pitch": 1.18,
+		"gain_db": -4.0,
 		"weak": 0.10,
 		"strong": 0.0,
 		"duration": 0.05,
@@ -51,6 +56,7 @@ const ROUTES := {
 		"asset_key": &"audio.sfx.pickup",
 		"path": "res://assets/audio/sfx/sfx_pickup.wav",
 		"pitch": 1.0,
+		"gain_db": -3.0,
 		"weak": 0.14,
 		"strong": 0.0,
 		"duration": 0.06,
@@ -59,6 +65,7 @@ const ROUTES := {
 		"asset_key": &"audio.sfx.pickup",
 		"path": "res://assets/audio/sfx/sfx_pickup.wav",
 		"pitch": 0.82,
+		"gain_db": -13.0,
 		"weak": 0.12,
 		"strong": 0.08,
 		"duration": 0.08,
@@ -82,7 +89,8 @@ const ROUTES := {
 	CUE_HIT: {
 		"asset_key": &"audio.sfx.hit",
 		"path": "res://assets/audio/sfx/sfx_hit.wav",
-		"pitch": 1.0,
+		"pitch": 0.96,
+		"gain_db": -6.5,
 		"weak": 0.16,
 		"strong": 0.24,
 		"duration": 0.08,
@@ -91,6 +99,7 @@ const ROUTES := {
 		"asset_key": &"audio.sfx.hurt",
 		"path": "res://assets/audio/sfx/sfx_hurt.wav",
 		"pitch": 1.0,
+		"gain_db": -2.5,
 		"weak": 0.24,
 		"strong": 0.66,
 		"duration": 0.16,
@@ -99,6 +108,7 @@ const ROUTES := {
 		"asset_key": &"audio.sfx.explosion",
 		"path": "res://assets/audio/sfx/sfx_explosion.wav",
 		"pitch": 1.0,
+		"gain_db": -3.5,
 		"weak": 0.34,
 		"strong": 1.0,
 		"duration": 0.24,
@@ -107,6 +117,7 @@ const ROUTES := {
 		"asset_key": &"audio.sfx.death",
 		"path": "res://assets/audio/sfx/sfx_death.wav",
 		"pitch": 1.0,
+		"gain_db": -5.0,
 		"weak": 0.18,
 		"strong": 0.36,
 		"duration": 0.12,
@@ -136,6 +147,7 @@ var haptics_enabled := true
 var reduce_motion := false
 var active_joypad_device := -1
 
+var _audio_streams: Dictionary = {}
 var _clock: Callable
 var _playback_sink: Callable
 var _joypad_provider: Callable
@@ -147,8 +159,26 @@ var _history: Array[Dictionary] = []
 
 func _ready() -> void:
 	add_to_group("player_feedback_service")
+	for path: String in ATTACK_VARIANTS.values():
+		_audio_streams[path] = load(path) as AudioStream
+	for route: Dictionary in ROUTES.values():
+		var path := String(route.path)
+		if not _audio_streams.has(path):
+			_audio_streams[path] = load(path) as AudioStream
 	if settings_manager != null:
 		_apply_manager_settings()
+
+
+func _exit_tree() -> void:
+	release_audio()
+
+
+func release_audio() -> void:
+	for child in get_children():
+		if child is AudioStreamPlayer:
+			child.stop()
+			child.stream = null
+	_audio_streams.clear()
 
 
 func bind_settings_manager(manager: Node) -> void:
@@ -214,6 +244,13 @@ func emit_command_result(
 
 func emit_cue(cue_id: StringName, event_id: String = "", metadata: Dictionary = {}) -> Dictionary:
 	var route: Dictionary = ROUTES.get(cue_id, {})
+	if cue_id == CUE_ATTACK:
+		var weapon := StringName(metadata.get("weapon", &"axe"))
+		if ATTACK_VARIANTS.has(weapon):
+			route = route.duplicate()
+			route.path = ATTACK_VARIANTS[weapon]
+			route.pitch = 1.0 if str(metadata.get("skill_id", "")).is_empty() else 1.1
+			route.gain_db = -1.0 if weapon == &"rifle" else -3.5
 	if route.is_empty():
 		return {"accepted": false, "reason": &"unknown_cue", "cue_id": cue_id}
 	var now := _now_msec()
@@ -315,7 +352,7 @@ func _play_audio(route: Dictionary, report: Dictionary) -> void:
 		return
 	if not is_inside_tree():
 		return
-	var stream := load(String(route.get("path", ""))) as AudioStream
+	var stream := _audio_streams.get(String(route.get("path", ""))) as AudioStream
 	if stream == null:
 		return
 	var player := AudioStreamPlayer.new()
@@ -323,6 +360,7 @@ func _play_audio(route: Dictionary, report: Dictionary) -> void:
 	player.stream = stream
 	player.bus = EFFECTS_BUS_NAME if AudioServer.get_bus_index(EFFECTS_BUS_NAME) >= 0 else &"Master"
 	player.pitch_scale = clampf(float(route.get("pitch", 1.0)), 0.5, 2.0)
+	player.volume_db = float(route.get("gain_db", 0.0))
 	add_child(player)
 	player.finished.connect(player.queue_free)
 	player.play()

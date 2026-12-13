@@ -12,9 +12,27 @@ const Art23LongTermAssetContractScript := preload("res://scripts/presentation/ar
 const Art25ContentAssetContractScript := preload("res://scripts/presentation/art25_content_asset_contract.gd")
 const LongTermContentCardViewScript := preload("res://scripts/ui/long_term/long_term_content_card_view.gd")
 const CharacterPresentationCatalogScript := preload("res://scripts/presentation/character/character_presentation_catalog.gd")
+const Desk := preload("res://scripts/ui/deploy_prep/dispatch_desk_art.gd")
+const PlatformView := preload("res://scripts/presentation/station/platform_view.gd")
 const StationSkin := preload("res://scripts/ui/shell/station_ui_skin.gd")
 const StationCharacterFrames := preload("res://scripts/ui/shell/station_character_frames.gd")
-const MODULE_ICONS := preload("res://assets/ui/station/station_module_icons.svg")
+const CareerRecord := preload("res://scripts/ui/long_term/career_record_view.gd")
+const Z2Rules := preload("res://scripts/core/progression/z2_progression_rules.gd")
+const Z2Talents := preload("res://scripts/core/progression/z2_talent_catalog.gd")
+const WOOD_SIGN := preload("res://assets/voxel/station/inscription.png")
+const LEDGER := preload("res://assets/voxel/station/ledger.png")
+const ARCHIVE_PANEL := Rect2(18, 166, 1024, 536)
+const RECORD_LIST := Rect2(36, 240, 386, 390)
+const RECORD_PAGE := Rect2(436, 238, 590, 448)
+const RECORD_ACTION := Rect2(746, 614, 254, 48)
+const MODULE_ICONS := [
+	preload("res://assets/ui/salvage_skin/contract.png"),
+	preload("res://assets/ui/hall_insignia/Codex.png"),
+	preload("res://assets/ui/hall_insignia/Gear.png"),
+	preload("res://assets/ui/salvage_skin/medal.png"),
+	preload("res://assets/ui/hall_insignia/portrait.png"),
+	preload("res://assets/ui/salvage_skin/chest.png"),
+]
 const MetaActionRequestIdScript := preload("res://scripts/core/progression/meta_action_request_id.gd")
 const M7ContentCatalogScript := preload("res://scripts/core/content/m7_content_catalog.gd")
 
@@ -35,7 +53,7 @@ const MODULE_LABELS := {
 	&"codex": "图鉴",
 	&"research": "研究解锁",
 	&"talent": "天赋",
-	&"profile": "角色",
+	&"profile": "角色资料",
 	&"collection_appearance": "收藏外观",
 }
 const LOCKED_MODULES: Dictionary = {}
@@ -44,28 +62,28 @@ const CHARACTER_LOOK_INTERVAL_SECONDS := 10.0
 const CANCEL_DEBOUNCE_MSEC := 600
 
 const PAGE_COPY := {
-	"task_archive/task": "当前任务按顺序推进；达成后在这里手动领取奖励。",
-	"task_archive/achievement": "成就由真实探索记录判定；达成后在这里手动领取奖励。",
-	"task_archive/commission_record": "回看每局真实委托结果；本页不改变下一局选择。",
-	"codex/map": "永久归档已经进入过的地图；未知地图保持遮蔽。",
-	"codex/monster": "永久归档已经遭遇或通过研究解析的怪物。",
-	"codex/collectible": "按曾经成功回收的藏品登记，出售实体不会抹除发现。",
-	"codex/equipment": "记录已经接触的装备；本页不改变出勤配置。",
-	"codex/consumable": "记录已经接触的补给；本页不会消耗仓库物品。",
+	"task_archive/task": "完成当前任务后，可在这里领取奖励。",
+	"task_archive/achievement": "查看探索中达成的成就，领取对应奖励。",
+	"task_archive/commission_record": "回看历次出勤委托的结果。",
+	"codex/map": "已探索的地图",
+	"codex/monster": "已遭遇或研究过的怪物",
+	"codex/collectible": "已回收的藏品，售出后仍保留记录。",
+	"codex/equipment": "已发现的装备",
+	"codex/consumable": "已发现的补给",
 	"codex/event": "归档在探索中登记的事件。",
-	"codex/rule": "显示已公开或通过研究解读的真实游戏规则。",
-	"codex/lore": "保存世界背景与文本线索；未知条目维持未发现状态。",
-	"research/unlock_interface": "沿前置关系逐项研究；节点使用现有课题条件和完成效果。",
-	"research/research_entry": "查看课题条件后明确确认；材料若正在出勤配置中则不会被消耗。",
-	"talent/tree": "沿整备、安全与勘探三条分支解锁；精确效果只进入之后确认出发的新一局。",
-	"profile/qualification_level": "展示真实资历等级与绝对经验值；没有阈值时不伪造百分比。",
-	"profile/history": "回看已经完成的探索记录；浏览不会改变历史。",
-	"profile/statistics": "汇总探索、撤离、失败和长期金币等已存在统计。",
-	"profile/milestone": "展示真实资历阈值及距离下一阶段所需经验。",
+	"codex/rule": "查阅已公开的规则和研究笔记。",
+	"codex/lore": "矿区往事与线索",
+	"research/unlock_interface": "完成前置课题后解锁",
+	"research/research_entry": "出勤携带中的材料不能用于研究。",
+	"talent/tree": "新天赋在下次出发时生效。",
+	"profile/qualification_level": "查看当前等级和累计资历经验。",
+	"profile/history": "历次出勤记录",
+	"profile/statistics": "出勤与收益统计",
+	"profile/milestone": "查看距离下一级还差多少经验。",
 	"profile/title": "展示已经由资历等级永久授予的称号。",
 	"profile/badge": "展示已经由资历等级永久授予的徽章。",
-	"collection_appearance/unique_display": "展示三组真实藏品收集进度；出售物品不降低历史收集。",
-	"collection_appearance/appearance_config": "当前没有外观拥有或装备数据；本页只说明收藏档案边界。",
+	"collection_appearance/unique_display": "查看各组藏品的收集进度，已发现的藏品会永久登记。",
+	"collection_appearance/appearance_config": "尚未获得外观",
 	"collection_appearance/display_content": "展示三组各 8 件藏品的永久收集进度。",
 	"collection_appearance/badge_title": "组合展示已经获得的徽章与称号。",
 	"collection_appearance/settlement_display": "回看已经完成的探索结果与带回内容。",
@@ -80,6 +98,8 @@ var texture_cache: Dictionary = {}
 
 var tab_buttons: Dictionary = {}
 var tab_button_order: Array[Button] = []
+var entry_modules: Array[StringName] = []
+var workspace_title_label: Label
 var secondary_buttons: Dictionary = {}
 var secondary_button_order: Array[Button] = []
 var long_term_card_buttons: Array[Button] = []
@@ -88,6 +108,7 @@ var module_group: Control
 var furniture_texture: TextureRect
 var secondary_scroll: ScrollContainer
 var secondary_row: HBoxContainer
+var record_sheet: CareerRecord
 var content_panel_texture: NinePatchRect
 var content_detail_title_label: Label
 var content_detail_body_label: Label
@@ -128,12 +149,21 @@ var pending_background_meta_actions: Dictionary = {}
 var last_meta_action_result: Dictionary = {}
 var meta_request_sequence := 0
 
+var wallet: Panel
+var gold_label: Label
+var talent_points_label: Label
 var profile_level_label: Label
 var profile_role_label: Label
 var profile_exp_value_label: Label
 var profile_exp_progress_label: Label
+var profile_progress: ProgressBar
 var profile_stat_labels: Array[Label] = []
+var archive_portrait: PlatformView
 var character_texture: TextureRect
+var profile_summary_frame: TextureRect
+var profile_summary_actor: TextureRect
+var profile_sidebar_frame: TextureRect
+var profile_exp_caption_label: Label
 var character_frames: Array[Texture2D] = []
 var character_actor_id: StringName = CharacterPresentationCatalogScript.DEFAULT_ACTOR_ID
 var character_appearance_id: StringName = CharacterPresentationCatalogScript.DEFAULT_APPEARANCE_ID
@@ -151,6 +181,7 @@ var reduced_motion := false
 var module_tween: Tween
 var collapse_tween: Tween
 var content_tween: Tween
+var receipt_tween: Tween
 var page_active := true
 var lifecycle_generation := 0
 var character_elapsed := 0.0
@@ -204,13 +235,31 @@ func set_ui_scale_factor(value: float) -> void:
 	ui_scale_factor = Art10UISkinKitScript.normalize_runtime_ui_scale_factor(value)
 	set_meta("runtime_ui_scale_factor", ui_scale_factor)
 	_refresh_ui_scaled_copy()
+	if record_sheet != null:
+		record_sheet.queue_redraw()
 
 
 func get_ui_scale_factor() -> float:
 	return ui_scale_factor
 
 
+var displayed_weapon: StringName = &"axe"
+
 func apply_snapshot(snapshot: Dictionary) -> void:
+	_remember_current_scroll()
+	var next_weapon := StationCharacterFrames.equipped_weapon(snapshot)
+	if next_weapon != displayed_weapon:
+		displayed_weapon = next_weapon
+		if archive_portrait != null:
+			archive_portrait.held = displayed_weapon
+			archive_portrait.pose(0.0)
+		else:
+			for clip_id in character_clip_frames.keys(): _load_character_clip(clip_id)
+
+	# A redundant broadcast must not erase a receipt or snap a manually
+	# scrolled list back to the previously focused item.
+	if snapshot == current_app_snapshot and current_model.has("m7_cards_by_group"):
+		return
 	current_app_snapshot = snapshot.duplicate(true)
 	current_model = LongTermModelScript.build_from_snapshot(selected_module_id, current_app_snapshot, &"app_shell_snapshot")
 	_refresh_profile()
@@ -222,12 +271,24 @@ func apply_meta_action_result(envelope: Dictionary) -> bool:
 	if _meta_envelope_matches(envelope, pending_meta_action):
 		pending_meta_action.clear()
 		last_meta_action_result = envelope.duplicate(true)
-		_refresh_content()
-		if content_record_state_label != null:
+		# The authoritative snapshot has already refreshed the rows. Only the
+		# selected record needs to leave the pending state.
+		if _result_belongs_to_selection(envelope):
+			_refresh_selected_content_card(false)
 			content_record_state_label.text = _meta_result_player_message(envelope)
+			content_record_state_label.add_theme_color_override("font_color", CareerRecord.TEAL if envelope.get("ok", false) else CareerRecord.RUST)
 			_apply_scaled_label_font(content_record_state_label)
-		if bool(envelope.get("ok", false)) and StringName(envelope.get("status", &"")) == &"claimed":
-			_show_claim_progress(envelope.get("result", {}))
+			if bool(envelope.get("ok", false)) and StringName(envelope.get("status", &"")) == &"claimed":
+				_show_claim_progress(envelope.get("result", {}))
+			if envelope.get("status") in ["claimed", "crafted", "talent_unlocked"] and envelope.get("ok", false):
+				_highlight_receipt()
+			elif not envelope.get("ok", false) and goal_tier_actions.is_visible_in_tree():
+				var tier := str(envelope.target_id).get_slice(":", 2)
+				var retry := goal_tier_actions.get_node_or_null("ClaimGoalTier" + tier) as Button
+				if retry != null and not retry.disabled and get_viewport().gui_get_focus_owner() == null:
+					retry.grab_focus()
+		elif content_action_button.visible or goal_tier_actions.visible:
+			_refresh_selected_content_card(false)
 		return true
 	var request_id := str(envelope.get("request_id", ""))
 	var background_value: Variant = pending_background_meta_actions.get(request_id, {})
@@ -270,16 +331,7 @@ func set_page_active(value: bool) -> void:
 	set_process_unhandled_input(false)
 	if was_active:
 		lifecycle_generation += 1
-	if module_tween != null and module_tween.is_valid():
-		module_tween.kill()
-	if collapse_tween != null and collapse_tween.is_valid():
-		collapse_tween.kill()
-	if content_tween != null and content_tween.is_valid():
-		content_tween.kill()
-	if module_group != null:
-		if switch_running or requested_module_id != displayed_module_id or transition_state != STATE_OPEN:
-			_apply_module_immediately(requested_module_id)
-		module_group.position = LongTermLayoutContractScript.COLLAPSED_OFFSET if archive_collapsed else Vector2.ZERO
+	_settle_motion_transitions()
 	for particles in ambient_particles:
 		if particles != null:
 			particles.emitting = false
@@ -295,6 +347,9 @@ func is_page_active() -> bool:
 
 
 func set_reduced_motion_enabled(value: bool) -> void:
+	if archive_portrait != null:
+		archive_portrait.still = value
+		archive_portrait.pose(0.0)
 	if reduced_motion == value:
 		if reduced_motion:
 			_settle_motion_transitions()
@@ -325,17 +380,35 @@ func _settle_motion_transitions() -> void:
 		module_tween.kill()
 	if collapse_tween != null and collapse_tween.is_valid():
 		collapse_tween.kill()
+	_settle_content_feedback()
+	if module_group != null:
+		if switch_running or requested_module_id != displayed_module_id or transition_state != STATE_OPEN:
+			_apply_module_immediately(requested_module_id)
+		module_group.position = LongTermLayoutContractScript.COLLAPSED_OFFSET if archive_collapsed else Vector2.ZERO
+
+
+func _settle_content_feedback() -> void:
 	if content_tween != null and content_tween.is_valid():
 		content_tween.kill()
-	if module_group != null:
-		_apply_module_immediately(requested_module_id)
-		module_group.position = LongTermLayoutContractScript.COLLAPSED_OFFSET if archive_collapsed else Vector2.ZERO
 	for node in _content_transition_nodes():
 		node.modulate = Color.WHITE
+	if receipt_tween != null and receipt_tween.is_valid():
+		receipt_tween.kill()
+	if wallet != null:
+		wallet.modulate = Color.WHITE
+
+
+func _highlight_receipt() -> void:
+	if reduced_motion or not page_active or not wallet.visible:
+		return
+	if receipt_tween != null and receipt_tween.is_valid():
+		receipt_tween.kill()
+	receipt_tween = create_tween().set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	receipt_tween.tween_property(wallet, "modulate", Color.WHITE, 0.36).from(Color(1.4, 1.35, 1.18))
 
 
 func _apply_reduced_motion_pose() -> void:
-	if character_texture != null and not character_frames.is_empty():
+	if archive_portrait == null and character_texture != null and not character_frames.is_empty():
 		_apply_character_clip_pose(&"idle", 0)
 	if warm_glow != null:
 		warm_glow.modulate.a = 0.52
@@ -344,6 +417,44 @@ func _apply_reduced_motion_pose() -> void:
 	for particles in ambient_particles:
 		if particles != null:
 			particles.emitting = false
+
+
+func open_from_entry(module_id: StringName) -> void:
+	var title := "回收员成长"
+	match module_id:
+		&"profile", &"collection_appearance":
+			entry_modules.assign([&"profile", &"collection_appearance"])
+			title = "灰尾档案"
+		&"codex":
+			entry_modules.assign([&"codex"])
+			title = "图鉴"
+		_:
+			entry_modules.assign([&"task_archive", &"research", &"talent"])
+
+	workspace_title_label.text = title
+	tab_button_order.clear()
+	for id in MODULE_IDS:
+		var button: Button = tab_buttons[id]
+		button.visible = id in entry_modules
+		if button.visible:
+			tab_button_order.append(button)
+	_layout_module_rail()
+	clear_navigation_history()
+	if collapse_tween != null and collapse_tween.is_valid():
+		collapse_tween.kill()
+	archive_collapsed = false
+	module_group.position = Vector2.ZERO
+	lever_button.visible = module_id not in [&"profile", &"collection_appearance", &"codex"]
+	_update_lever()
+	var entry_module := _normalize_module_id(module_id)
+	selected_secondary_by_module[entry_module] = _normalize_secondary_id(entry_module, &"")
+	if entry_module == &"task_archive":
+		var notice := _first_action_notification(entry_module, &"claim_goal")
+		if notice.get("secondary_id") == &"task":
+			selected_content_card_id_by_group["task_archive/task"] = notice.card_id
+			content_scroll_by_group["task_archive/task"] = 0
+	_apply_module_immediately(entry_module)
+	_grab_long_term_initial_focus(true)
 
 
 func show_module(module_id: StringName = &"task_archive") -> void:
@@ -355,6 +466,7 @@ func show_module(module_id: StringName = &"task_archive") -> void:
 		_apply_module_immediately(normalized)
 		return
 	if normalized == displayed_module_id and transition_state == STATE_OPEN:
+		_remember_current_scroll()
 		_refresh_content()
 		return
 	if not switch_running:
@@ -364,17 +476,21 @@ func show_module(module_id: StringName = &"task_archive") -> void:
 func show_secondary(group_id: StringName) -> void:
 	_remember_current_scroll()
 	var normalized := _normalize_secondary_id(displayed_module_id, group_id)
+	if displayed_module_id in [&"research", &"collection_appearance"] and not current_content_cards.is_empty():
+		var key := "%s/%s" % [displayed_module_id, normalized]
+		var id := str(current_content_cards[selected_content_card_index].id)
+		if _model_group_has_card(current_model.get("m7_cards_by_group", {}), key, id):
+			selected_content_card_id_by_group[key] = id
 	selected_secondary_by_module[displayed_module_id] = normalized
 	_refresh_secondary_buttons()
-	_refresh_content()
+	_refresh_content(true)
 	if page_active and not reduced_motion and content_panel_texture != null:
 		if content_tween != null and content_tween.is_valid():
 			content_tween.kill()
 		content_tween = create_tween()
 		content_tween.set_parallel(true).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 		for node in _content_transition_nodes():
-			node.modulate.a = 0.72
-			content_tween.tween_property(node, "modulate:a", 1.0, 0.16)
+			content_tween.tween_property(node, "modulate:a", 1.0, 0.13).from(0.82)
 
 
 func get_selected_module_id() -> StringName:
@@ -444,14 +560,14 @@ func open_notification(notification: Dictionary) -> Dictionary:
 	_apply_module_immediately(module_id)
 	var card_index := _content_card_index(card_id)
 	var card_found := card_id == "" or card_index >= 0
-	if card_index >= 0:
+	if card_index >= 0 and card_index < long_term_card_buttons.size():
 		_select_long_term_card(card_index, true)
-		call_deferred("_reveal_notification_card", long_term_card_buttons[card_index])
 	elif not current_content_cards.is_empty():
 		_select_long_term_card(0, true)
 	if not card_found:
 		if content_record_state_label != null:
 			content_record_state_label.text = "目标条目当前不可用，已打开所属分类。"
+			_apply_scaled_label_font(content_record_state_label)
 		return {
 			"ok": false,
 			"status": &"notification_target_unavailable",
@@ -516,7 +632,7 @@ func set_archive_collapsed(value: bool, animate: bool = true) -> void:
 		# also reconciles routes initiated from the fixed profile column.
 		selected_secondary_by_module[archive_context_module_id] = archive_context_secondary_id
 		show_module(archive_context_module_id)
-	if value and _focus_is_inside(module_group) and lever_button != null:
+	if value and lever_button != null and lever_button.is_visible_in_tree():
 		lever_button.grab_focus()
 
 
@@ -551,6 +667,22 @@ func handle_cancel_event(event: InputEvent) -> bool:
 func _input(event: InputEvent) -> void:
 	if handle_cancel_event(event):
 		get_viewport().set_input_as_handled()
+		return
+	if not event is InputEventKey or not event.pressed or not page_active or not is_visible_in_tree():
+		return
+	if archive_collapsed or get_viewport().gui_get_focus_owner() not in long_term_card_buttons:
+		return
+	var target := selected_content_card_index
+	match event.keycode:
+		KEY_HOME: target = 0
+		KEY_END: target = long_term_card_buttons.size() - 1
+		KEY_PAGEUP, KEY_PAGEDOWN:
+			var row_height := long_term_card_buttons[0].size.y + card_grid_container.get_theme_constant("separation")
+			var step := maxi(1, floori(content_list_scroll.size.y / row_height))
+			target += step if event.keycode == KEY_PAGEDOWN else -step
+		_: return
+	_set_long_term_card_selected(target)
+	get_viewport().set_input_as_handled()
 
 
 func _cancel_press_is_debounced(now_msec: int) -> bool:
@@ -561,19 +693,19 @@ func _cancel_press_is_debounced(now_msec: int) -> bool:
 
 
 func _handle_cancel_focus_step() -> StringName:
-	if _restore_previous_page():
-		return &"history"
-	var focus := get_viewport().gui_get_focus_owner()
 	if archive_collapsed:
 		set_archive_collapsed(false)
 		return &"expanded"
+	if _restore_previous_page():
+		return &"history"
+	var focus := get_viewport().gui_get_focus_owner()
 	if focus in long_term_card_buttons and not secondary_button_order.is_empty():
 		var selected_secondary := get_selected_secondary_id()
 		var secondary_button := secondary_buttons.get(selected_secondary, secondary_button_order[0]) as Button
 		if secondary_button != null:
 			secondary_button.grab_focus()
 		return &"secondary"
-	if focus == content_action_button and not long_term_card_buttons.is_empty():
+	if (focus == content_action_button or _focus_is_inside(goal_tier_actions)) and not long_term_card_buttons.is_empty():
 		long_term_card_buttons[clampi(selected_content_card_index, 0, long_term_card_buttons.size() - 1)].grab_focus()
 		return &"record"
 	if focus in secondary_button_order:
@@ -587,7 +719,9 @@ func _handle_cancel_focus_step() -> StringName:
 
 func _build_background() -> void:
 	_add_color_rect(self, "LongTermBackdrop", Rect2(0, 0, 1280, 720), Color(0.01, 0.01, 0.01, 1.0))
-	_add_texture(self, "LongTermSceneCleanPlate", Rect2(0, 0, 1280, 720), preload("res://assets/ui/station/deploy_station.png"), false)
+	var archive := _add_texture(self, "LongTermSceneCleanPlate", Rect2(0, 0, 1280, 720), preload("res://assets/ui/station/deploy_station.png"), false)
+	if PlatformView.available():
+		PlatformView.new().mount(archive, &"archive", true)
 
 
 func _build_ambient_motion() -> void:
@@ -598,34 +732,52 @@ func _build_ambient_motion() -> void:
 
 
 func _build_navigation() -> void:
-	_add_image_button(self, "LongTermNavMainButton", LongTermLayoutContractScript.NAV_MAIN, "主菜单", &"nav", _request_back_to_main, 17)
-	_add_image_button(self, "LongTermNavDeployButton", LongTermLayoutContractScript.NAV_DEPLOY, "出发探索", &"nav", _request_deploy, 17)
+	# Leave the centre of the upper beam free for the settlement notification.
+	var sign := Desk.panel(self, "ArchiveDeskSign", Rect2(18, 14, 404, 72), Desk.surface(WOOD_SIGN, 12))
+	_add_texture(sign, "ArchiveEmblem", Rect2(61, 12, 46, 48), preload("res://assets/ui/salvage_skin/book.png"), false)
+	workspace_title_label = _add_label(sign, "ArchiveDeskTitle", Rect2(114, 4, 224, 62), "回收员成长", 30, Color("#ffe7aa"), HORIZONTAL_ALIGNMENT_CENTER)
+	workspace_title_label.add_theme_constant_override("outline_size", 3)
+	workspace_title_label.add_theme_color_override("font_outline_color", Color("#321a0d"))
+	_add_image_button(self, "LongTermNavMainButton", Rect2(866, 21, 192, 56), "返回大厅", &"nav", _request_back_to_main, 20)
+	_add_image_button(self, "LongTermNavDeployButton", Rect2(1070, 21, 192, 56), "出发探索", &"nav", _request_deploy, 20)
+	wallet = Desk.panel(self, "ArchiveWallet", Rect2(866, 96, 396, 56), Desk.surface(LEDGER, 12))
+	_add_texture(wallet, "Gold", Rect2(17, 12, 32, 32), preload("res://assets/ui/hall_insignia/gold.png"), true)
+	_add_texture(wallet, "Talent", Rect2(205, 12, 28, 32), MODULE_ICONS[3], false)
+	gold_label = _add_label(wallet, "CareerGold", Rect2(54, 5, 143, 46), "", 17, Color("#ffda84"), HORIZONTAL_ALIGNMENT_LEFT)
+	talent_points_label = _add_label(wallet, "CareerPoints", Rect2(240, 5, 142, 46), "", 17, Desk.LIGHT, HORIZONTAL_ALIGNMENT_LEFT)
 
 
 func _build_module_rail() -> void:
-	StationSkin.add_trim(self, &"fascia", StationSkin.JADE, LongTermLayoutContractScript.MODULE_RAIL.grow(-2.0))
 	tab_buttons.clear()
 	tab_button_order.clear()
-	for index in range(MODULE_IDS.size()):
+	for index in MODULE_IDS.size():
 		var module_id := MODULE_IDS[index]
 		var button := Button.new()
 		button.name = "LongTermTab_%s" % String(module_id)
 		button.text = String(MODULE_LABELS.get(module_id, module_id))
-		button.position = LongTermLayoutContractScript.module_button_rect(index).position
-		button.size = LongTermLayoutContractScript.MODULE_BUTTON_SIZE
 		button.toggle_mode = true
 		button.focus_mode = Control.FOCUS_ALL
 		button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-		button.pressed.connect(Callable(self, "_on_module_tab_pressed").bind(module_id))
-		_apply_module_button_surface(button, module_id, false)
+		button.pressed.connect(_on_module_tab_pressed.bind(module_id))
 		add_child(button)
-		var emblem := AtlasTexture.new()
-		emblem.atlas = MODULE_ICONS
-		emblem.region = Rect2(index * 48, 0, 48, 48)
-		emblem.filter_clip = true
-		_add_texture(button, "LongTermModuleEmblem", Rect2(42, 8, 42, 42), emblem, false)
+		_add_texture(button, "LongTermModuleEmblem", Rect2(10, 12, 30, 32), MODULE_ICONS[index], false)
+		_apply_module_button_surface(button, false)
 		tab_buttons[module_id] = button
 		tab_button_order.append(button)
+	_layout_module_rail()
+
+
+func _layout_module_rail() -> void:
+	var width := 198 if tab_button_order.size() <= 2 else 130
+	for index in tab_button_order.size():
+		var button := tab_button_order[index]
+		button.position = Vector2(18 + index * (width + 7), 96)
+		button.size = Vector2(width, 56)
+		var emblem := button.get_node("LongTermModuleEmblem") as TextureRect
+		emblem.position.x = 10 if width == 130 else 28
+		var label := button.get_node("LongTermModuleButtonLabel") as Label
+		label.position.x = emblem.position.x + 32
+		label.size = Vector2(width - label.position.x - (8 if width == 130 else 24), 50)
 	_wire_long_term_tab_focus()
 
 
@@ -633,7 +785,7 @@ func _build_module_group() -> void:
 	module_group = Control.new()
 	module_group.name = "LongTermModuleGroup"
 	module_group.position = Vector2.ZERO
-	module_group.size = Vector2(1000, 720)
+	module_group.size = LongTermLayoutContractScript.LOGICAL_SIZE
 	module_group.pivot_offset = Vector2(500, 360)
 	# This transparent root is created after the top module rail. Ignore hits on
 	# the root itself so it cannot cover the six primary buttons; interactive
@@ -644,8 +796,8 @@ func _build_module_group() -> void:
 	furniture_texture = _add_texture(module_group, "LongTermModuleFurniture", LongTermLayoutContractScript.furniture_rect(displayed_module_id), null, true)
 	secondary_scroll = ScrollContainer.new()
 	secondary_scroll.name = "LongTermSecondaryScroll"
-	secondary_scroll.position = LongTermLayoutContractScript.SECONDARY_SCROLL.position
-	secondary_scroll.size = LongTermLayoutContractScript.SECONDARY_SCROLL.size
+	secondary_scroll.position = Vector2(36, 182)
+	secondary_scroll.size = Vector2(986, 46)
 	secondary_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
 	secondary_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	secondary_scroll.follow_focus = true
@@ -655,33 +807,19 @@ func _build_module_group() -> void:
 	secondary_row.add_theme_constant_override("separation", 6)
 	secondary_scroll.add_child(secondary_row)
 
-	content_panel_texture = StationSkin.add_plate(module_group, "LongTermContentDetailBlock", LongTermLayoutContractScript.CONTENT_PANEL)
-	StationSkin.add_trim(content_panel_texture, &"fascia", StationSkin.JADE, Rect2(20, 92, 732, 14))
-	_add_color_rect(content_panel_texture, "LongTermDetailDivider", Rect2(361, 138, 1, 315), StationSkin.EDGE)
-	content_detail_title_label = _add_label(module_group, "LongTermContentDetailTitle", LongTermLayoutContractScript.CONTENT_TITLE, "", 18, StationSkin.BRASS, HORIZONTAL_ALIGNMENT_LEFT, &"readable")
-	content_detail_body_label = _add_label(module_group, "LongTermContentDetailBody", LongTermLayoutContractScript.CONTENT_SUMMARY, "", 16, StationSkin.INK, HORIZONTAL_ALIGNMENT_LEFT, &"readable")
-	content_detail_body_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	content_detail_body_label.vertical_alignment = VERTICAL_ALIGNMENT_TOP
-	content_detail_meta_label = _add_label(module_group, "LongTermContentDetailMeta", LongTermLayoutContractScript.CONTENT_META, "", 12, StationSkin.MUTED, HORIZONTAL_ALIGNMENT_RIGHT, &"readable")
-	content_list_header_label = _add_label(module_group, "LongTermContentListHeader", LongTermLayoutContractScript.CONTENT_LIST_HEADER, "档案条目", 14, StationSkin.JADE, HORIZONTAL_ALIGNMENT_LEFT, &"readable")
-	content_detail_header_label = _add_label(module_group, "LongTermContentRecordHeader", LongTermLayoutContractScript.CONTENT_DETAIL_HEADER, "档案详情", 14, StationSkin.JADE, HORIZONTAL_ALIGNMENT_LEFT, &"readable")
-	content_record_title_label = _add_label(module_group, "LongTermContentRecordTitle", LongTermLayoutContractScript.CONTENT_RECORD_TITLE, "", 19, StationSkin.BRASS, HORIZONTAL_ALIGNMENT_LEFT, &"readable")
-	content_record_state_label = _add_label(module_group, "LongTermContentRecordState", LongTermLayoutContractScript.CONTENT_RECORD_STATE, "", 12, StationSkin.JADE, HORIZONTAL_ALIGNMENT_RIGHT, &"readable")
-	content_record_body_label = _add_label(module_group, "LongTermContentRecordBody", LongTermLayoutContractScript.CONTENT_RECORD_BODY, "", 14, StationSkin.INK, HORIZONTAL_ALIGNMENT_LEFT, &"readable")
-	content_record_body_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	content_record_body_label.vertical_alignment = VERTICAL_ALIGNMENT_TOP
-	content_record_facts_label = _add_label(module_group, "LongTermContentRecordFacts", LongTermLayoutContractScript.CONTENT_RECORD_FACTS, "", 13, StationSkin.MUTED, HORIZONTAL_ALIGNMENT_LEFT, &"readable")
-	content_record_facts_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	content_record_facts_label.vertical_alignment = VERTICAL_ALIGNMENT_TOP
-	_clear_label_shadow(content_detail_title_label)
-	_clear_label_shadow(content_detail_body_label)
-	_clear_label_shadow(content_detail_meta_label)
-	_clear_label_shadow(content_list_header_label)
-	_clear_label_shadow(content_detail_header_label)
-	_clear_label_shadow(content_record_title_label)
-	_clear_label_shadow(content_record_state_label)
-	_clear_label_shadow(content_record_body_label)
-	_clear_label_shadow(content_record_facts_label)
+	content_panel_texture = StationSkin.add_plate(module_group, "LongTermContentDetailBlock", ARCHIVE_PANEL, LEDGER)
+	module_group.move_child(content_panel_texture, secondary_scroll.get_index())
+	record_sheet = CareerRecord.new()
+	module_group.add_child(record_sheet)
+	content_detail_header_label = record_sheet.header
+	content_record_title_label = record_sheet.title
+	content_record_state_label = record_sheet.state
+	content_record_body_label = record_sheet.body
+	content_record_facts_label = record_sheet.facts
+	content_detail_title_label = _add_label(module_group, "LongTermContentDetailTitle", Rect2(36, 641, 174, 42), "", 16, StationSkin.BRASS, HORIZONTAL_ALIGNMENT_LEFT)
+	content_detail_body_label = _add_label(module_group, "LongTermContentDetailBody", Rect2(205, 641, 214, 42), "", 15, StationSkin.MUTED, HORIZONTAL_ALIGNMENT_RIGHT)
+	content_detail_meta_label = _add_label(module_group, "LongTermContentDetailMeta", Rect2(476, 182, 534, 44), "", 17, Desk.LIGHT, HORIZONTAL_ALIGNMENT_RIGHT)
+	content_list_header_label = _add_label(module_group, "LongTermContentListHeader", Rect2(36, 641, 376, 42), "档案条目", 14, StationSkin.JADE, HORIZONTAL_ALIGNMENT_LEFT)
 	module_title_label = content_detail_title_label
 	module_body_label = content_detail_body_label
 	module_state_label = content_detail_meta_label
@@ -695,30 +833,32 @@ func _build_module_group() -> void:
 
 	content_list_scroll = ScrollContainer.new()
 	content_list_scroll.name = "LongTermContentListScroll"
-	content_list_scroll.position = LongTermLayoutContractScript.CONTENT_CARDS.position
-	content_list_scroll.size = LongTermLayoutContractScript.CONTENT_CARDS.size
+	content_list_scroll.position = RECORD_LIST.position
+	content_list_scroll.size = RECORD_LIST.size
 	content_list_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	content_list_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
-	content_list_scroll.follow_focus = true
+	# Scroll once from the row's local offset. Automatic follow plus an
+	# immediate ensure_control_visible can apply the same jump twice.
+	content_list_scroll.follow_focus = false
 	module_group.add_child(content_list_scroll)
 	card_grid_container = VBoxContainer.new()
 	card_grid_container.name = "LongTermCardGrid"
-	card_grid_container.custom_minimum_size = Vector2(LongTermLayoutContractScript.CONTENT_CARDS.size.x - 18.0, 0)
-	card_grid_container.add_theme_constant_override("separation", 4)
+	card_grid_container.custom_minimum_size = Vector2(RECORD_LIST.size.x - 18.0, 0)
+	card_grid_container.add_theme_constant_override("separation", 6)
 	content_list_scroll.add_child(card_grid_container)
 	content_action_button = Button.new()
 	content_action_button.name = "LongTermContentAction"
-	content_action_button.position = LongTermLayoutContractScript.CONTENT_ACTION.position
-	content_action_button.size = LongTermLayoutContractScript.CONTENT_ACTION.size
+	content_action_button.position = RECORD_ACTION.position
+	content_action_button.size = RECORD_ACTION.size
 	content_action_button.focus_mode = Control.FOCUS_ALL
 	content_action_button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	content_action_button.pressed.connect(_on_content_action_pressed)
 	module_group.add_child(content_action_button)
-	_apply_generic_button_surface(content_action_button, &"secondary", &"normal", 12)
+	_apply_generic_button_surface(content_action_button, &"action", &"selected", 18)
 	goal_tier_actions = HBoxContainer.new()
 	goal_tier_actions.name = "GoalTierActions"
-	goal_tier_actions.position = Vector2(LongTermLayoutContractScript.CONTENT_RECORD_FACTS.position.x, LongTermLayoutContractScript.CONTENT_ACTION.position.y)
-	goal_tier_actions.size = Vector2(LongTermLayoutContractScript.CONTENT_RECORD_FACTS.size.x, LongTermLayoutContractScript.CONTENT_ACTION.size.y)
+	goal_tier_actions.position = Vector2(RECORD_PAGE.position.x + 26, RECORD_ACTION.position.y)
+	goal_tier_actions.size = Vector2(RECORD_PAGE.size.x - 52, RECORD_ACTION.size.y)
 	goal_tier_actions.add_theme_constant_override("separation", 6)
 	module_group.add_child(goal_tier_actions)
 	goal_tier_actions.hide()
@@ -729,10 +869,14 @@ func _build_module_group() -> void:
 
 
 func _build_profile_column() -> void:
-	var plate := StationSkin.add_plate(self, "LongTermProfileFrame", LongTermLayoutContractScript.PROFILE_FRAME, StationSkin.RAIL)
-	StationSkin.add_trim(plate, &"fascia", StationSkin.BRASS, Rect2(19, 65, 220, 14))
-	StationSkin.add_trim(plate, &"fascia", StationSkin.JADE, Rect2(19, 303, 220, 14))
-	_add_label(self, "LongTermProfileHeading", LongTermLayoutContractScript.PROFILE_HEADER, "角色档案", 23, Color(0.96, 0.75, 0.34), HORIZONTAL_ALIGNMENT_CENTER)
+	displayed_weapon = StationCharacterFrames.equipped_weapon(current_app_snapshot)
+	var plate := _add_texture(self, "LongTermProfileFrame", Rect2(1058, 166, 204, 386), StationSkin.RAIL, false)
+	profile_sidebar_frame = plate
+	plate.stretch_mode = TextureRect.STRETCH_SCALE
+	var rim := StationSkin.add_plate(plate, "ArchiveBrass", Rect2(Vector2.ZERO, plate.size), LEDGER)
+	rim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	var portrait_back := _add_texture(plate, "ArchivePortraitNiche", Rect2(13, 14, 178, 180), preload("res://assets/ui/outfitter/workshop.webp"), false)
+	portrait_back.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
 	character_frames.clear()
 	character_clip_descriptors.clear()
 	character_clip_frames.clear()
@@ -748,25 +892,50 @@ func _build_profile_column() -> void:
 		character_clip_descriptors.get(&"idle", {}) as Dictionary,
 		0
 	)
-	character_texture = _add_texture(self, "LongTermPlayerSprite", LongTermLayoutContractScript.PROFILE_CHARACTER, initial, true)
-	profile_role_label = _add_label(self, "LongTermProfileRole", LongTermLayoutContractScript.PROFILE_ROLE, "回收员", 18, Color(0.95, 0.83, 0.57), HORIZONTAL_ALIGNMENT_CENTER)
-	profile_level_label = _add_label(self, "LongTermProfileLevel", LongTermLayoutContractScript.PROFILE_LEVEL, "等级 --", 23, Color(0.97, 0.74, 0.30), HORIZONTAL_ALIGNMENT_CENTER, &"readable")
-	_add_label(self, "LongTermProfileExpLabel", LongTermLayoutContractScript.PROFILE_EXP_LABEL, "累计经验", 14, Color(0.78, 0.68, 0.51), HORIZONTAL_ALIGNMENT_LEFT, &"readable")
-	profile_exp_value_label = _add_label(self, "LongTermProfileExpValue", LongTermLayoutContractScript.PROFILE_EXP_VALUE, "0", 14, Color(0.88, 0.81, 0.66), HORIZONTAL_ALIGNMENT_RIGHT, &"readable")
-	profile_exp_progress_label = _add_label(self, "LongTermProfileExpProgress", LongTermLayoutContractScript.PROFILE_EXP_PROGRESS, "", 13, Color(0.48, 0.88, 0.81), HORIZONTAL_ALIGNMENT_RIGHT, &"readable")
+	character_texture = _add_texture(self, "LongTermPlayerSprite", Rect2(1071, 180, 178, 180), initial, true)
+	profile_role_label = _add_label(self, "LongTermProfileRole", Rect2(1066, 366, 188, 32), "回收员", 18, Desk.LIGHT, HORIZONTAL_ALIGNMENT_CENTER)
+	profile_level_label = _add_label(self, "LongTermProfileLevel", Rect2(1066, 399, 188, 40), "等级 --", 22, Color("#ffda84"), HORIZONTAL_ALIGNMENT_CENTER)
+	profile_exp_caption_label = _add_label(self, "LongTermProfileExpLabel", Rect2(1074, 448, 94, 32), "累计经验", 16, Desk.LIGHT, HORIZONTAL_ALIGNMENT_LEFT)
+	profile_exp_value_label = _add_label(self, "LongTermProfileExpValue", Rect2(1168, 448, 78, 32), "0", 17, Desk.LIGHT, HORIZONTAL_ALIGNMENT_RIGHT)
+	profile_progress = ProgressBar.new()
+	profile_progress.name = "QualificationProgress"
+	profile_progress.position = Vector2(1074, 487)
+	profile_progress.size = Vector2(172, 11)
+	profile_progress.show_percentage = false
+	profile_progress.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	for part in ["background", "fill"]:
+		var box := StyleBoxFlat.new()
+		box.bg_color = Color("#193034") if part == "background" else Color("#70d8ba")
+		box.border_color = Color("#715132") if part == "background" else Color("#2b6553")
+		box.set_border_width_all(1)
+		profile_progress.add_theme_stylebox_override(part, box)
+	add_child(profile_progress)
+	profile_exp_progress_label = _add_label(self, "LongTermProfileExpProgress", Rect2(1066, 506, 188, 32), "", 15, Color("#a2e4d3"), HORIZONTAL_ALIGNMENT_CENTER)
 	profile_stat_labels.clear()
+	var portrait_rect := RECORD_LIST.grow(-2.0)
+	profile_summary_frame = _add_texture(module_group, "ProfilePortrait", portrait_rect, preload("res://assets/ui/outfitter/workshop.webp"), false)
+	profile_summary_frame.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	profile_summary_frame.hide()
+	profile_summary_actor = _add_texture(profile_summary_frame, "Graytail", Rect2(Vector2(19, 26), portrait_rect.size - Vector2(38, 47)), initial, true)
+	if PlatformView.available():
+		archive_portrait = PlatformView.new()
+		archive_portrait.name = "ArchiveStudio"
+		add_child(archive_portrait)
+		archive_portrait.prepare(&"record", Vector2i(522, 532))
+		archive_portrait.fit_character(character_texture, displayed_weapon, reduced_motion)
+		character_texture.stretch_mode = TextureRect.STRETCH_SCALE
+		portrait_back.hide()
+		profile_summary_actor.hide()
+		profile_summary_frame.texture = archive_portrait.get_texture()
+		profile_summary_frame.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
 	var stat_names := ["探索", "撤离率", "档案", "长期金币"]
 	for index in range(stat_names.size()):
-		var rect := Rect2(
-			LongTermLayoutContractScript.PROFILE_STAT_ORIGIN + Vector2(0, index * (LongTermLayoutContractScript.PROFILE_STAT_SIZE.y + LongTermLayoutContractScript.PROFILE_STAT_GAP)),
-			LongTermLayoutContractScript.PROFILE_STAT_SIZE
-		)
+		var rect := Rect2(1074, 556 + index * 33, 172, 32)
 		profile_stat_labels.append(_add_label(self, "LongTermProfileStat_%d" % index, rect, "%s  0" % stat_names[index], 15, Color(0.91, 0.80, 0.58), HORIZONTAL_ALIGNMENT_LEFT, &"readable"))
-	_add_image_button(self, "LongTermAppearanceButton", LongTermLayoutContractScript.PROFILE_APPEARANCE, "查看收藏档案", &"nav", _request_appearance_settings, 16)
 
 
 func _build_archive_lever() -> void:
-	lever_button = _add_image_button(self, "LongTermArchiveLever", Rect2(12, 652, 142, 44), "收起档案", &"nav", func() -> void: set_archive_collapsed(not archive_collapsed), 14)
+	lever_button = _add_image_button(self, "LongTermArchiveLever", Rect2(1058, 646, 204, 56), "收起档案", &"nav", func() -> void: set_archive_collapsed(not archive_collapsed), 18)
 	_update_lever()
 
 
@@ -782,27 +951,21 @@ func _run_switch_sequence() -> void:
 			module_tween.kill()
 		module_tween = create_tween()
 		module_tween.set_parallel(true).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
-		module_tween.tween_property(module_group, "modulate:a", 0.0, 0.24)
-		module_tween.tween_property(module_group, "scale", Vector2(0.96, 0.96), 0.24)
-		await get_tree().create_timer(0.24).timeout
+		# Keep the ledger in place, especially when progressing from a tab to
+		# its first row. A fully transparent pause left old buttons active.
+		module_tween.tween_property(module_group, "modulate:a", 0.82, 0.055)
+		await module_tween.finished
 		if not _switch_sequence_is_current(generation):
 			return
-		module_group.modulate.a = 0.0
-		module_group.scale = Vector2(0.96, 0.96)
 		transition_state = STATE_CLOSED
-		await get_tree().create_timer(0.10).timeout
-		if not _switch_sequence_is_current(generation):
-			return
+		_settle_content_feedback()
 		transition_state = STATE_SWITCHING
 		_apply_module_content(requested_module_id)
-		module_group.modulate.a = 0.0
-		module_group.scale = Vector2(0.96, 0.96)
 		transition_state = STATE_OPENING
 		module_tween = create_tween()
-		module_tween.set_parallel(true).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-		module_tween.tween_property(module_group, "modulate:a", 1.0, 0.34)
-		module_tween.tween_property(module_group, "scale", Vector2.ONE, 0.34)
-		await get_tree().create_timer(0.34).timeout
+		module_tween.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+		module_tween.tween_property(module_group, "modulate:a", 1.0, 0.14)
+		await module_tween.finished
 		if not _switch_sequence_is_current(generation):
 			return
 		module_group.modulate = Color.WHITE
@@ -832,12 +995,18 @@ func _apply_module_immediately(module_id: StringName) -> void:
 func _apply_module_content(module_id: StringName) -> void:
 	displayed_module_id = _normalize_module_id(module_id)
 	selected_module_id = displayed_module_id
-	current_model = LongTermModelScript.build_from_snapshot(displayed_module_id, current_app_snapshot, &"app_shell_snapshot")
+	# A single snapshot projects all record groups. Switching tabs only
+	# changes the selected module and the visible group.
+	if not current_model.has("m7_cards_by_group"):
+		current_model = LongTermModelScript.build_from_snapshot(displayed_module_id, current_app_snapshot, &"app_shell_snapshot")
+	elif current_model.get("selected_module_id") != displayed_module_id:
+		current_model["selected_module_id"] = displayed_module_id
+		current_model["current_module"] = LongTermTabModelScript.find_module(current_model.get("modules", []), displayed_module_id)
 	furniture_texture.position = LongTermLayoutContractScript.furniture_rect(displayed_module_id).position
 	furniture_texture.size = LongTermLayoutContractScript.furniture_rect(displayed_module_id).size
 	furniture_texture.texture = Art23LongTermAssetContractScript.furniture_texture(displayed_module_id)
 	_rebuild_secondary_buttons()
-	_refresh_content()
+	_refresh_content(not restoring_navigation)
 	_refresh_module_buttons()
 
 
@@ -849,28 +1018,16 @@ func _rebuild_secondary_buttons() -> void:
 		child.queue_free()
 	var groups := _secondary_groups(displayed_module_id)
 	var gap := float(secondary_row.get_theme_constant("separation"))
-	var fitted_width := LongTermLayoutContractScript.SECONDARY_ROW_MIN.x
-	if not groups.is_empty():
-		fitted_width = floorf(
-			(
-				LongTermLayoutContractScript.SECONDARY_SCROLL.size.x
-				- gap * maxf(0.0, groups.size() - 1.0)
-			) / float(groups.size())
-		)
-		fitted_width = clampf(
-			fitted_width,
-			84.0,
-			LongTermLayoutContractScript.SECONDARY_ROW_MIN.x
-		)
+	var available_width := RECORD_LIST.size.x if groups.size() <= 3 else secondary_scroll.size.x
+	var fitted_width := minf(188.0, floorf((available_width - gap * (groups.size() - 1)) / maxi(1, groups.size())))
 	for group: Dictionary in groups:
 		var group_id := StringName(group.get("group_id", group.get("id", &"")))
 		var button := Button.new()
 		button.name = "LongTermSecondary_%s_%s" % [String(displayed_module_id), String(group_id)]
 		button.text = String(group.get("title", group_id))
-		button.custom_minimum_size = Vector2(
-			fitted_width,
-			LongTermLayoutContractScript.SECONDARY_ROW_MIN.y
-		)
+		button.custom_minimum_size = Vector2(fitted_width, 44)
+		button.size = button.custom_minimum_size
+		button.set_meta("category_title", button.text)
 		button.clip_text = true
 		button.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 		button.toggle_mode = true
@@ -884,52 +1041,91 @@ func _rebuild_secondary_buttons() -> void:
 	_wire_long_term_secondary_focus()
 
 
-func _refresh_content() -> void:
+func _refresh_content(reveal_selected := false) -> void:
 	if content_detail_title_label == null:
 		return
 	var group := _selected_group()
 	var group_id := StringName(group.get("group_id", group.get("id", &"")))
-	var module_label := String(MODULE_LABELS.get(displayed_module_id, displayed_module_id))
+	var workspace_title := String(group.get("title", "档案"))
 	var group_key := "%s/%s" % [String(displayed_module_id), String(group_id)]
+	var keep_focus: bool = (
+		is_inside_tree() and current_workspace.get("group_key") == group_key
+		and (_focus_is_inside(content_list_scroll) or content_action_button.has_focus() or _focus_is_inside(goal_tier_actions))
+	)
 	current_workspace = LongTermModuleProjectionScript.build(
 		displayed_module_id,
 		group,
 		current_model,
 		String(PAGE_COPY.get(group_key, "当前档案只读展示。"))
 	)
-	content_detail_title_label.text = "%s · %s" % [module_label, String(group.get("title", "档案"))]
-	content_detail_body_label.text = str(current_workspace.get("summary", "当前档案只读展示。"))
+	content_detail_title_label.text = workspace_title
 	current_record_count = int(current_workspace.get("record_count", 0))
-	var workspace_kind := StringName(current_workspace.get("kind", &""))
-	if workspace_kind == &"research_unlock_tree":
-		var completed_count := 0
-		for raw_card in current_workspace.get("records", []):
-			if raw_card is Dictionary and str((raw_card as Dictionary).get("state", "")) == "已完成":
-				completed_count += 1
-		content_detail_meta_label.text = "节点 %d · 已完成 %d" % [current_record_count, completed_count]
-	elif workspace_kind == &"talent_unlock_tree":
-		var tree_contract: Dictionary = current_workspace.get("tree_contract", {})
-		var unlocked_count := 0
-		for raw_card in current_workspace.get("records", []):
-			if raw_card is Dictionary and bool((raw_card as Dictionary).get("unlocked", false)):
-				unlocked_count += 1
-		content_detail_meta_label.text = "可用 %d 点 · 已解锁 %d / %d" % [
-			int(tree_contract.get("points_available", 0)),
-			unlocked_count,
-			current_record_count,
-		]
-	else:
-		content_detail_meta_label.text = "记录 %d" % current_record_count
 	content_list_header_label.text = str(current_workspace.get("list_label", "档案条目"))
-	content_detail_header_label.text = str(current_workspace.get("detail_label", "档案详情"))
+	content_list_header_label.hide()
+	var completed := 0
+	var available := 0
+	var meta: Dictionary = current_model.get("meta_progress_summary", {})
+	for card: Dictionary in current_workspace.records:
+		if card.has("tier_actions"):
+			completed += meta.get("achievement_states", {}).get(card.id, {}).get("claimed_tiers", []).size()
+		elif card.state in ["已完成", "已领取", "已解锁"]:
+			completed += 1
+		if _action_blocker(card).is_empty():
+			available += _action_count(card)
+	match group_key:
+		"talent/tree":
+			content_detail_meta_label.text = "已解锁 %d / %d    可解锁 %d" % [completed, current_record_count, available]
+		"research/unlock_interface", "research/research_entry":
+			var crafting: bool = current_model.get("meta_progress_summary", {}).get("ruleset_id") == "z2"
+			content_detail_meta_label.text = "共 %d 项    %s %d" % [current_record_count, "可合成" if crafting else "可研究", available]
+		"task_archive/task":
+			content_detail_meta_label.text = "已领取 %d / %d    可领取 %d" % [completed, current_record_count, available]
+		"task_archive/achievement":
+			content_detail_meta_label.text = "已领 %d 份    可领 %d 份" % [completed, available]
+		"task_archive/commission_record":
+			content_detail_meta_label.text = "已完成 %d / %d" % [completed, current_record_count]
+		_:
+			content_detail_meta_label.text = "记录 %d" % current_record_count
+	var profile_summary := &"profile" in entry_modules and group_key == "profile/qualification_level"
+	profile_summary_frame.visible = profile_summary
+	content_list_scroll.visible = not profile_summary and current_record_count > 0
+	content_record_state_label.visible = not profile_summary
+	profile_sidebar_frame.size.y = 536 if displayed_module_id == &"profile" else 386
+	for stat in profile_stat_labels:
+		stat.visible = displayed_module_id == &"profile" and not profile_summary
+	_layout_archive_records(current_record_count == 0)
 	_rebuild_content_cards(group)
+	for item in [profile_sidebar_frame, character_texture, profile_role_label, profile_level_label, profile_exp_caption_label, profile_exp_value_label, profile_exp_progress_label, profile_progress]:
+		item.visible = not profile_summary
+	if profile_summary:
+		if archive_portrait == null:
+			profile_summary_actor.texture = character_texture.texture
+			profile_summary_actor.flip_h = character_texture.flip_h
+		content_detail_meta_label.hide()
+		content_detail_title_label.text = "当前出勤装束"
+		content_detail_title_label.size.x = 340
+		var progress: Dictionary = current_model.get("profile_runtime_panel", {})
+		content_record_body_label.text = "探索 %s 次　撤离率 %d%%\n历史战绩 %s 条　金币 %s" % [
+			_format_number(int(progress.get("run_count", 0))),
+			int(progress.get("extract_rate_percent", 0)),
+			_format_number(int(progress.get("history_record_count", 0))),
+			_format_number(int(progress.get("long_term_gold", progress.get("gold", 0)))),
+		]
 	_refresh_secondary_buttons()
 	_refresh_ui_scaled_copy()
-	call_deferred(
-		"_restore_content_scroll",
-		group_key,
-		int(content_scroll_by_group.get(group_key, 0))
-	)
+	_restore_content_scroll(group_key, reveal_selected, keep_focus)
+
+
+func _layout_archive_records(empty: bool) -> void:
+	var sheet := Rect2(36, 238, 986, 168) if empty else RECORD_PAGE
+	record_sheet.position = sheet.position
+	record_sheet.size = sheet.size
+	content_panel_texture.size.y = 258 if empty else ARCHIVE_PANEL.size.y
+	content_list_scroll.mouse_filter = Control.MOUSE_FILTER_IGNORE if empty else Control.MOUSE_FILTER_STOP
+	content_detail_meta_label.visible = not empty and secondary_button_order.size() <= 3
+	content_detail_title_label.visible = not empty
+	content_detail_title_label.size.x = 165
+	content_detail_body_label.visible = not empty
 
 
 func _rebuild_content_cards(group: Dictionary) -> void:
@@ -947,15 +1143,16 @@ func _rebuild_content_cards(group: Dictionary) -> void:
 			break
 	for index in range(current_content_cards.size()):
 		var card: Dictionary = current_content_cards[index]
+		if bool(card.get("empty_state", false)):
+			continue
 		var button := LongTermContentCardViewScript.new() as Button
 		button.name = "LongTermCard_%s_%d" % [String(get_selected_secondary_id()), index]
 		button.call("setup", card, LOCKED_MODULES.has(displayed_module_id), index == selected_content_card_index)
 		button.set_meta("card_index", index)
 		button.pressed.connect(Callable(self, "_set_long_term_card_selected").bind(index))
 		button.focus_entered.connect(Callable(self, "_preview_long_term_card").bind(index))
-		button.mouse_entered.connect(Callable(self, "_preview_long_term_card").bind(index))
+		button.gui_input.connect(_on_record_pointer.bind(index))
 		_apply_card_surface(button, &"locked" if LOCKED_MODULES.has(displayed_module_id) else (&"selected" if index == selected_content_card_index else &"normal"))
-		button.call("set_ui_scale_factor", ui_scale_factor)
 		card_grid_container.add_child(button)
 		long_term_card_buttons.append(button)
 	if not current_content_cards.is_empty():
@@ -978,15 +1175,88 @@ func _cards_for_group(group: Dictionary) -> Array[Dictionary]:
 	var cards: Array[Dictionary] = []
 	for raw_card in current_workspace.get("display_cards", []):
 		if raw_card is Dictionary:
-			cards.append((raw_card as Dictionary).duplicate(true))
+			cards.append(raw_card)
 	return _attach_content_visual_keys(cards, real_key)
 
 
+func _action_count(card: Dictionary) -> int:
+	if card.has("action"):
+		return 1
+	var count := 0
+	for tier: Dictionary in card.get("tier_actions", []):
+		if tier.enabled:
+			count += 1
+	return count
+
+
+# The catalogue includes reserved materials. Match the lobby's actual input
+# restrictions on the presentation copy, leaving the model and requests intact.
+func _action_blocker(card: Dictionary) -> String:
+	if _action_count(card) == 0:
+		return ""
+	var meta: Dictionary = current_model.get("meta_progress_summary", {})
+	if meta.get("write_blocked", false):
+		return "档案只读"
+	var action: StringName = card.get("action", {}).get("action", &"")
+	if action not in [&"complete_research", &"unlock_talent"] or not Z2Rules.applies_to(meta):
+		return ""
+	if not meta.get("admission", {}).is_empty() and card.id != Z2Talents.TALENT_FLAG_MARKING:
+		return "探索中"
+	if action == &"complete_research":
+		if not meta.get("tutorial_completed", false) or int(meta.get("profile_level", 0)) < 1:
+			return "待教学"
+		if not meta.get("reserved_warehouse_items", []).is_empty():
+			var material: String = M7ContentCatalogScript.research_definition(card.id, meta).get("material_item_id", "")
+			for item: Dictionary in meta.get("warehouse_items", []):
+				if item.item_id == material:
+					return ""
+			for item: Dictionary in meta.reserved_warehouse_items:
+				if item.item_id == material:
+					return "材料占用"
+	return ""
+
+
 func _attach_content_visual_keys(cards: Array[Dictionary], group_key: String) -> Array[Dictionary]:
+	var meta: Dictionary = current_model.get("meta_progress_summary", {})
+	var kind := group_key.get_slice("/", 1)
+	var definitions := {}
+	var source := "research_catalog" if group_key.begins_with("research/") else kind + "_definitions"
+	for record: Dictionary in meta.get(source, []):
+		definitions[record.id] = record
 	var result: Array[Dictionary] = []
 	for raw_card in cards:
 		var card := raw_card.duplicate(true)
+		var blocked := _action_blocker(card)
+		if not blocked.is_empty():
+			card["state"] = blocked
+			card.erase("action")
+			for tier: Dictionary in card.get("tier_actions", []):
+				if tier.enabled:
+					tier.enabled = false
+					tier.label = "第%d档 · 待领" % int(tier.tier)
 		card["visual_key"] = &"art25.long_term.unknown" if card.get("known", true) == false else Art25ContentAssetContractScript.long_term_visual_key(group_key, card)
+		if group_key in ["task_archive/task", "task_archive/achievement"]:
+			card["goal"] = definitions.get(card.id, {})
+			card["goal_state"] = meta.get(kind + "_states", {}).get(card.id, {})
+		elif group_key.begins_with("research/") and definitions.has(card.id):
+			card["recipe"] = definitions[card.id]
+			card["product"] = M7ContentCatalogScript.item_definition(str(card.recipe.get("unlock_item_id", "")), meta)
+			if group_key == "research/research_entry" and card.recipe.get("repeatable", false) and not card.product.is_empty():
+				card["title"] = card.product.display_name
+				card["product_view"] = true
+		elif group_key == "profile/statistics":
+			var outcome := StringName({
+				"profile_stat_extract_count": "success",
+				"profile_stat_fail_count": "failure",
+				"profile_stat_abandon_count": "abandon",
+			}.get(card.id, ""))
+			if not outcome.is_empty():
+				for record: Dictionary in current_model.get("m7_cards_by_group", {}).get("profile/history", []):
+					if record.get("result_state") == outcome:
+						card["latest_record"] = record
+						break
+		elif group_key == "talent/tree" and card.has("action") and card.effect_kind == &"opening_effect_batch_unlock":
+			card["action_label"] = "解锁选择资格 · %d 点" % int(card.cost)
 		var presentation_kind := StringName(card.get("presentation_kind", &""))
 		card["tree_view"] = (
 			(group_key == "research/unlock_interface" and presentation_kind == &"research_unlock_node")
@@ -1009,19 +1279,24 @@ func _refresh_profile() -> void:
 	if profile_level_label == null:
 		return
 	var runtime: Dictionary = current_model.get("profile_runtime_panel", {})
-	profile_level_label.text = "等级 %02d" % maxi(0, int(runtime.get("profile_level", 1)))
+	var meta: Dictionary = current_model.get("meta_progress_summary", {})
+	wallet.visible = meta.has("gold") or meta.has("talent_points")
+	gold_label.text = "金币  " + _format_number(int(meta.gold)) if meta.has("gold") else "金币  —"
+	talent_points_label.text = "天赋点  " + _format_number(int(meta.talent_points)) if meta.has("talent_points") else "天赋点  —"
+	profile_level_label.text = "等级 %d" % maxi(0, int(runtime.get("profile_level", 1)))
 	var titles := runtime.get("titles", []) as Array
 	profile_role_label.text = str(runtime.get("current_title", titles[titles.size() - 1] if not titles.is_empty() else "回收员"))
 	profile_exp_value_label.text = str(maxi(0, int(runtime.get("profile_exp", 0))))
 	var next_level_exp := int(runtime.get("next_level_exp", -1))
-	profile_exp_progress_label.text = (
-		"距 Lv.%d 还差 %d XP" % [int(runtime.get("profile_level", 1)) + 1, int(runtime.get("exp_to_next_level", 0))]
-		if next_level_exp >= 0
-		else "已达等级上限"
-	)
-	if int(runtime.get("profile_level", 1)) == 0:
-		profile_exp_progress_label.text = "完成教学到达 Lv.1"
-	profile_exp_value_label.tooltip_text = profile_exp_progress_label.text
+	var level := int(runtime.get("profile_level", 1))
+	var threshold := M7ContentCatalogScript.profile_exp_for_level(level, meta)
+	var remaining := int(runtime.get("exp_to_next_level", 0))
+	profile_progress.max_value = maxi(1, next_level_exp - threshold)
+	profile_progress.value = profile_progress.max_value - remaining
+	profile_exp_progress_label.text = "升级还需 %d 经验" % remaining if next_level_exp >= 0 else "已达等级上限"
+	if level == 0:
+		profile_progress.value = 0
+		profile_exp_progress_label.text = "完成教学升至 1 级"
 	var values := [
 		_format_number(int(runtime.get("run_count", 0))),
 		"%d%%" % int(runtime.get("extract_rate_percent", 0)),
@@ -1043,8 +1318,10 @@ func _refresh_module_buttons() -> void:
 			continue
 		button.button_pressed = module_id == selected_module_id
 		var has_red_dot := _module_has_red_dot(module_id, red_dots)
+		if has_red_dot and module_id in [&"task_archive", &"research", &"talent"]:
+			has_red_dot = not notification_route_for_module(module_id).is_empty()
 		button.text = "%s%s" % ["● " if has_red_dot else "", String(MODULE_LABELS.get(module_id, module_id))]
-		_apply_module_button_surface(button, module_id, button.button_pressed)
+		_apply_module_button_surface(button, button.button_pressed)
 
 
 func _refresh_secondary_buttons() -> void:
@@ -1055,12 +1332,26 @@ func _refresh_secondary_buttons() -> void:
 		if button == null:
 			continue
 		button.button_pressed = group_id == selected
-		_apply_generic_button_surface(button, &"secondary", &"selected" if button.button_pressed else &"normal", 14)
+		button.text = str(button.get_meta("category_title"))
+		if displayed_module_id == &"task_archive" and group_id in [&"task", &"achievement"]:
+			for card: Dictionary in current_model.get("m7_cards_by_group", {}).get("task_archive/" + str(group_id), []):
+				if _action_count(card) > 0 and _action_blocker(card).is_empty():
+					button.text += "·可领"
+					break
+		elif displayed_module_id == &"research" and current_model.get("meta_progress_summary", {}).get("ruleset_id") == "z2":
+			button.text = "合成配方" if group_id == &"unlock_interface" else "成品档案"
+		elif group_id == &"unique_display":
+			button.text = "藏品进度"
+		elif group_id == &"display_content":
+			button.text = "藏品明细"
+		_apply_generic_button_surface(button, &"secondary", &"selected" if button.button_pressed else &"normal", 17)
 	if secondary_buttons.has(selected):
 		secondary_scroll.ensure_control_visible(secondary_buttons[selected] as Control)
 
 
 func _on_module_tab_pressed(module_id: StringName) -> void:
+	if archive_collapsed:
+		set_archive_collapsed(false)
 	var notification := notification_route_for_module(module_id)
 	if not notification.is_empty():
 		open_notification(notification)
@@ -1108,22 +1399,22 @@ func _request_appearance_settings() -> void:
 func _update_lever() -> void:
 	if lever_button != null:
 		lever_button.text = "展开档案" if archive_collapsed else "收起档案"
+		_apply_scaled_button_font(lever_button)
+	if module_group != null:
+		module_group.focus_behavior_recursive = Control.FOCUS_BEHAVIOR_DISABLED if archive_collapsed else Control.FOCUS_BEHAVIOR_INHERITED
+		module_group.mouse_behavior_recursive = Control.MOUSE_BEHAVIOR_DISABLED if archive_collapsed else Control.MOUSE_BEHAVIOR_INHERITED
 
 
 func _content_transition_nodes() -> Array[CanvasItem]:
 	var nodes: Array[CanvasItem] = []
 	for node: CanvasItem in [
-		content_panel_texture,
 		content_detail_title_label,
 		content_detail_body_label,
 		content_detail_meta_label,
-		content_list_header_label,
-		content_detail_header_label,
-		content_record_title_label,
-		content_record_state_label,
-		content_record_body_label,
-		content_record_facts_label,
+		record_sheet,
 		content_list_scroll,
+		content_action_button,
+		goal_tier_actions,
 	]:
 		if node != null:
 			nodes.append(node)
@@ -1131,6 +1422,10 @@ func _content_transition_nodes() -> Array[CanvasItem]:
 
 
 func _update_character(delta: float) -> void:
+	if archive_portrait != null:
+		if character_texture.is_visible_in_tree() or profile_summary_frame.is_visible_in_tree():
+			archive_portrait.advance(delta)
+		return
 	if character_texture == null or character_frames.is_empty():
 		return
 	character_elapsed += delta
@@ -1172,7 +1467,7 @@ func _load_character_clip(clip_id: StringName) -> void:
 		clip_id
 	)
 	character_clip_descriptors[clip_id] = descriptor
-	character_clip_frames[clip_id] = CharacterPresentationCatalogScript.load_frames(descriptor, StationCharacterFrames.deploy_frame)
+	character_clip_frames[clip_id] = CharacterPresentationCatalogScript.load_frames(descriptor, StationCharacterFrames.deploy_frame.bind(displayed_weapon))
 
 
 func _apply_character_clip_pose(clip_id: StringName, step: int = 0) -> bool:
@@ -1186,6 +1481,9 @@ func _apply_character_clip_pose(clip_id: StringName, step: int = 0) -> bool:
 		return false
 	character_texture.texture = frame
 	character_texture.flip_h = bool(descriptor.get("flip_h", false))
+	if profile_summary_actor != null:
+		profile_summary_actor.texture = frame
+		profile_summary_actor.flip_h = character_texture.flip_h
 	return true
 
 
@@ -1212,6 +1510,8 @@ func _selected_group() -> Dictionary:
 
 func _normalize_module_id(module_id: StringName) -> StringName:
 	var canonical := &"task_archive" if module_id in [&"overview", &"goals", &"tasks"] else module_id
+	if not entry_modules.is_empty():
+		return canonical if canonical in entry_modules else entry_modules[0]
 	if canonical in MODULE_IDS:
 		return canonical
 	var model_default := LongTermTabModelScript.default_module_id()
@@ -1263,7 +1563,12 @@ func _first_action_notification(module_id: StringName, action_id: StringName) ->
 			var card := raw_card as Dictionary
 			var action_value: Variant = card.get("action", {})
 			var action: Dictionary = action_value as Dictionary if action_value is Dictionary else {}
-			if StringName(action.get("action", &"")) == action_id:
+			if action_id == &"claim_goal":
+				for tier: Dictionary in card.get("tier_actions", []):
+					if tier.get("enabled", false):
+						action = tier.action
+						break
+			if StringName(action.get("action", &"")) == action_id and _action_blocker(card).is_empty():
 				return {
 					"module_id": module_id,
 					"secondary_id": secondary_id,
@@ -1354,20 +1659,34 @@ func _restore_previous_page() -> bool:
 	return true
 
 
-func _restore_content_scroll(group_key: String, scroll_vertical: int) -> void:
-	if content_list_scroll == null:
+func _restore_content_scroll(group_key: String, reveal_selected: bool, keep_focus: bool) -> void:
+	if not is_inside_tree():
 		return
-	var current_group_key := "%s/%s" % [String(displayed_module_id), String(get_selected_secondary_id())]
-	if current_group_key != group_key:
+	# VBox lays out the rows before ScrollContainer updates its range. Earlier
+	# restoration clamps a deep selection to the length of the previous list.
+	await get_tree().process_frame
+	if content_list_scroll == null or current_workspace.get("group_key") != group_key:
 		return
-	content_list_scroll.scroll_vertical = maxi(0, scroll_vertical)
+	content_list_scroll.scroll_vertical = maxi(0, int(content_scroll_by_group.get(group_key, 0)))
+	if content_list_scroll.visible and not long_term_card_buttons.is_empty():
+		var row := long_term_card_buttons[selected_content_card_index]
+		if keep_focus and page_active and not archive_collapsed and row.is_visible_in_tree():
+			var focus := get_viewport().gui_get_focus_owner()
+			if focus == null or (focus is Button and focus.disabled):
+				row.grab_focus()
+		if reveal_selected or row.has_focus():
+			_reveal_notification_card(row)
+			_remember_current_scroll()
 	set_meta("last_scroll_restore_group", group_key)
 	set_meta("last_scroll_restore_value", content_list_scroll.scroll_vertical)
 
 
 func _reveal_notification_card(button: Button) -> void:
-	if is_instance_valid(button) and button.button_pressed and long_term_card_buttons.has(button):
-		content_list_scroll.ensure_control_visible(button)
+	if not is_instance_valid(button) or not button.button_pressed or not long_term_card_buttons.has(button):
+		return
+	var top := roundi(button.position.y)
+	var bottom := roundi(button.position.y + button.size.y - content_list_scroll.size.y)
+	content_list_scroll.scroll_vertical = clampi(content_list_scroll.scroll_vertical, maxi(0, bottom), top)
 
 
 func _restore_navigation_focus(state: Dictionary) -> void:
@@ -1411,15 +1730,19 @@ func _wire_long_term_secondary_focus() -> void:
 		button.focus_neighbor_right = button.get_path_to(secondary_button_order[(index + 1) % count])
 		if module_button != null:
 			button.focus_neighbor_top = button.get_path_to(module_button)
-		if not long_term_card_buttons.is_empty():
-			button.focus_neighbor_bottom = button.get_path_to(long_term_card_buttons[index % long_term_card_buttons.size()])
-	if module_button != null:
-		module_button.focus_neighbor_bottom = module_button.get_path_to(secondary_button_order[0])
+		if not long_term_card_buttons.is_empty() and content_list_scroll.visible:
+			button.focus_neighbor_bottom = button.get_path_to(long_term_card_buttons[selected_content_card_index])
+		else:
+			button.focus_neighbor_bottom = button.get_path_to(button)
+	var active := secondary_buttons.get(get_selected_secondary_id(), secondary_button_order[0]) as Button
+	for primary in tab_button_order:
+		primary.focus_neighbor_bottom = primary.get_path_to(active)
 
 
 func _wire_long_term_card_focus() -> void:
 	var count := long_term_card_buttons.size()
 	if count <= 0:
+		_wire_long_term_secondary_focus()
 		return
 	var tier_buttons: Array[Button] = []
 	if goal_tier_actions != null and goal_tier_actions.visible:
@@ -1463,21 +1786,33 @@ func _preview_long_term_card(card_index: int) -> void:
 	_select_long_term_card(card_index, false)
 
 
+func _on_record_pointer(event: InputEvent, index: int) -> void:
+	# Moving a list under a stationary pointer must not retarget a reward.
+	# Click or keyboard focus pins the record while crossing other rows.
+	if event is InputEventMouseMotion and event.button_mask == 0 and not _focus_is_inside(content_list_scroll):
+		if not content_action_button.has_focus() and not _focus_is_inside(goal_tier_actions):
+			_preview_long_term_card(index)
+
+
 func _select_long_term_card(card_index: int, grab_focus: bool) -> void:
-	if current_content_cards.is_empty():
+	if long_term_card_buttons.is_empty():
 		return
-	selected_content_card_index = clampi(card_index, 0, maxi(0, current_content_cards.size() - 1))
-	for button in long_term_card_buttons:
-		var selected := int(button.get_meta("card_index", -1)) == selected_content_card_index
-		button.button_pressed = selected
-		_apply_card_surface(button, &"locked" if LOCKED_MODULES.has(displayed_module_id) else (&"selected" if selected else &"normal"))
-		if selected and grab_focus:
-			button.grab_focus()
-		if selected and content_list_scroll != null:
-			content_list_scroll.ensure_control_visible(button)
-	var group_key := "%s/%s" % [String(displayed_module_id), String(get_selected_secondary_id())]
-	selected_content_card_id_by_group[group_key] = str(current_content_cards[selected_content_card_index].get("id", ""))
-	_refresh_selected_content_card(true)
+	var previous := selected_content_card_index
+	selected_content_card_index = clampi(card_index, 0, long_term_card_buttons.size() - 1)
+	var button := long_term_card_buttons[selected_content_card_index]
+	button.set_pressed_no_signal(true)
+	if previous != selected_content_card_index:
+		var old_button := long_term_card_buttons[previous]
+		old_button.set_pressed_no_signal(false)
+		_apply_card_surface(old_button, &"normal")
+		_apply_card_surface(button, &"selected")
+		var group_key := str(current_workspace.get("group_key", ""))
+		selected_content_card_id_by_group[group_key] = str(current_content_cards[selected_content_card_index].id)
+		_refresh_selected_content_card(true)
+	if grab_focus and button.is_visible_in_tree():
+		button.grab_focus()
+	if button.has_focus():
+		_reveal_notification_card(button)
 
 
 func _refresh_selected_content_card(_from_input: bool) -> void:
@@ -1495,17 +1830,13 @@ func _refresh_selected_content_card(_from_input: bool) -> void:
 		content_record_facts_label.text = ""
 		return
 	var card: Dictionary = current_content_cards[clampi(selected_content_card_index, 0, current_content_cards.size() - 1)]
-	content_record_title_label.text = str(card.get("title", "档案条目"))
-	content_record_state_label.text = str(card.get("state", "已登记"))
-	content_record_body_label.text = str(card.get("description", "当前条目没有补充说明。"))
-	var fact_lines: Array[String] = []
-	for fact in card.get("facts", []):
-		var text_value := str(fact).strip_edges()
-		if text_value != "":
-			fact_lines.append("• %s" % text_value)
-	content_record_facts_label.text = "\n".join(fact_lines)
+	record_sheet.present(card, current_workspace, current_model.get("meta_progress_summary", {}))
 	var action: Dictionary = card.get("action", {})
 	content_action_button.visible = not bool(card.get("empty_state", false)) and not action.is_empty() and not LOCKED_MODULES.has(displayed_module_id)
+	content_detail_title_label.text = "第 %d / %d 项" % [selected_content_card_index + 1, current_record_count]
+	var actionable := _action_count(card) > 0 and pending_meta_action.is_empty()
+	content_detail_body_label.text = "→ 操作   回车确认" if actionable else ("滚轮或 ↑↓ 翻阅" if current_record_count > 6 else "↑↓ 选择")
+	content_detail_body_label.visible = current_record_count > 1
 	content_action_button.disabled = action.is_empty() or not pending_meta_action.is_empty()
 	content_action_button.text = "正在确认…" if not action.is_empty() and not pending_meta_action.is_empty() else str(card.get("action_label", "确认"))
 	for tier: Dictionary in card.get("tier_actions", []):
@@ -1516,14 +1847,21 @@ func _refresh_selected_content_card(_from_input: bool) -> void:
 		button.disabled = not bool(tier.enabled) or not pending_meta_action.is_empty()
 		button.pressed.connect(_on_goal_tier_pressed.bind(tier.action, button))
 		goal_tier_actions.add_child(button)
-		_apply_generic_button_surface(button, &"secondary", &"normal", 12)
+		_apply_generic_button_surface(button, &"action", &"normal" if button.disabled else &"selected", 16)
+		button.focus_mode = Control.FOCUS_NONE if button.disabled else Control.FOCUS_ALL
+		button.mouse_default_cursor_shape = Control.CURSOR_ARROW if button.disabled else Control.CURSOR_POINTING_HAND
 		button.resized.connect(_apply_scaled_button_font.bind(button))
 		goal_tier_actions.show()
+	for label in record_sheet.get_children():
+		_apply_scaled_label_font(label)
+	_apply_scaled_label_font(content_detail_title_label)
+	_apply_scaled_label_font(content_detail_body_label)
+	_apply_scaled_button_font(content_action_button)
 	_wire_long_term_card_focus()
 
 
 func _on_content_action_pressed() -> void:
-	if current_content_cards.is_empty() or content_action_button.disabled or not pending_meta_action.is_empty():
+	if current_content_cards.is_empty() or content_action_button.disabled or not pending_meta_action.is_empty() or requested_module_id != displayed_module_id:
 		return
 	var card: Dictionary = current_content_cards[clampi(selected_content_card_index, 0, current_content_cards.size() - 1)]
 	var action: Dictionary = card.get("action", {})
@@ -1539,7 +1877,7 @@ func _on_content_action_pressed() -> void:
 
 
 func _on_goal_tier_pressed(action: Dictionary, button: Button) -> void:
-	if button.disabled or not pending_meta_action.is_empty():
+	if button.disabled or not pending_meta_action.is_empty() or requested_module_id != displayed_module_id:
 		return
 	var request := _prepare_meta_action(action)
 	pending_meta_action = _meta_request_identity(request)
@@ -1586,34 +1924,52 @@ func _meta_envelope_matches(envelope: Dictionary, expected: Dictionary) -> bool:
 	)
 
 
+func _result_belongs_to_selection(envelope: Dictionary) -> bool:
+	if current_content_cards.is_empty():
+		return false
+	var id := str(current_content_cards[selected_content_card_index].id)
+	var target := str(envelope.get("target_id", ""))
+	if StringName(envelope.get("action", &"")) == &"claim_goal":
+		return displayed_module_id == &"task_archive" and target.begins_with("%s:%s:" % [get_selected_secondary_id(), id])
+	return target == id
+
+
 func _meta_result_player_message(envelope: Dictionary) -> String:
 	var result_value: Variant = envelope.get("result", {})
 	var result: Dictionary = result_value as Dictionary if result_value is Dictionary else {}
 	var status := StringName(envelope.get("status", result.get("status", &"unknown")))
 	if bool(envelope.get("ok", result.get("ok", false))):
 		match status:
-			&"claimed": return "奖励已领取"
+			&"claimed":
+				if goal_tier_actions.visible:
+					return "第%d档奖励已领取" % int(result.get("tier", str(envelope.target_id).get_slice(":", 2)))
+				return "奖励已领取"
 			&"completed": return "研究完成，相关内容已经开放。"
-			&"crafted": return "研究合成完成，成品已送入仓库。"
+			&"crafted":
+				var item := str(result.get("crafted_item", {}).get("display_name", "成品"))
+				return "%s已入库   消耗 %d 金币" % [item, int(result.gold_spent)] if result.has("gold_spent") else "成品已送入仓库。"
 			&"talent_unlocked":
 				if str(result.get("talent_id", "")) in ["z2_talent_29", "z2_talent_39"]:
-					return "已取得后续开局效果的选择资格，具体效果将在后续批次开放。"
-				return "天赋已解锁，将从之后确认出发的新一局生效。"
+					return "已获选择资格，具体效果尚未开放。"
+				return "已解锁   消耗 %d 天赋点" % int(result.cost) if result.has("cost") else "天赋已解锁，新一局生效。"
 			&"talent_already_unlocked": return "该天赋已经解锁，无需重复提交。"
 			&"duplicate_ignored": return "该项操作已经完成，无需重复提交。"
 		return "档案操作已完成。"
 	match status:
+		&"active_run_lobby_action_blocked": return "请先结算当前探索。"
+		&"tutorial_required": return "请先完成教学。"
+		&"profile_level_required": return "当前资历等级不足。"
 		&"not_claimable": return "当前尚未满足领取条件。"
 		&"unknown_goal": return "该任务档案暂不可用。"
 		&"unknown_research": return "该研究课题暂不可用。"
-		&"unknown_talent": return "该天赋节点不在当前权威目录中。"
+		&"unknown_talent": return "暂时无法查看这个天赋。"
 		&"prerequisite_missing":
 			return "请先解锁前置天赋。" if StringName(envelope.get("action", &"")) == &"unlock_talent" else "请先完成前置研究。"
 		&"insufficient_talent_points": return "天赋点不足，本次解锁未发生。"
 		&"insufficient_gold": return "金币不足，研究未开始。"
 		&"material_missing_or_configured": return "所需材料不足，或正在出勤配置中。"
 		&"write_blocked": return "当前档案不可写，本次操作未发生。"
-		&"save_failed": return "保存失败，本次变更已撤回。"
+		&"save_failed": return "保存失败，已撤回。可重试。"
 		&"request_id_conflict": return "操作校验未通过，本次变更未发生。"
 		&"meta_progress_adapter_missing": return "基地档案暂不可用。"
 	return "本次操作未完成，请稍后重试。"
@@ -1624,15 +1980,19 @@ func _show_claim_progress(result: Dictionary) -> void:
 		return
 	var feedback := PackedStringArray()
 	var reward: Dictionary = result.get("reward", {})
+	var gold := int(reward.get("gold", 0))
+	if gold > 0:
+		feedback.append("+%d 金币" % gold)
 	var experience := int(reward.get("exp", 0))
 	if experience > 0:
-		feedback.append("本次 +%d 资历经验" % experience)
+		feedback.append("+%d 资历经验" % experience)
 	for map_id in result.get("new_unlock_ids", []):
 		var map := M7ContentCatalogScript.map_definition_exact(str(map_id))
 		if not map.is_empty():
 			feedback.append("开放 %s" % str(map["display_name"]))
 	if not feedback.is_empty():
-		content_record_facts_label.text += "\n• " + " · ".join(feedback)
+		var gain := "本次领取   " + "   ".join(feedback)
+		content_record_facts_label.text = content_record_facts_label.text + "\n" + gain if goal_tier_actions.visible else gain
 		_apply_scaled_label_font(content_record_facts_label)
 
 
@@ -1666,9 +2026,9 @@ func _refresh_content_page_buttons(_page: int, _page_count: int) -> void:
 func _module_has_red_dot(module_id: StringName, red_dots: Dictionary) -> bool:
 	match module_id:
 		&"task_archive": return int(red_dots.get("claimable_rewards", 0)) > 0
-		&"codex": return int(red_dots.get("new_codex", 0)) > 0
 		&"research": return int(red_dots.get("research_available", 0)) > 0
 		&"talent": return int(red_dots.get("talent_available", 0)) > 0
+		&"codex": return int(red_dots.get("new_codex", 0)) > 0
 		&"profile": return int(red_dots.get("new_history", 0)) > 0
 		&"collection_appearance": return int(red_dots.get("collection_completed", 0)) > 0
 	return false
@@ -1698,11 +2058,14 @@ func _mark_current_module_viewed(module_id: StringName) -> void:
 		meta_action_requested.emit(request)
 
 
-func _grab_long_term_initial_focus() -> void:
+func _grab_long_term_initial_focus(entering := false) -> void:
 	if not page_active or not is_visible_in_tree():
 		return
 	var focus := get_viewport().gui_get_focus_owner()
-	if focus != null and is_ancestor_of(focus):
+	if not entering and focus != null and is_ancestor_of(focus):
+		return
+	if displayed_module_id == &"task_archive" and content_action_button.is_visible_in_tree() and not content_action_button.disabled:
+		_select_long_term_card(selected_content_card_index, true)
 		return
 	var selected := tab_buttons.get(selected_module_id, null) as Button
 	if selected != null:
@@ -1711,18 +2074,29 @@ func _grab_long_term_initial_focus() -> void:
 		tab_button_order[0].grab_focus()
 
 
-func _apply_module_button_surface(button: Button, module_id: StringName, selected: bool) -> void:
-	var base_state := &"selected" if selected else (&"locked" if LOCKED_MODULES.has(module_id) else &"normal")
-	StationSkin.style_button(button, &"normal", base_state)
-	_apply_module_button_copy(button, StationSkin.JADE if selected else StationSkin.INK)
+func _desk_button_face(button: Button, selected: bool) -> void:
+	Desk.button_face(button, selected)
+	button.add_theme_font_override("font", StationSkin.FONT)
+	button.add_theme_constant_override("outline_size", 0)
+	var outline := button.get_theme_stylebox("focus") as StyleBoxFlat
+	outline.border_color = Color("#8bffe1")
+	button.add_theme_color_override("font_disabled_color", Color("#bfbcad"))
+
+
+func _apply_module_button_surface(button: Button, selected: bool) -> void:
+	_desk_button_face(button, selected)
+	_apply_module_button_copy(button, Desk.INK if selected else StationSkin.INK)
 
 
 func _apply_generic_button_surface(button: Button, control_id: StringName, state: StringName, font_size: int) -> void:
-	StationSkin.style_button(button, &"normal", state, 5 if control_id == &"card" else 10)
-	var text_color := StationSkin.JADE if state == &"selected" else StationSkin.INK
-	_apply_button_text(button, font_size, text_color)
-	if state == &"selected":
-		_apply_selected_text_colors(button, text_color)
+	if control_id == &"card":
+		StationSkin.style_button(button, &"normal", state, 5)
+		var outline := button.get_theme_stylebox("focus") as StyleBoxFlat
+		outline.border_color = Color("#8bffe1")
+		return
+	_desk_button_face(button, state == &"selected")
+	button.set_meta("long_term_base_font_size", font_size)
+	_apply_scaled_button_font(button)
 
 
 func _apply_card_surface(button: Button, state: StringName) -> void:
@@ -1746,56 +2120,26 @@ func _add_image_button(parent: Control, node_name: String, rect: Rect2, text: St
 	return button
 
 
-func _apply_button_text(button: Button, font_size: int, color: Color) -> void:
-	button.add_theme_font_override("font", StationSkin.FONT)
-	button.set_meta("long_term_base_font_size", font_size)
-	_apply_scaled_button_font(button)
-	button.add_theme_color_override("font_color", color)
-	button.add_theme_color_override("font_hover_color", Color(1.0, 0.93, 0.68))
-	button.add_theme_color_override("font_focus_color", Color(0.46, 1.0, 0.96))
-	button.add_theme_color_override("font_pressed_color", Color(0.80, 0.61, 0.31))
-	button.add_theme_color_override("font_outline_color", Color(0.05, 0.03, 0.02, 0.92))
-	button.add_theme_constant_override("outline_size", 1)
 
 
 func _apply_module_button_copy(button: Button, color: Color) -> void:
 	var label := button.get_node_or_null("LongTermModuleButtonLabel") as Label
 	if label == null:
-		var copy_band := Panel.new()
-		copy_band.name = "LongTermModuleCopyBand"
-		copy_band.position = Vector2(4, 56)
-		copy_band.size = Vector2(118, 28)
-		copy_band.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		copy_band.add_theme_stylebox_override("panel", StationSkin.panel(StationSkin.DEEP))
-		button.add_child(copy_band)
-		label = Label.new()
-		label.name = "LongTermModuleButtonLabel"
-		label.position = Vector2(6, 58)
-		label.size = Vector2(114, 24)
-		label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-		label.clip_text = true
-		label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		label.add_theme_font_override("font", StationSkin.FONT)
-		label.set_meta("long_term_base_font_size", 16)
-		label.set_meta("long_term_max_font_size", 18)
-		label.add_theme_color_override("font_outline_color", Color(0.05, 0.03, 0.02, 0.94))
-		label.add_theme_constant_override("outline_size", 1)
-		button.add_child(label)
-	label.text = button.text
+		label = _add_label(button, "LongTermModuleButtonLabel", Rect2(42, 3, 80, 50), "", 17, color, HORIZONTAL_ALIGNMENT_CENTER)
+		_clear_label_shadow(label)
+		var marker := _add_label(button, "Notice", Rect2(0, 0, 20, 19), "●", 13, Color("#ff8b4d"), HORIZONTAL_ALIGNMENT_CENTER)
+		marker.add_theme_constant_override("outline_size", 2)
+		marker.add_theme_color_override("font_outline_color", Color("#592313"))
+		button.add_theme_font_size_override("font_size", 1)
+		button.add_theme_constant_override("outline_size", 0)
+	button.get_node("Notice").visible = button.text.begins_with("● ")
+	label.text = button.text.trim_prefix("● ")
 	label.add_theme_color_override("font_color", color)
 	_apply_scaled_label_font(label)
-	button.remove_meta("long_term_base_font_size")
-	button.remove_meta("runtime_text_fit")
-	button.add_theme_font_size_override("font_size", 1)
 	for color_name in ["font_color", "font_hover_color", "font_focus_color", "font_pressed_color", "font_hover_pressed_color", "font_disabled_color"]:
-		button.add_theme_color_override(color_name, Color(1, 1, 1, 0))
+		button.add_theme_color_override(color_name, Color.TRANSPARENT)
 
 
-func _apply_selected_text_colors(button: Button, color: Color) -> void:
-	button.add_theme_color_override("font_hover_color", color)
-	button.add_theme_color_override("font_focus_color", color)
-	button.add_theme_color_override("font_pressed_color", color)
 
 
 func _add_texture(parent: Control, node_name: String, rect: Rect2, texture: Texture2D, nearest: bool) -> TextureRect:
@@ -1828,14 +2172,16 @@ func _add_label(parent: Control, node_name: String, rect: Rect2, text: String, f
 	label.set_meta("ui_font_role", font_role)
 	label.set_meta("long_term_base_font_size", font_size)
 	match node_name:
-		"LongTermContentDetailTitle":
+		"LongTermContentDetailTitle", "LongTermModuleButtonLabel":
 			label.set_meta("long_term_max_font_size", 20)
+		"ArchiveDeskTitle":
+			label.set_meta("long_term_max_font_size", 38)
 		"LongTermContentDetailBody":
-			label.set_meta("long_term_max_font_size", 16)
+			label.set_meta("long_term_max_font_size", 19)
 		"LongTermContentDetailMeta":
-			label.set_meta("long_term_max_font_size", 12)
+			label.set_meta("long_term_max_font_size", 23)
 		"LongTermProfileRole":
-			label.set_meta("long_term_max_font_size", 18)
+			label.set_meta("long_term_max_font_size", 21)
 	_apply_scaled_label_font(label)
 	label.add_theme_color_override("font_color", color)
 	label.add_theme_color_override("font_shadow_color", Color(0.04, 0.02, 0.01, 0.68))
@@ -1864,6 +2210,8 @@ func _control_descendants(root_control: Control) -> Array[Control]:
 	while cursor < result.size():
 		var parent := result[cursor]
 		cursor += 1
+		if parent is LongTermContentCardView:
+			continue
 		for child in parent.get_children():
 			if child is Control:
 				result.append(child as Control)
@@ -1905,7 +2253,18 @@ func _apply_scaled_label_font(label: Label) -> void:
 		Vector2(2, 2),
 		int(label.get_meta("long_term_max_font_size", -1))
 	)
-	label.add_theme_font_size_override("font_size", int(fit.get("font_size", base_font_size)))
+	var applied := int(fit.font_size)
+	label.add_theme_font_size_override("font_size", applied)
+	# The pixel fallback fonts can give Label taller lines than Font's text
+	# measurement. Check the shaped lines, including inter-line spacing.
+	if label.autowrap_mode != TextServer.AUTOWRAP_OFF and not label.text.is_empty():
+		# get_line_count() reshapes the new font size before visible lines are read.
+		while applied > base_font_size and label.get_line_count() > label.get_visible_line_count():
+			applied -= 1
+			label.add_theme_font_size_override("font_size", applied)
+		if applied != int(fit.font_size):
+			fit = LongTermLayoutContractScript.fit_text(label.text, label.get_theme_font("font"), label.size, base_font_size, ui_scale_factor, true, label.horizontal_alignment, Vector2(2, 2), applied)
+		fit.fits = fit.fits and label.get_line_count() == label.get_visible_line_count()
 	label.set_meta("runtime_ui_scale_factor", ui_scale_factor)
 	label.set_meta("runtime_text_fit", fit)
 
@@ -1981,6 +2340,7 @@ func _focus_is_inside(root: Control) -> bool:
 
 
 func _clear_children() -> void:
+	archive_portrait = null
 	if module_tween != null and module_tween.is_valid():
 		module_tween.kill()
 	if collapse_tween != null and collapse_tween.is_valid():

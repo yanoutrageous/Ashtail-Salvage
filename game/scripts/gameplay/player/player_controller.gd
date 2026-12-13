@@ -7,6 +7,7 @@ const LOCAL_ACCELERATION := 8.0
 const LOCAL_DECELERATION := 12.0
 const SPRINT_SPEED_MULTIPLIER := 1.48
 const JUMP_DURATION := 0.46
+const JUMP_BUFFER_SECONDS := 0.10
 const JUMP_HEIGHT := 0.085
 const PLAYER_RADIUS := G41RuntimeLayout.PLAYER_BODY_RADIUS
 const DOOR_ALIGN_HALF := 0.16
@@ -40,6 +41,7 @@ var local_move_speed_multiplier := 1.0
 var facing_vector := Vector2.RIGHT
 var visual_state: StringName = &"idle"
 var logical_obstacles: Array[Rect2] = []
+var furniture_footprints: Array[Rect2] = []
 var door_projections: Array[Dictionary] = []
 var room_rect := DEFAULT_ROOM_RECT
 var facing: StringName = &"down"
@@ -53,6 +55,7 @@ var transient_state_remaining := 0.0
 var authoritative_combat_facing_locked := false
 var sprinting := false
 var jump_elapsed := JUMP_DURATION
+var jump_queued := false
 
 
 func set_talent_runtime_profile(profile: Dictionary) -> void:
@@ -63,6 +66,8 @@ func set_talent_runtime_profile(profile: Dictionary) -> void:
 
 
 func set_input_enabled(enabled: bool) -> void:
+	if not enabled:
+		jump_queued = false
 	if input_enabled == enabled:
 		if not enabled:
 			local_velocity = Vector2.ZERO
@@ -83,8 +88,13 @@ func get_move_vector() -> Vector2:
 
 
 func start_jump() -> bool:
-	if not input_enabled or _is_airborne() or visual_state in [&"hurt", &"dead", &"attack_windup", &"attack_active"]:
+	if not input_enabled or visual_state in [&"hurt", &"dead", &"attack_windup", &"attack_active"]:
 		return false
+	if _is_airborne():
+		if jump_queued or JUMP_DURATION - jump_elapsed > JUMP_BUFFER_SECONDS:
+			return false
+		jump_queued = true
+		return true
 	jump_elapsed = 0.0
 	return true
 
@@ -96,6 +106,9 @@ func advance_locomotion(delta: float, move_vector: Vector2) -> void:
 		and Input.is_action_pressed(RuntimeInputProfileScript.ACTION_SPRINT)
 	)
 	jump_elapsed = minf(JUMP_DURATION, jump_elapsed + maxf(0.0, delta))
+	if jump_queued and not _is_airborne():
+		jump_queued = false
+		start_jump()
 
 
 func move_speed_multiplier() -> float:
@@ -126,6 +139,7 @@ func reset_locomotion() -> void:
 	step_preview_remaining = 0.0
 	sprinting = false
 	jump_elapsed = JUMP_DURATION
+	jump_queued = false
 
 
 func place_on_clear_floor(preferred: Vector2) -> Vector2:
@@ -367,6 +381,10 @@ func move_local(move_vector: Vector2, delta: float) -> Dictionary:
 	var direction := move_vector.limit_length(1.0)
 	if direction.length_squared() > 0.0001:
 		_set_facing_from_vector(direction)
+		if _position_hits_obstacle(local_pos):
+			# Older checkpoints and combat-to-field handoffs may sit inside the
+			# current furniture footprint. Resolve once, then use normal sweeps.
+			_recover_embedded_player(direction)
 	var target_velocity := direction * LOCAL_MOVE_SPEED * local_move_speed_multiplier * move_speed_multiplier()
 	var acceleration := LOCAL_ACCELERATION if direction.length_squared() > 0.0001 else LOCAL_DECELERATION
 	var integration := _integrate_velocity(local_velocity, target_velocity, acceleration, maxf(0.0, delta))
@@ -377,6 +395,8 @@ func move_local(move_vector: Vector2, delta: float) -> Dictionary:
 		set_runtime_visual_state(&"idle")
 		return {"status": &"idle"}
 	var next_pos := local_pos + Vector2(integration.get("displacement", Vector2.ZERO))
+	if not _is_airborne() and direction.length_squared() > 0.01:
+		next_pos = _align_door_approach(next_pos, direction)
 	var transition := Vector2i.ZERO if _is_airborne() else _transition_for_next_pos(next_pos, local_velocity.normalized())
 	if transition != Vector2i.ZERO:
 		local_velocity = Vector2.ZERO
@@ -507,6 +527,30 @@ func _advance_transient_state(delta: float) -> void:
 	_set_visual_state_now(next_state)
 
 
+# Brush past a doorpost when walking straight towards an open door. Nudge
+# only the last body radius at the sides. The normal collision sweep, door
+# bounds and run validation still own movement and room changes.
+func _align_door_approach(next_pos: Vector2, direction: Vector2) -> Vector2:
+	if door_projections.is_empty() or (absf(direction.x) > 0.10 and absf(direction.y) > 0.10):
+		return next_pos
+	var axis := Vector2i(signf(direction.x), 0) if absf(direction.x) > absf(direction.y) else Vector2i(0, signf(direction.y))
+	var door := _door_projection_for_direction(axis)
+	if door.get("visual_state", &"") != &"available":
+		return next_pos
+	var body: Rect2 = door.body_rect
+	var forward := Vector2(axis)
+	var side := forward.orthogonal()
+	var offset := body.get_center() - next_pos
+	var distance := forward.dot(offset)
+	var lateral := side.dot(offset)
+	var half_width := absf(body.size.dot(side)) * 0.5
+	if distance < 0.0 or distance > 0.20 or absf(lateral) > half_width + PLAYER_RADIUS:
+		return next_pos
+	var drift := maxf(0.0, absf(lateral) - half_width * 0.75)
+	var stride := maxf(0.0, (next_pos - local_pos).dot(forward))
+	return next_pos + side * signf(lateral) * minf(drift, stride * 0.48)
+
+
 func _transition_for_next_pos(next_pos: Vector2, direction: Vector2) -> Vector2i:
 	if not door_projections.is_empty():
 		for door in door_projections:
@@ -575,7 +619,22 @@ func _resolve_obstacle_motion(from: Vector2, to: Vector2) -> Vector2:
 	return current
 
 
+func _recover_embedded_player(direction: Vector2) -> void:
+	var heading := direction.angle()
+	for ring in range(1, 17):
+		var radius := float(ring) * 0.008
+		for sector in 16:
+			var offset := Vector2.from_angle(heading + TAU * float(sector) / 16.0) * radius
+			var point := (local_pos + offset).clamp(Vector2.ONE * PLAYER_RADIUS, Vector2.ONE * (1.0 - PLAYER_RADIUS))
+			if not _position_hits_obstacle(point):
+				set_local_position(point)
+				return
+
+
 func _position_hits_obstacle(test_pos: Vector2) -> bool:
+	for prop in furniture_footprints:
+		if prop.grow(preload("res://scripts/gameplay/rooms/voxel_room_breakables.gd").FOOT_CLEARANCE).has_point(test_pos):
+			return true
 	for obstacle in logical_obstacles:
 		var inflated := obstacle.grow(PLAYER_RADIUS)
 		if inflated.has_point(test_pos):

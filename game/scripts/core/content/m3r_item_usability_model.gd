@@ -213,6 +213,35 @@ static func build_default_loadout(meta_summary: Dictionary = {}) -> Dictionary:
 	}
 
 
+static func carried_consumable(item: Dictionary, profile: Dictionary) -> Dictionary:
+	# Retained items and previously projected drafts can already have a base weight.
+	var carried := item.duplicate()
+	var base := maxi(1, int(item.get("base_weight", item.get("weight", 1))))
+	carried["base_weight"] = base
+	carried["weight"] = maxi(1, base - int(profile.get("consumable_weight_reduce", 0)))
+	return carried
+
+
+static func project_loadout(profile: Dictionary, equipment: Array, consumables: Array) -> Dictionary:
+	var effects := build_equipment_effects(equipment)
+	var capacity := int(profile.get("equipment_capacity", BASE_EQUIPMENT_CAPACITY))
+	for effect in effects:
+		if effect.effect_kind == "equipment_capacity":
+			capacity += int(effect.effect_amount)
+	var used := 0
+	for item in equipment:
+		used += maxi(0, int(item.get("weight", 0)))
+	var supplies: Array[Dictionary] = []
+	for item in consumables:
+		var carried := carried_consumable(item, profile)
+		used += int(carried.weight)
+		supplies.append(carried)
+	return {
+		"equipment_effects": effects, "equipment_capacity": capacity,
+		"equipment_used": used, "selected_consumable_items": supplies,
+	}
+
+
 static func build_equipment_effects(items: Array) -> Array[Dictionary]:
 	var effects: Array[Dictionary] = []
 	for raw_item in items:
@@ -323,7 +352,7 @@ static func build_run_start_fields(meta_summary: Dictionary = {}) -> Dictionary:
 		"selected_consumable_ids": _item_ids(selected_consumables),
 		"equipment_effects": _duplicate_array(loadout.get("equipment_effects", [])),
 		"backpack_capacity": int(capacity.get("limit", profile.get("backpack_capacity", BASE_BACKPACK_CAPACITY))),
-		"equipment_capacity": BASE_EQUIPMENT_CAPACITY,
+		"equipment_capacity": int(profile.get("equipment_capacity", BASE_EQUIPMENT_CAPACITY)),
 		"equipment_used": 0,
 		"failure_salvage_capacity": int(capacity.get("failure_salvage_capacity", profile.get("failure_salvage_capacity", BASE_FAILURE_SALVAGE_CAPACITY))),
 		"bag_used": int(capacity.get("used", 0)),

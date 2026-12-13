@@ -81,13 +81,14 @@ func _run() -> void:
 	_check(long_term.get_node_or_null("LongTermSceneCleanPlate") is TextureRect, "actual route is missing ART23 clean room")
 	_check(long_term.get_node_or_null("LongTermProfileFrame") is TextureRect, "actual route is missing fixed profile frame")
 	_check(long_term.get_node_or_null("LongTermModuleGroup/LongTermModuleFurniture") is TextureRect, "actual route is missing module furniture")
-	_check(long_term.get("tab_buttons").size() == 6, "actual route does not expose six authorised primary modules")
+	_check(_visible_module_ids(long_term) == [&"task_archive", &"research", &"talent"], "growth entry must show only growth modules")
 	_check(not long_term.get("tab_buttons").has(&"gacha"), "actual route still exposes unauthorised gacha")
 	_check(long_term.get("secondary_buttons").size() == 3, "actual default task archive route does not expose three secondary pages")
 	_check(StringName(long_term.get("displayed_module_id")) == &"task_archive", "actual long-term route did not select task_archive")
 	_check(StringName(last_payload.get("module_id", &"")) == &"task_archive", "main-menu route payload was not normalized to task_archive")
 	_check(StringName(last_payload.get("entry_id", &"")) == &"task_archive", "main-menu route entry alias was not normalized")
 	await _check_ui_scale_production_chain(run_scene, app_shell, long_term)
+	await _check_avatar_route(main_menu, long_term)
 	_check_meta_transaction_production_chain(run_scene, app_shell, long_term)
 
 	main.queue_free()
@@ -95,10 +96,53 @@ func _run() -> void:
 	_finish()
 
 
+func _visible_module_ids(long_term: Control) -> Array[StringName]:
+	var result: Array[StringName] = []
+	var buttons: Dictionary = long_term.get("tab_buttons")
+	for id: StringName in buttons:
+		if (buttons[id] as Button).is_visible_in_tree():
+			result.append(id)
+	return result
+
+
+func _check_avatar_route(main_menu: Control, long_term: Control) -> void:
+	var title := long_term.get_node("ArchiveDeskSign/ArchiveDeskTitle") as Label
+	var back := long_term.get_node("LongTermNavMainButton") as Button
+	var avatar := main_menu.get("profile_badge") as Button
+	_check(title.text == "回收员成长", "growth title must identify the progression page")
+	long_term.call("set_archive_collapsed", true, false)
+	back.pressed.emit()
+	await _frames(3)
+	_check(main_menu.visible, "growth back button did not return to the lobby")
+	avatar.pressed.emit()
+	await _frames(3)
+	_check(long_term.visible and title.text == "灰尾档案", "avatar did not open the character workspace")
+	_check(_visible_module_ids(long_term) == [&"profile", &"collection_appearance"], "avatar workspace exposes unrelated growth modules")
+	_check(long_term.call("get_selected_module_id") == &"profile" and long_term.call("get_selected_secondary_id") == &"qualification_level", "avatar did not land on character qualifications")
+	_check(not long_term.get("archive_collapsed"), "avatar inherited a collapsed growth page")
+	var portrait := long_term.get_node("LongTermModuleGroup/ProfilePortrait") as TextureRect
+	var record_list := long_term.get_node("LongTermModuleGroup/LongTermContentListScroll") as ScrollContainer
+	_check(portrait.visible and not record_list.visible, "qualification overview must show Graytail instead of a one-entry record list")
+	var buttons: Dictionary = long_term.get("tab_buttons")
+	long_term.call("set_reduced_motion_enabled", true)
+	(buttons[&"collection_appearance"] as Button).pressed.emit()
+	await _frames(2)
+	_check(long_term.call("get_selected_module_id") == &"collection_appearance", "appearance was not reachable from the character workspace")
+	_check(not portrait.visible and record_list.visible, "collection must restore the browsable record list")
+	back.pressed.emit()
+	await _frames(3)
+	var growth := main_menu.get_node("PrimaryActionRoot/MainMenuEntry_long_term") as Button
+	growth.pressed.emit()
+	main_menu.call("_process", 1.2)
+	await _frames(10)
+	_check(title.text == "回收员成长" and _visible_module_ids(long_term) == [&"task_archive", &"research", &"talent"], "growth kept the avatar tabs after returning")
+	_check(long_term.call("get_selected_module_id") == &"task_archive", "growth did not return to its own task archive")
+
+
 func _check_ui_scale_production_chain(run_scene: Node, app_shell: Control, long_term: Control) -> void:
 	var content_panel := long_term.get_node_or_null("LongTermModuleGroup/LongTermContentDetailBlock") as Control
 	var nav_button := long_term.get_node_or_null("LongTermNavMainButton") as Button
-	var profile_heading := long_term.get_node_or_null("LongTermProfileHeading") as Label
+	var profile_heading := long_term.get_node_or_null("ArchiveDeskSign/ArchiveDeskTitle") as Label
 	_check(content_panel != null and nav_button != null and profile_heading != null, "Long-term scale probe controls are missing")
 	if content_panel == null or nav_button == null or profile_heading == null:
 		return
@@ -222,7 +266,7 @@ func _on_page_changed(page_id: StringName, payload: Dictionary) -> void:
 
 func _finish() -> void:
 	if failures.is_empty():
-		print("ART23_LONG_TERM_MAIN_ROUTE=PASS host=main.tscn route=main_menu_to_long_term shell=LongTermShell modules=6 canonical=task_archive")
+		print("ART23_LONG_TERM_MAIN_ROUTE=PASS host=main.tscn route=main_menu_to_long_term shell=LongTermShell growth_tabs=3 avatar_tabs=2 canonical=task_archive")
 		quit(0)
 		return
 	for failure in failures:

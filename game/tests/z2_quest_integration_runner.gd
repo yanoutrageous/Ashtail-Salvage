@@ -169,8 +169,8 @@ func _reinvestment() -> void:
 	for id in ["M01", "M02", "M03"]:
 		meta.data.z2_goals.states[id].unlocked = true
 		meta.data.z2_goals.states[id].progress = 1
-	meta.data.profile_level = 4
-	meta.data.profile_exp = Rules.exp_for_level(4)
+	meta.data.profile_exp = 30
+	meta.data.profile_level = 2
 	meta.data.gold = 1000
 	Service.sync_z2_quests(meta.data)
 	var old: Dictionary = Service.add_item_instance(meta.data, "col_01", "fixture_setup")
@@ -234,26 +234,35 @@ func _admission_retry() -> void:
 
 func _opening_save_retry() -> void:
 	var meta = _new_meta("opening")
+	_check(meta.has_method("apply_z2_opening_action"), "Meta exposes opening candidate save entry")
+	if not meta.has_method("apply_z2_opening_action"):
+		return
 	meta.data.talent_flags.append("z2_talent_15")
 	meta.data.gold = 100
 	_check(meta.save(), "opening qualification setup saves")
-	var run = _context(meta)
-	var initial := Z2OpeningOffer.initial_offer(str(run.run_id) + ":opening", run.seed_value)
+	var prepared: Dictionary = meta.call("apply_z2_opening_action", "prepare", {"request_id": "prepare"})
+	_check(prepared.get("ok", false), "opening prepare saves candidate")
+	var saved_offer: Dictionary = meta.data.get("z2_opening_offer", {}).duplicate(true)
+	_check(meta.get_summary().get("z2_opening_offer", {}) == saved_offer, "trusted summary includes complete opening offer and receipts")
 	var before: Dictionary = meta.data.duplicate(true)
 	var cut := CutSave.new()
 	cut.cut = true
 	meta.save_adapter = cut
-	var payload := {"request_id": "refresh", "offer_id": initial.offer_id, "run_id": str(run.run_id)}
-	var operation := Callable(meta, "refresh_spawn_opening_offer").bind(initial, payload)
-	var failed: Dictionary = meta.execute_idempotent_meta_action("refresh", payload, operation)
-	_check(not failed.adapter_result.get("ok", true) and _same(meta, before), "opening deferred save failure rolls back fee and redraw")
+	var payload := {"request_id": "refresh", "offer_id": str(saved_offer.get("offer_id", ""))}
+	var failed: Dictionary = meta.execute_idempotent_meta_action("refresh", {"action": "opening_refresh", "payload": payload}, Callable(meta, "apply_z2_opening_action").bind("refresh", payload))
+	_check(not failed.adapter_result.get("ok", true) and _same(meta, before), "opening deferred save failure rolls back fee and draw")
 	meta.load_or_create_default()
-	var retried: Dictionary = meta.execute_idempotent_meta_action("refresh", payload, operation)
-	_check(retried.adapter_result.get("ok", false) and int(meta.data.gold) == 95 and int(meta.data.z2_opening_offer.refresh_count) == 1, "retry charges once")
+	var retried: Dictionary = meta.execute_idempotent_meta_action("refresh", {"action": "opening_refresh", "payload": payload}, Callable(meta, "apply_z2_opening_action").bind("refresh", payload))
+	_check(retried.adapter_result.get("ok", false) and int(meta.data.gold) == 95 and int(meta.data.z2_opening_offer.refresh_count) == 1, "opening retry charges5 once and redraws once")
 	meta.load_or_create_default()
 	var after: Dictionary = meta.data.duplicate(true)
-	var replay: Dictionary = meta.execute_idempotent_meta_action("refresh", payload, operation)
-	_check(replay.idempotency_status == &"duplicate" and _same(meta, after), "replay after reload keeps balance and candidates")
+	meta.call("apply_z2_opening_action", "refresh", payload)
+	_check(_same(meta, after), "opening receipt reload prevents repeat charge or draw")
+	var offer: Dictionary = meta.data.z2_opening_offer
+	var chosen: Dictionary = meta.call("apply_z2_opening_action", "choose", {"request_id": "choose", "offer_id": str(offer.offer_id), "effect_id": str(offer.candidates[0])})
+	_check(chosen.get("ok", false) and int(meta.data.gold) == 95, "opening choose does not debit again")
+	_context(meta)
+	_check(not meta.call("apply_z2_opening_action", "prepare", {"request_id": "active"}).get("ok", true), "active admission blocks opening action")
 
 func _stage_scores() -> void:
 	var events: Array = []
@@ -326,6 +335,8 @@ func _public_start_terminal() -> void:
 			runtime.command_bus.dispatch(&"confirm_failure_salvage", {"selected_instance_ids": []})
 		_check(runtime.last_meta_commit.get("ok", false), "public terminal saves quest and receipt: " + str(runtime.last_meta_commit.get("reason", runtime.last_meta_commit.get("status", ""))))
 		_check(Goals.goal_state(meta.data, "M01").get("status") == "claimable", "public formal abandon completes M01")
+		var commission_log: Array = meta.data.get("commission_history", [])
+		_check(commission_log.size() == 1 and commission_log[0].commission_id == config.selected_objective_id and not commission_log[0].completed, "abandon records the selected commission as undelivered")
 		var payload: Dictionary = runtime.context.result_snapshot.duplicate(true)
 		meta.load_or_create_default()
 		var before: Dictionary = meta.data.duplicate(true)

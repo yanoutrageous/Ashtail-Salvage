@@ -1,5 +1,6 @@
 extends SceneTree
 
+const StationCharacterFrames := preload("res://scripts/ui/shell/station_character_frames.gd")
 const M7ContentCatalogScript := preload("res://scripts/core/content/m7_content_catalog.gd")
 const Art10UISkinKitScript := preload("res://scripts/presentation/art10_ui_skin_kit.gd")
 const DeployPrepLayoutContractScript := preload("res://scripts/ui/deploy_prep/deploy_prep_layout_contract.gd")
@@ -59,7 +60,7 @@ func _run() -> void:
 	_check_focus_neighbors(shell)
 	_check_reduced_motion(shell)
 	await _check_run_actions_and_escape(shell, representative)
-	_check_appearance_route(shell)
+	_check_lobby_only_entries(shell)
 	await _check_result_settlement_surface(canvas)
 
 	_finish()
@@ -72,24 +73,17 @@ func _check_shell_frame(shell: Control) -> void:
 		"SideStatusRoot", "PrimaryActionRoot", "FloatingInfoRoot", "OverlayRoot", "ModalRoot"
 	]:
 		_check(shell.get_node_or_null(root_name) != null, "Missing layer root: " + root_name)
-	_check_texture_size(shell, "BackgroundRoot/DeployPrepSceneCleanPlate", Vector2(1280, 720))
-	_check_texture_size(shell, "MainContentRoot/DeployParchmentGroup/DeployParchment", Vector2(688, 692))
-	_check_texture_size(shell, "SideStatusRoot/DeploySummaryBoard", Vector2(252, 494))
+	_check_texture_size(shell, "BackgroundRoot/DeployPrepSceneCleanPlate", Vector2(1672, 941))
+	var workspace := shell.find_child("DeployWorkspaceSurface", true, false) as Panel
+	_check(workspace != null and workspace.get_rect() == DeployPrepLayoutContractScript.PARCHMENT, "Working surface changed size")
+	var ticket := shell.find_child("DeploySummarySurface", true, false) as Panel
+	_check(ticket != null and ticket.get_rect() == DeployPrepLayoutContractScript.SUMMARY_BOARD, "Departure ticket changed size")
 	_check(shell.get_node_or_null("CharacterRoot/DeployCharacter") is TextureRect, "Environment-integrated character is missing")
 	_check(shell.get_node_or_null("PrimaryActionRoot/DeployNavMain") is Button, "Main-menu plaque is missing")
-	_check(shell.get_node_or_null("PrimaryActionRoot/DeployNavLongTerm") is Button, "Long-term plaque is missing")
-	_check(shell.get_node_or_null("MainContentRoot/DeployCollapseHandle") is Button, "Parchment collapse handle is missing")
+	_check(shell.find_child("DeployNavLongTerm", true, false) == null, "Growth shortcut returned to dispatch")
+	_check(shell.find_child("DeployCollapseHandle", true, false) == null, "Dispatch should not hide its controls")
 	var detail_action := shell.get("detail_primary_action_button") as Button
-	var collapse_handle := shell.get("collapse_button") as Button
-	_check(
-		detail_action != null
-		and collapse_handle != null
-		and collapse_handle.position.y - detail_action.get_rect().end.y >= 30.0,
-		"Deploy collapse handle intrudes into the detail action focal zone: detail=%s collapse=%s" % [
-			detail_action.get_rect() if detail_action != null else Rect2(),
-			collapse_handle.get_rect() if collapse_handle != null else Rect2(),
-		]
-	)
+	_check(detail_action != null and workspace.get_rect().encloses(detail_action.get_rect()), "Detail action outside the workspace")
 
 
 func _check_ui_scale_contract(shell: Control) -> void:
@@ -119,26 +113,15 @@ func _check_ui_scale_contract(shell: Control) -> void:
 		and bool(scale_fit.get("fits", false)),
 		"Deploy map decision controls did not scale within their fixed text bounds"
 	)
-	var metric_content := map_view.get_node_or_null("MapMetricContent") as Label
-	var metric_exit := map_view.get_node_or_null("MapMetricExit") as Label
-	var metric_experience := map_view.get_node_or_null("MapMetricExperience") as Label
-	_check(
-		metric_content != null
-		and metric_content.get_rect() == Rect2(522, 426, 168, 52)
-		and metric_experience != null
-		and not metric_content.get_global_rect().intersects(metric_experience.get_global_rect()),
-		"Deploy content metric escaped its fixed contract or overlaps experience"
-	)
-	_check(
-		metric_exit != null
-		and metric_exit.get_rect() == Rect2(704, 426, 176, 52)
-		and metric_experience != null
-		and not metric_exit.get_global_rect().intersects(metric_experience.get_global_rect()),
-		"Deploy exit metric escaped its fixed contract or overlaps experience"
-	)
-	for metric_label in [metric_content, metric_exit, metric_experience]:
-		var text_fit := metric_label.get_meta("deploy_text_fit", {}) as Dictionary if metric_label != null else {}
-		_check(metric_label != null and bool(text_fit.get("fits", false)), "Deploy metric text did not fit its authoritative contract")
+	var captions: Dictionary = map_view.get("metric_captions")
+	var values: Dictionary = map_view.get("metric_values")
+	for key in values:
+		var caption := captions[key] as Label
+		var value := values[key] as Label
+		_check(not value.get_global_rect().intersects(caption.get_global_rect()), "Map figure overlaps its caption: " + str(key))
+		for label in [value, caption]:
+			var fit: Dictionary = label.get_meta("deploy_text_fit", {})
+			_check(bool(fit.get("fits", false)), "Map caption or figure does not fit: " + str(key))
 	for raw_summary_label in shell.get("summary_row_labels") as Array:
 		var summary_label := raw_summary_label as Label
 		var summary_panel := (
@@ -293,9 +276,8 @@ func _check_map_selection_contract(shell: Control) -> void:
 		await _frames(3)
 		_check(str(_config(shell).get("map_config_id", "")) == "classic_10x10_standard", "Explicit map action did not commit the exact id")
 		_check(route_intents.size() == route_count_before, "Explicit map action created a second route page")
-		var detail_state := map_view.get("detail_state_label") as Label
-		_check(detail_state != null and detail_state.text.is_empty(), "Selected standard map repeats its adopted state above the action")
-		_check(select_action.disabled and select_action.text == "当前难度", "Selected standard map action does not identify the current difficulty")
+		_check(select_action.disabled and not select_action.visible, "Already-adopted map still offers a confirmation")
+		_check((map_view.get("difficulty_buttons")[&"classic_10x10_standard"] as Button).text.begins_with("✓"), "Adopted map lost its visible check mark")
 	for scale_id in [&"7x7", &"10x10", &"13x13"]:
 		var scale_button := (map_view.get("scale_buttons") as Dictionary).get(scale_id) as Button
 		_check(scale_button != null, "Scale button disappeared after exact selection: " + String(scale_id))
@@ -619,10 +601,8 @@ func _check_non_map_split_and_explicit_actions(shell: Control) -> void:
 
 
 func _check_summary_contract(shell: Control) -> void:
-	var summary_buttons := shell.get("summary_buttons") as Dictionary
-	_check(_sorted_key_strings(summary_buttons) == ["config", "effect", "objective", "overview"], "Summary pages must be overview/config/effect/objective")
+	_check(shell.find_children("DeploySummaryTab_*", "Button", true, false).is_empty(), "Duplicate summary navigation returned")
 	var summary_projection := (shell.get("current_model") as Dictionary).get("summary_projection", {}) as Dictionary
-	_check(_string_name_array(summary_projection.get("page_ids", [])) == [&"overview", &"config", &"effect", &"objective"], "Summary projection page order drifted")
 	var pages := summary_projection.get("pages", {}) as Dictionary
 	var summary_scroll := shell.get("summary_scroll") as ScrollContainer
 	_check(
@@ -633,8 +613,8 @@ func _check_summary_contract(shell: Control) -> void:
 		"Summary body lost its authoritative vertical-scroll contract"
 	)
 	var forbidden := ["当前选择", "路线 / 难度", "运行状态", "风险"]
-	for page_id in [&"overview", &"config", &"effect", &"objective"]:
-		shell.call("_show_summary_page", page_id)
+	for page_id in [&"ticket", &"effect"]:
+		shell.show_tab(&"map" if page_id == &"ticket" else &"loadout")
 		var joined := ""
 		var visible_lines: Array[String] = []
 		for raw_label in shell.get("summary_row_labels") as Array:
@@ -660,7 +640,7 @@ func _check_summary_contract(shell: Control) -> void:
 		var message := shell.get("summary_message_label") as Label
 		if message != null:
 			joined += message.text
-		var projected_lines := pages.get(String(page_id), []) as Array
+		var projected_lines: Array = summary_projection.ticket if page_id == &"ticket" else pages.effect
 		_check(
 			visible_lines.size() == projected_lines.size(),
 			"Summary page %s did not render every projected decision row" % String(page_id)
@@ -673,8 +653,8 @@ func _check_summary_contract(shell: Control) -> void:
 		_check(not joined.strip_edges().is_empty(), "Summary page is empty: " + String(page_id))
 		for phrase in forbidden:
 			_check(not joined.contains(phrase), "Summary page %s contains forbidden copy: %s" % [String(page_id), phrase])
-		var button := summary_buttons.get(page_id) as Button
-		_check(button != null and button.button_pressed, "Summary page lacks selected feedback: " + String(page_id))
+		var heading := shell.find_child("DeploySummaryTitle", true, false) as Label
+		_check(heading.text == ("出发单" if page_id == &"ticket" else "本次加成"), "Wrong contextual heading")
 
 
 func _check_focus_neighbors(shell: Control) -> void:
@@ -710,7 +690,7 @@ func _check_reduced_motion(shell: Control) -> void:
 		_check(particles != null and not particles.emitting, "Reduced motion left ambient particles active")
 	shell.call("_process", 0.8)
 	var summary_root := shell.get_node_or_null("SideStatusRoot") as Control
-	_check(summary_root != null and summary_root.position == Vector2.ZERO, "Reduced motion left hanging-board sway active")
+	_check(summary_root != null and summary_root.position == Vector2.ZERO, "Reduced motion moved the departure ticket")
 	shell.call("set_reduced_motion_enabled", false)
 	_check(not bool(shell.call("is_reduced_motion_enabled")), "Deploy could not leave reduced-motion mode")
 
@@ -818,14 +798,9 @@ func _check_run_actions_and_escape(shell: Control, representative: Dictionary) -
 		_check(StringName(route_intents.back().get("target", &"")) == &"main_menu", "ESC routes to the wrong page")
 
 
-func _check_appearance_route(shell: Control) -> void:
-	var before := route_intents.size()
-	var appearance := shell.get_node("PrimaryActionRoot/DeployAppearanceButton") as Button
-	appearance.emit_signal("pressed")
-	_check(route_intents.size() == before + 1, "Appearance hook did not emit one navigation intent")
-	if route_intents.size() == before + 1:
-		var payload := route_intents.back().get("payload", {}) as Dictionary
-		_check(StringName(payload.get("module_id", &"")) == &"collection_appearance", "Appearance hook routes to the wrong long-term module")
+func _check_lobby_only_entries(shell: Control) -> void:
+	_check(shell.find_child("DeployAppearanceButton", true, false) == null, "Appearance entry should live in growth")
+	_check(shell.find_child("DeployEquipmentDock", true, false) == null, "Empty equipment slots returned to dispatch")
 
 
 func _check_result_settlement_surface(canvas: Control) -> void:
@@ -873,29 +848,24 @@ func _check_motion_contract(shell: Control) -> void:
 	shell.call("set_reduced_motion_enabled", false)
 	_check(not bool(shell.call("is_reduced_motion_enabled")), "Full-motion fixture could not leave inherited reduced-motion mode")
 	var frames := shell.get("character_frames") as Array
-	_check(frames.size() == 28, "Deploy portrait did not load all four idle poses")
+	_check(frames.size() == StationCharacterFrames.IDLE_FRAME_COUNT, "Deploy portrait did not load the complete equip-specific idle loop")
 	for frame in frames:
 		_check(frame is AtlasTexture, "Deploy portrait animation has a missing frame")
-	_check((shell.get("ambient_animations") as Array).size() == 8, "Expected eight ambient frame animations")
 	_check((shell.get("ambient_particles") as Array).size() == 2, "Expected two ambient particle fields")
 	var observed_frames := {}
-	var observed_sway := false
+	var ticket_moved := false
 	var character := shell.get("character_texture") as TextureRect
-	for _index in range(48):
-		shell.call("_process", 0.36)
+	for _index in range(StationCharacterFrames.IDLE_FRAME_COUNT * 2):
+		shell.call("_process", 1.0 / StationCharacterFrames.IDLE_FPS)
 		if character != null and character.texture != null:
 			var index := frames.find(character.texture)
 			observed_frames[index] = true
 		var summary_root := shell.get_node_or_null("SideStatusRoot") as Control
 		if summary_root != null and summary_root.position != Vector2.ZERO:
-			observed_sway = true
+			ticket_moved = true
 	_check(not observed_frames.has(-1), "Character cadence left its deploy portrait frames")
-	for bounds in [Vector2i(0, 6), Vector2i(7, 13), Vector2i(14, 20), Vector2i(21, 27)]:
-		var unique_frames := 0
-		for index in range(bounds.x, bounds.y + 1):
-			unique_frames += int(observed_frames.has(index))
-		_check(unique_frames >= 2, "Deploy character did not animate idle frames %d-%d" % [bounds.x, bounds.y])
-	_check(observed_sway, "Hanging summary board did not produce subtle sway")
+	_check(observed_frames.size() == frames.size(), "Deploy character skipped part of the idle loop")
+	_check(not ticket_moved, "The fixed departure ticket moved during the idle loop")
 
 
 func _representative_snapshot(run_active: bool) -> Dictionary:
@@ -1026,7 +996,7 @@ func _frames(count: int) -> void:
 
 func _finish() -> void:
 	if failures.is_empty():
-		print("ART22_DEPLOY_PREP_RUNTIME=PASS tabs=5 map_page=single map_scales=3 map_difficulties=2,3,3 exact_maps=8 tutorial_scale=5x5 tutorial_map=tutorial_5x5 split=selection_detail explicit_actions=local,meta summary=overview,config,effect,objective card_height=76 active_run=locked input=focus,escape,reduced_motion")
+		print("ART22_DEPLOY_PREP_RUNTIME=PASS tabs=5 map_page=single map_scales=3 map_difficulties=2,3,3 exact_maps=8 tutorial_scale=5x5 tutorial_map=tutorial_5x5 split=selection_detail explicit_actions=local,meta summary=departure_ticket,loadout_effects card_height=76 active_run=locked input=focus,escape,reduced_motion")
 		quit(0)
 		return
 	for failure in failures:

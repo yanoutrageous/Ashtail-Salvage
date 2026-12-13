@@ -48,6 +48,10 @@ func top_modal_id() -> StringName:
 	return _focus_stack.top_modal_id()
 
 
+func contains(modal_id: StringName) -> bool:
+	return _focus_stack.contains(modal_id)
+
+
 func depth() -> int:
 	return _focus_stack.depth()
 

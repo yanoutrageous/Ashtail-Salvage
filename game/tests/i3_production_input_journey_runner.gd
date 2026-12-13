@@ -124,7 +124,9 @@ func _run() -> void:
 	var inventory_before_pickup := (_status().get("inventory_items", []) as Array).size()
 	await _tap_key(KEY_G, "chest.pickup_first_item")
 	_require(await _wait_until(func() -> bool: return (_status().get("inventory_items", []) as Array).size() > inventory_before_pickup, 3.0), "real G input did not pick an opened chest item")
-	_require(not _run_feedback_visible(), "successful contextual pickup opened the redundant global feedback strip")
+	var acquired: Dictionary = (_status().get("inventory_items", []) as Array).back()
+	var pickup_text := _run_feedback_text()
+	_require(_run_feedback_visible() and pickup_text.contains("已拾取") and pickup_text.contains(String(acquired.get("display_name", "missing"))) and pickup_text.count("已拾取") == 1, "pickup should display one exact named receipt")
 
 	_require(await _transition_room(Vector2i.LEFT, Vector2i(2, 6), &"Normal"), "real movement did not return to the audited normal room for the ground-loot journey")
 	var carried_before_drop := (_status().get("inventory_items", []) as Array).size()
@@ -342,7 +344,13 @@ func _enter_deploy_through_cave_transition(checkpoint_id: String) -> bool:
 	var min_scale_ratio := 1.0
 	var observed_character_frames: Dictionary = {}
 	var evidence_capture_msec := 0
-	await _tap_key(KEY_ENTER, "main.accept_deploy")
+	# The default action starts a short run. The hanging board opens the dispatch desk.
+	var briefing := main_page.find_child("MainMenuEntry_briefing", true, false) as Button
+	if briefing == null or not briefing.is_visible_in_tree():
+		_require(false, "dispatch board missing")
+		return false
+	briefing.grab_focus()
+	await _tap_key(KEY_ENTER, "main.open_dispatch")
 	var deadline := Time.get_ticks_msec() + 5000
 	while Time.get_ticks_msec() <= deadline and StringName(run_scene.get("screen_state")) != &"deploy_shell":
 		var transition_snapshot: Dictionary = app_shell.call("get_navigation_transition_snapshot")
@@ -420,14 +428,16 @@ func _set_only_fixed_seed(deploy_page: Control) -> void:
 
 func _transition_room(direction: Vector2i, expected_pos: Vector2i, expected_type: StringName) -> bool:
 	var before := Vector2i(_status().get("position", Vector2i(-1, -1)))
+	# Stay between the corner furnishings and the central prop, then
+	# line up with the real door. Never move through a wall to reach it.
 	if direction.x != 0:
-		await _move_axis(&"y", 0.22)
-		await _move_axis(&"x", 0.82 if direction.x > 0 else 0.18)
+		await _move_axis(&"y", 0.339)
+		await _move_axis(&"x", 0.69 if direction.x > 0 else 0.31)
 		await _move_axis(&"y", 0.50)
 		await _hold_until(KEY_D if direction.x > 0 else KEY_A, func() -> bool: return Vector2i(_status().get("position", before)) != before, 2.5, "move.room_horizontal")
 	else:
-		await _move_axis(&"x", 0.22)
-		await _move_axis(&"y", 0.82 if direction.y > 0 else 0.18)
+		await _move_axis(&"x", 0.316)
+		await _move_axis(&"y", 0.68 if direction.y > 0 else 0.32)
 		await _move_axis(&"x", 0.50)
 		await _hold_until(KEY_S if direction.y > 0 else KEY_W, func() -> bool: return Vector2i(_status().get("position", before)) != before, 2.5, "move.room_vertical")
 	return await _wait_room(expected_pos, expected_type, 2.0)

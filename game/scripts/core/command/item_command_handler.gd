@@ -40,7 +40,7 @@ func execute(context: RunContext, action: StringName, payload: Dictionary = {}) 
 		ACTION_DROP:
 			return _rule_outcome(
 				context,
-				RunRuleServiceScript.drop_inventory_item(context, String(payload.get("instance_id", ""))),
+				RunRuleServiceScript.drop_inventory_item(context, String(payload.get("instance_id", "")), payload.get("floor_origin", Vector2(-1, -1))),
 				&"drop"
 			)
 		ACTION_USE:

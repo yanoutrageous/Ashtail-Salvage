@@ -64,7 +64,7 @@ func _run() -> void:
 	var production_source := run_scene_source.get_slice("func _on_tutorial_popup_confirmed", 0)
 	if production_source.count("_show_loot_panel(") != 1:
 		failures.append("production_reward_path_reopened_blocking_loot_modal")
-	if not production_source.contains("room_runtime_view.activate_context_primary()"):
+	if not production_source.contains("room_runtime_view.activate_pickup_at("):
 		failures.append("ground_loot_action_bypasses_nearby_world_context")
 	if not run_scene_source.contains("room_runtime_view.attach_context_popup(surface_overlay_slot)"):
 		failures.append("world_context_popup_not_hosted_in_interactive_overlay")

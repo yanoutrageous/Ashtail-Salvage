@@ -1,6 +1,6 @@
 extends RefCounted
 
-const CURRENT_SCHEMA_VERSION := 4
+const CURRENT_SCHEMA_VERSION := 5
 const DEFAULT_PATH := "user://settings.cfg"
 
 const KEY_WINDOW_MODE := "window_mode"
@@ -10,6 +10,7 @@ const KEY_FRAME_LIMIT := "frame_limit"
 const KEY_UI_SCALE_PERCENT := "ui_scale_percent"
 const KEY_MASTER_VOLUME := "master_volume"
 const KEY_EFFECTS_VOLUME := "effects_volume"
+const KEY_MUSIC_VOLUME := "music_volume"
 const KEY_HAPTICS_ENABLED := "haptics_enabled"
 const KEY_REDUCE_MOTION := "reduce_motion"
 
@@ -45,6 +46,7 @@ static func default_settings() -> Dictionary:
 		KEY_UI_SCALE_PERCENT: 100,
 		KEY_MASTER_VOLUME: 80,
 		KEY_EFFECTS_VOLUME: 80,
+		KEY_MUSIC_VOLUME: 65,
 		KEY_HAPTICS_ENABLED: true,
 		KEY_REDUCE_MOTION: false,
 	}
@@ -59,6 +61,7 @@ static func field_names() -> PackedStringArray:
 		KEY_UI_SCALE_PERCENT,
 		KEY_MASTER_VOLUME,
 		KEY_EFFECTS_VOLUME,
+		KEY_MUSIC_VOLUME,
 		KEY_HAPTICS_ENABLED,
 		KEY_REDUCE_MOTION,
 	])
@@ -82,7 +85,7 @@ static func is_valid_field_value(field_name: String, value: Variant) -> bool:
 			return typeof(value) == TYPE_INT and UI_SCALE_PERCENT_VALUES.has(int(value))
 		KEY_MASTER_VOLUME:
 			return typeof(value) == TYPE_INT and int(value) >= MASTER_VOLUME_MIN and int(value) <= MASTER_VOLUME_MAX
-		KEY_EFFECTS_VOLUME:
+		KEY_EFFECTS_VOLUME, KEY_MUSIC_VOLUME:
 			return typeof(value) == TYPE_INT and int(value) >= EFFECTS_VOLUME_MIN and int(value) <= EFFECTS_VOLUME_MAX
 		KEY_HAPTICS_ENABLED, KEY_REDUCE_MOTION:
 			return typeof(value) == TYPE_BOOL
@@ -110,7 +113,7 @@ static func _canonical_value(field_name: String, value: Variant) -> Variant:
 	match field_name:
 		KEY_WINDOW_MODE, KEY_RESOLUTION_ID, KEY_VSYNC_MODE:
 			return String(value)
-		KEY_FRAME_LIMIT, KEY_UI_SCALE_PERCENT, KEY_MASTER_VOLUME, KEY_EFFECTS_VOLUME:
+		KEY_FRAME_LIMIT, KEY_UI_SCALE_PERCENT, KEY_MASTER_VOLUME, KEY_EFFECTS_VOLUME, KEY_MUSIC_VOLUME:
 			return int(value)
 		KEY_HAPTICS_ENABLED, KEY_REDUCE_MOTION:
 			return bool(value)
@@ -290,6 +293,11 @@ func _read_file(path: String) -> Dictionary:
 			if schema_version >= 3
 			else default_settings()[KEY_EFFECTS_VOLUME]
 		),
+		KEY_MUSIC_VOLUME: (
+			_config_value_or_null(config, AUDIO_SECTION, KEY_MUSIC_VOLUME)
+			if schema_version >= 5
+			else default_settings()[KEY_MUSIC_VOLUME]
+		),
 		KEY_HAPTICS_ENABLED: (
 			_config_value_or_null(config, ACCESSIBILITY_SECTION, KEY_HAPTICS_ENABLED)
 			if schema_version >= 3
@@ -324,6 +332,7 @@ func _encode_config(settings: Dictionary) -> ConfigFile:
 	config.set_value(ACCESSIBILITY_SECTION, KEY_UI_SCALE_PERCENT, int(settings[KEY_UI_SCALE_PERCENT]))
 	config.set_value(AUDIO_SECTION, KEY_MASTER_VOLUME, int(settings[KEY_MASTER_VOLUME]))
 	config.set_value(AUDIO_SECTION, KEY_EFFECTS_VOLUME, int(settings[KEY_EFFECTS_VOLUME]))
+	config.set_value(AUDIO_SECTION, KEY_MUSIC_VOLUME, int(settings[KEY_MUSIC_VOLUME]))
 	config.set_value(ACCESSIBILITY_SECTION, KEY_HAPTICS_ENABLED, bool(settings[KEY_HAPTICS_ENABLED]))
 	config.set_value(ACCESSIBILITY_SECTION, KEY_REDUCE_MOTION, bool(settings[KEY_REDUCE_MOTION]))
 	return config

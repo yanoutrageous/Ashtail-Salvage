@@ -75,11 +75,23 @@ const KIND_EFFECT := &"EffectDef"
 const KIND_MODIFIER := &"ModifierDef"
 const KIND_LOOT_TABLE := &"LootTableDef"
 
+const SUMMARY_FIELDS := ["id", "item_id", "event_id", "talent_id", "effect_id", "currency_id", "channel", "ruleset_id", "content_version", "display_name"]
+
 var definitions: Dictionary = {}
+# Setup and registration bump the revision, including same-ID replacement.
+var _revision := 0
+var _preview_revision := -1
+var _definition_summaries: Dictionary = {}
+var _pool_summary: Dictionary = {}
+var _delivery_pool_cache: Dictionary = {}
+# Only immutable definitions are shared. Every run owns its deep copy.
+static var _z2_template := {}
+static var _template_lock := Mutex.new()
 
 
 func setup_defaults() -> void:
 	definitions.clear()
+	_revision += 1
 	register_content_def("currency.black_coin", KIND_CURRENCY, "currency.black_coin", ["currency", "run"], {"currency_id": &"black_coin", "scope": &"run"})
 	register_content_def("currency.gold_coin", KIND_CURRENCY, "currency.gold_coin", ["currency", "meta"], {"currency_id": &"gold_coin", "scope": &"meta"})
 	register_content_def("currency.safe_yield", KIND_CURRENCY, "currency.safe_yield", ["currency", "safe_yield"], {"currency_id": &"safe_yield", "scope": &"settlement"})
@@ -114,6 +126,14 @@ func setup_z2() -> Dictionary:
 	var sources := _z2_rule_sources()
 	if not sources.ok:
 		return sources
+	# Validate all sources before considering reuse, including in exported packs.
+	_template_lock.lock()
+	var frozen := _z2_template
+	_template_lock.unlock()
+	if not frozen.is_empty() and frozen.digests == sources.digests:
+		definitions = frozen.definitions.duplicate(true)
+		_revision += 1
+		return frozen.report.duplicate()
 	var candidate = get_script().new()
 	var frozen_items: Array = items.all_items()
 	var materials: Array = loot.MONSTER_MATERIALS + loot.OTHER_MATERIALS
@@ -216,7 +236,12 @@ func setup_z2() -> Dictionary:
 		if count != int(expected[prefix]):
 			return {"ok": false, "reason": "duplicate_or_missing_z2_definition", "prefix": prefix}
 	definitions = candidate.snapshot()
-	return {"ok": true, "items": 82, "events": 22, "talents": 39, "goals": 50, "definitions": definitions.size(), "rule_sources": sources.digests.size()}
+	_revision += 1
+	var report := {"ok": true, "items": 82, "events": 22, "talents": 39, "goals": 50, "definitions": definitions.size(), "rule_sources": sources.digests.size()}
+	_template_lock.lock()
+	_z2_template = {"digests": sources.digests, "definitions": candidate.definitions, "report": report.duplicate()}
+	_template_lock.unlock()
+	return report
 
 
 func _z2_rule_sources() -> Dictionary:
@@ -256,7 +281,8 @@ func _z2_source_hashes() -> Dictionary:
 		var source := FileAccess.get_file_as_string(path).replace("\r\n", "\n").replace("\r", "\n")
 		if source.is_empty():
 			return {"ok": false, "reason": "empty_z2_rule_source", "source": path}
-		source = authoring_path.sub(source, "$1<authoring-path>$2", true)
+		if source.contains('"candidate_sprite_path"'):
+			source = authoring_path.sub(source, "$1<authoring-path>$2", true)
 		digests[path] = source.sha256_text()
 	return {"ok": true, "digests": digests}
 
@@ -337,6 +363,7 @@ func register_content_def(content_id: String, kind: StringName, display_name_key
 		"deprecated_state": deprecated_state,
 	}
 	definitions[content_id] = content_def
+	_revision += 1
 	return content_def.duplicate(true)
 
 
@@ -358,9 +385,37 @@ func snapshot() -> Dictionary:
 	return definitions.duplicate(true)
 
 
+func summary_snapshot() -> Dictionary:
+	_refresh_previews()
+	return _definition_summaries.duplicate(true)
+
+
+func _refresh_previews() -> void:
+	if _preview_revision == _revision and _definition_summaries.size() == definitions.size():
+		return
+	_definition_summaries = {}
+	for id in definitions:
+		var row: Dictionary = definitions[id].duplicate()
+		var identity := {}
+		for field in SUMMARY_FIELDS:
+			if row.definition.has(field):
+				identity[field] = row.definition[field]
+		# Keep unrecognized definitions intact. Full bodies remain available by ID.
+		if not identity.is_empty():
+			row.definition = identity
+		_definition_summaries[id] = row
+	_pool_summary = ContentDeliverySchemaScript.build_registry_pool_preview(_definition_summaries, true)
+	_delivery_pool_cache = {}
+	_preview_revision = _revision
+
+
 func content_pool_preview() -> Dictionary:
-	return ContentDeliverySchemaScript.build_registry_pool_preview(snapshot())
+	return ContentDeliverySchemaScript.build_registry_pool_preview(definitions)
 
 
-func content_delivery_preview(context: Dictionary = {}) -> Dictionary:
-	return ContentDeliverySchemaScript.build_content_delivery_preview(content_pool_preview(), context)
+func content_delivery_preview(context: Dictionary = {}, full_content := true) -> Dictionary:
+	_refresh_previews()
+	if full_content and _delivery_pool_cache.is_empty():
+		_delivery_pool_cache = ContentDeliverySchemaScript.normalize_content_pool(_pool_summary)
+	var pool := _delivery_pool_cache if full_content else _pool_summary
+	return ContentDeliverySchemaScript.build_content_delivery_preview_normalized(pool.duplicate(true), context)

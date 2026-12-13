@@ -19,7 +19,7 @@ static func calculate(cell_size: Vector2, has_count_badge: bool) -> Dictionary:
 	var semantic_rect: Rect2
 	var count_rect := Rect2()
 	if has_count_badge:
-		var badge_side := clampf(roundf(short_edge * 0.30), 12.0, 18.0)
+		var badge_side := clampf(roundf(short_edge * 0.375), 12.0, 38.0)
 		badge_side = minf(badge_side, maxf(1.0, minf(safe_rect.size.x, safe_rect.size.y)))
 		count_rect = Rect2(
 			safe_rect.end - Vector2.ONE * badge_side,
@@ -55,6 +55,32 @@ static func calculate(cell_size: Vector2, has_count_badge: bool) -> Dictionary:
 		"count_z": COUNT_Z,
 		"focus_z": FOCUS_Z,
 	}
+
+
+# Only 0–8 are drawn here. Use the UI's primary pixel face without reserving
+# the CJK fallbacks' larger line height inside an 11 px radar cell.
+static func count_font() -> Font:
+	return preload("res://assets/fonts/PlayerUIFont.tres").base_font
+
+
+static func count_font_size(font: Font, height: float, limit: int) -> int:
+	var point_size := mini(floori(height), limit)
+	while point_size > 1 and font.get_height(point_size) > height:
+		point_size -= 1
+	return maxi(1, point_size)
+
+
+# Identical on the minimap, the full survey and the current-room readout.
+# Contrast is measured against the dark number plate, even in a lit room.
+const MINE_TONES := [
+	Color("#92e8c6"), Color("#8bd7ff"), Color("#ffdb70"),
+	Color("#ff996e"), Color("#ff898c"), Color("#ff9dce"),
+	Color("#d5adff"), Color("#a5baff"), Color("#fff6e0"),
+]
+
+
+static func count_color(adjacent: int) -> Color:
+	return MINE_TONES[adjacent] if adjacent >= 0 and adjacent < MINE_TONES.size() else Color.WHITE
 
 
 static func apply_rect(control: Control, rect: Rect2) -> void:

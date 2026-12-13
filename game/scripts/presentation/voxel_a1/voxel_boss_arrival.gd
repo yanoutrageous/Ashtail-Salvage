@@ -1,10 +1,14 @@
 extends Control
 
 const SkinKit := preload("res://scripts/presentation/art10_ui_skin_kit.gd")
+const Palette := preload("res://scripts/presentation/voxel_a1/voxel_enemy_palette.gd")
 const PROFILES := {
+	&"field_rush": {"name": "三等 · 高身奶蛙", "cue": "窄道冲扑  ·  往两侧躲", "color": Color("#edb76d"), "icon": &"fists", "scale": 1.0},
+	&"field_slam": {"name": "二等 · 宽身奶蛙", "cue": "抬腹落震  ·  退出光斑", "color": Color("#ed9a57"), "icon": &"fists", "scale": 1.0},
+	&"field_sweep": {"name": "一等 · 哈迪斯", "cue": "双叉横扫  ·  绕向侧后", "color": Color("#dbad83"), "icon": &"fists", "scale": 1.0},
 	&"directional_guard": {"name": "闸门工偶", "cue": "正面重甲  ·  等待收招", "color": Color("#e9a15d"), "icon": &"fists", "scale": 2.04},
-	&"four_way_laser": {"name": "四路配电桩", "cue": "四向光束  ·  避开轴线", "color": Color("#78d6e8"), "icon": &"coil", "scale": 1.65},
-	&"magnetic_pull": {"name": "磁拖回收机", "cue": "磁力牵引  ·  远离核心", "color": Color("#d7a0ec"), "icon": &"magnet", "scale": 1.65},
+	&"four_way_laser": {"name": "四路配电桩", "cue": "四向光束  ·  避开轴线", "color": Palette.PYLON, "icon": &"coil", "scale": 1.49},
+	&"magnetic_pull": {"name": "磁拖回收机", "cue": "磁力牵引  ·  远离核心", "color": Palette.MAGNET, "icon": &"magnet", "scale": 1.40},
 }
 
 const REVEAL_SECONDS := 0.22

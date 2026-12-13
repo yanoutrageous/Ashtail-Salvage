@@ -97,7 +97,23 @@ func _project(state: Dictionary, presentation: Dictionary) -> Dictionary:
 			"effect": str(raw.get("player_effect", "")),
 			"enabled": bool(raw.get("enabled", false)),
 			"disabled_reason": str(raw.get("player_disabled_reason", raw.get("disabled_reason", raw.get("reason", ""))))})
+		if state.get("event_type") == "shop" and raw.get("id") == "buy":
+			var slot := int(raw.get("payload", {}).get("slot", -1))
+			for offer: Dictionary in state.get("offers", []):
+				if int(offer.slot) == slot:
+					options.back()["item"] = offer.item
+					options.back()["shelf"] = slot + 1
+					break
+	var meter := "黑币  %d" % int(presentation.get("black_coin", 0))
+	match str(state.get("event_type", "")):
+		"altar", "first_aid":
+			meter = "生命 %d    " % int(presentation.get("hp", 0)) + meter
+		"mechanism":
+			meter = "战力 %d     生命 %d" % [int(presentation.get("power", 0)), int(presentation.get("hp", 0))]
+		"relief":
+			meter = "压力 %d%%    " % int(presentation.get("pressure", 0)) + meter
 	return {"room_id": scope, "phase_id": str(state.get("event_type", "")), "revision": _revision,
+		"title": str(state.get("player_title", "你的选择")), "meter": meter,
 		"speaker": str(state.get("speaker", state.get("player_title", ""))),
 		"lines": _lines(state), "options": options}
 
@@ -126,11 +142,16 @@ func _request(request: Dictionary) -> void:
 	option["input_guard_payload"] = payload.duplicate(true)
 	var id := str(option.get("id", ""))
 	var error := ""
-	if id == "prepare" and _amount != null:
-		_amount.apply()
-		if int(_amount.value) <= 0:
-			error = "请输入大于零的金额。"
+	if id in ["prepare", "deposit"] and _amount != null:
+		var entered := _amount.get_line_edit().text.strip_edges()
+		if not entered.is_valid_int() or int(entered) <= 0:
+			error = "请输入大于零的整数。"
+		elif int(entered) > int(_amount.max_value):
+			error = "本金超过了现有黑币。"
+		elif id == "deposit" and int(entered) != int(payload.get("amount", 0)):
+			error = "本金已改变，请先更新报价，再确认存入。"
 		else:
+			_amount.apply()
 			payload["amount"] = int(_amount.value)
 	if id == "compress":
 		if _selected_items.size() != 2:
@@ -144,6 +165,8 @@ func _request(request: Dictionary) -> void:
 			payload.merge(option.get("confirmation_payload", {}), true)
 	if not error.is_empty():
 		dialogue.apply_result({"request": request, "ok": false, "committed": false, "message": error})
+		if id == "prepare" and _amount != null:
+			_amount.get_line_edit().grab_focus()
 		return
 	last_action_id = _action_id(payload, index)
 	payload["action_id"] = last_action_id
@@ -173,7 +196,6 @@ func apply_committed_result(request: Dictionary, result: Dictionary, state: Dict
 	return applied
 
 func _build_fields() -> void:
-	var amount_value := _amount.value if is_instance_valid(_amount) else 0.0
 	if is_instance_valid(_fields):
 		_fields.get_parent().remove_child(_fields)
 		_fields.queue_free()
@@ -188,21 +210,30 @@ func _build_fields() -> void:
 		var label := Label.new()
 		label.name = "EventProgress"
 		label.text = progress
+		label.add_theme_color_override("font_color", Color("#f9dc9a"))
 		label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		_fields.add_child(label)
 	var inputs: Array = _state.get("input_fields", [])
-	if inputs.has("amount") and bool(_state.get("requires_prepare", false)):
+	if inputs.has("amount"):
 		var caption := Label.new()
-		caption.text = "存入金额"
+		caption.text = "存入本金  ·  先更新报价，再确认存入"
 		_fields.add_child(caption)
 		_amount = SpinBox.new()
 		_amount.name = "EventAmount"
 		_amount.min_value = 0
 		_amount.max_value = maxi(0, int(_presentation.get("black_coin", 0)))
 		_amount.step = 1
-		_amount.value = amount_value
+		_amount.custom_minimum_size.y = 40
+		_amount.get_line_edit().select_all_on_focus = true
+		for option: Dictionary in _options:
+			if str(option.get("id", "")) == "deposit":
+				_amount.value = int(option.get("payload", {}).get("amount", 0))
+				break
 		_fields.add_child(_amount)
 		_native_input(_amount.get_line_edit())
+		_amount.get_line_edit().text_submitted.connect(func(_value: String) -> void:
+			dialogue.call_deferred("_step_focus", 1)
+		)
 	if inputs.has("instance_ids") and not bool(_state.get("completed", false)):
 		var caption := Label.new()
 		caption.text = "选择两件一档普通收藏品"
@@ -256,7 +287,8 @@ func _progress_text() -> String:
 		parts.append("已完成")
 	for pair in [["threshold", "当前门槛"], ["wins", "胜局"], ["losses", "负局"], ["tier", "当前档位"], ["global_tier", "累计档位"]]:
 		if _state.has(pair[0]):
-			parts.append("%s：%s" % [pair[1], str(_state[pair[0]])])
+			var value := str(ceili(float(_state.threshold))) if pair[0] == "threshold" else str(_state[pair[0]])
+			parts.append("%s：%s" % [pair[1], value])
 	if _state.get("rounds") is Array:
 		parts.append("已完成 %d 局" % _state.rounds.size())
 	var work: Dictionary = _state.get("contract", {})

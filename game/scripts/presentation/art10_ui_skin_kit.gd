@@ -1,8 +1,6 @@
 extends RefCounted
 class_name Art10UISkinKit
 
-const ContentDBAccessScript := preload("res://scripts/core/content/content_db_access.gd")
-
 # ART-10R UI skin kit is presentation-only. It owns shared pixel UI styling,
 # player-visible copy cleanup, and Base confirmed draft layout metrics.
 
@@ -10,15 +8,11 @@ const UILayoutProfileScript := preload("res://scripts/ui/shell/ui_layout_profile
 const Art09ManifestAssetMappingScript := preload("res://scripts/presentation/art09_manifest_asset_mapping.gd")
 const Art21UIPlacementContractScript := preload("res://scripts/presentation/art21_ui_placement_contract.gd")
 
-const DISPLAY_FONT_ASSET_ID := &"ui.font.fusion_pixel"
-const READABLE_FONT_ASSET_ID := &"ui.art23.long_term.font.body"
 const StationSkin := preload("res://scripts/ui/shell/station_ui_skin.gd")
 const CANVAS_SIZE := Vector2(1280, 720)
 const MIN_RUNTIME_UI_SCALE := 1.0
 const MAX_RUNTIME_UI_SCALE := 1.5
 
-static var _display_font_cache: Font
-static var _readable_font_cache: Font
 static var _player_ui_theme_cache: Theme
 static var _runtime_ui_scale_factor := 1.0
 
@@ -142,8 +136,8 @@ const ICON_SIZES := {
 }
 
 const COLORS := {
-	&"text": Color("#e6eeeb"),
-	&"muted": Color("#a9bfc3"),
+	&"text": Color("#efe6d3"),
+	&"muted": Color("#b9beb2"),
 	&"caption": Color(0.68, 0.76, 0.70, 1.0),
 	&"panel": Color(0.020, 0.041, 0.046, 0.48),
 	&"panel_deep": Color(0.010, 0.022, 0.028, 0.58),
@@ -151,7 +145,7 @@ const COLORS := {
 	&"slot": Color(0.038, 0.064, 0.064, 0.58),
 	&"gold": Color("#e9bd76"),
 	&"gold_dark": Color(0.28, 0.18, 0.06, 0.96),
-	&"accent": Color("#86cbc7"),
+	&"accent": Color("#cab080"),
 	&"warning": Color(0.95, 0.72, 0.30, 1.0),
 	&"danger": Color(0.94, 0.34, 0.28, 1.0),
 	&"shadow": Color(0.0, 0.0, 0.0, 0.42),
@@ -225,39 +219,32 @@ const RUN_RECTS := {
 
 
 static func pixel_font() -> Resource:
-	if _display_font_cache != null:
-		return _display_font_cache
-	var display_font := _font_asset(DISPLAY_FONT_ASSET_ID)
-	if display_font == null:
-		return null
-	var readable_fallback := _font_asset(READABLE_FONT_ASSET_ID)
-	_apply_player_font_runtime_policy(display_font, true)
-	_apply_player_font_runtime_policy(readable_fallback, false)
-	var font_stack := FontVariation.new()
-	font_stack.resource_name = "FusionPixelDisplayWithNotoGlyphFallback"
-	font_stack.base_font = display_font
-	if readable_fallback != null:
-		font_stack.fallbacks = [readable_fallback]
-	_display_font_cache = font_stack
-	return _display_font_cache
+	return StationSkin.FONT
 
 
 static func readable_font() -> Resource:
-	if _readable_font_cache != null:
-		return _readable_font_cache
-	_readable_font_cache = StationSkin.FONT
-	return _readable_font_cache
+	return pixel_font()
 
 
 static func font_for_role(_role: StringName) -> Resource:
-	return readable_font()
+	return pixel_font()
 
 
 static func set_runtime_ui_scale_factor(value: float) -> float:
 	var resolved := normalize_runtime_ui_scale_factor(value)
+	if is_equal_approx(resolved, _runtime_ui_scale_factor):
+		return _runtime_ui_scale_factor
 	_runtime_ui_scale_factor = resolved
-	if _player_ui_theme_cache != null:
-		_apply_runtime_ui_scale_to_theme(_player_ui_theme_cache)
+	var shared := _player_ui_theme_cache
+	if shared != null:
+		# Every font token shares the same control tree. Invalidate it only once,
+		# after all 19 sizes agree, including RichTextLabel and dropdown items.
+		var blocked := shared.is_blocking_signals()
+		shared.set_block_signals(true)
+		_apply_runtime_ui_scale_to_theme(shared)
+		shared.set_block_signals(blocked)
+		if not blocked:
+			shared.emit_changed()
 	return _runtime_ui_scale_factor
 
 
@@ -283,25 +270,12 @@ static func player_ui_font() -> Font:
 	return readable_font() as Font
 
 
-static func _apply_player_font_runtime_policy(font: Font, pixel_primary: bool) -> void:
-	if not (font is FontFile):
-		return
-	var font_file := font as FontFile
-	font_file.allow_system_fallback = false
-	if pixel_primary:
-		font_file.antialiasing = TextServer.FONT_ANTIALIASING_NONE
-		font_file.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_DISABLED
-	else:
-		font_file.antialiasing = TextServer.FONT_ANTIALIASING_GRAY
-		font_file.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_AUTO
-
-
 static func player_ui_theme() -> Theme:
 	if _player_ui_theme_cache != null:
 		return _player_ui_theme_cache
 	var readable := readable_font()
 	var shared_theme := Theme.new()
-	shared_theme.resource_name = "I4RoleSeparatedPlayerUITheme"
+	shared_theme.resource_name = "PlayerPixelUITheme"
 	shared_theme.set_type_variation(&"TooltipLabel", &"Label")
 	shared_theme.set_type_variation(&"TooltipPanel", &"PopupPanel")
 	if readable is Font:
@@ -522,13 +496,6 @@ static func registered_popup_style() -> StyleBox:
 static func registered_slider_style(state: StringName = &"secondary") -> StyleBox:
 	var tone := &"selected" if state == &"primary" else &"slot"
 	return style_box_from_texture_with_insets(StationSkin.BUTTONS[tone], Vector4(2, 6, 2, 6), Vector4.ONE * 6.0)
-
-
-static func _font_asset(asset_id: StringName) -> Font:
-	var resource := ContentDBAccessScript.get_asset_ref(asset_id)
-	if resource is Font:
-		return resource as Font
-	return null
 
 
 static func font_role_for_token(token: StringName) -> StringName:

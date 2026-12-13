@@ -4,6 +4,19 @@ class_name MainMenuModel
 const NavigationIntentScript := preload("res://scripts/ui/app_shell/navigation_intent.gd")
 const PresentationMappingScript := preload("res://scripts/presentation/presentation_mapping.gd")
 
+static func equipped_names(snapshot: Dictionary) -> PackedStringArray:
+	var active := bool(snapshot.get("run_active", false))
+	var ids: Array = snapshot.get("departure_equipment", [])
+	var names := PackedStringArray()
+	if not active and ids.is_empty():
+		return names
+	var items: Array = snapshot.get("equipped_items", []) if active else snapshot.get("meta_progress_summary", {}).get("warehouse_items", [])
+	for item in items:
+		if item is Dictionary and (active or item.get("instance_id") in ids):
+			var title := str(item.get("display_name", "")).strip_edges()
+			if not title.is_empty(): names.append(title)
+	return names
+
 
 static func build() -> Dictionary:
 	return {
@@ -18,16 +31,24 @@ static func build() -> Dictionary:
 			{
 				"id": &"deploy",
 				"label": "出发探索",
-				"description": "进入洞口前往整备区，确认地图、携带物与本局委托。",
+				"description": "开始第一次回收演练，或继续当前探索。",
 				"target": NavigationIntentScript.TARGET_DEPLOY,
+				"payload": {"quick_departure": true},
 				"requires_confirm": false,
 				"has_badge": false,
 				"art09_asset_ref": PresentationMappingScript.main_menu_entry_icon_ref(&"deploy"),
 			},
 			{
+				"id": &"briefing",
+				"label": "出发整备",
+				"description": "选择地图、委托与携带物，或查看仓库。",
+				"target": NavigationIntentScript.TARGET_DEPLOY,
+				"requires_confirm": false,
+			},
+			{
 				"id": &"long_term",
 				"label": "长期系统",
-				"description": "前往基地下层，查看天赋树、档案与长期记录。",
+				"description": "查看任务档案、研究解锁和天赋。",
 				"target": NavigationIntentScript.TARGET_LONG_TERM,
 				"requires_confirm": false,
 				"has_badge": false,
@@ -54,7 +75,7 @@ static func build() -> Dictionary:
 		],
 		"notice": {
 			"title": "基地公告",
-			"body": "整备完成后即可出发。\n长期记录请到基地下层查看。",
+			"body": "读雷险，搜物资，撤离后带回战利品。",
 		},
 		"shortcuts": [
 			{
@@ -82,7 +103,7 @@ static func build() -> Dictionary:
 			{
 				"id": &"shortcut_codex",
 				"label": "快捷：图鉴",
-				"description": "前往长期系统查看已记录的图鉴。",
+				"description": "查看已记录的怪物、装备和藏品图鉴。",
 				"target": NavigationIntentScript.TARGET_LONG_TERM,
 				"payload": {"entry_id": &"codex"},
 				"has_badge": false,

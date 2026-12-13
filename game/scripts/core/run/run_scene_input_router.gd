@@ -47,6 +47,9 @@ static func run_action(event: InputEvent) -> StringName:
 	):
 		return ACTION_JUMP
 	for binding: Dictionary in RUN_ACTION_BINDINGS:
+		# Only explicit debug commands may restart a run. R is a player action.
+		if binding.route_action == ACTION_DEBUG_RESTART_RUN and not event is InputEventAction:
+			continue
 		if RuntimeInputProfileScript.event_pressed(event, StringName(binding["input_action"])):
 			return StringName(binding["route_action"])
 	return ACTION_NONE

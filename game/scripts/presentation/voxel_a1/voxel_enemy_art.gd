@@ -2,6 +2,7 @@ extends RefCounted
 ## Faceted bodies, wings and ground markers use the same units as the encounter.
 
 const WORN_METAL := preload("res://scripts/presentation/voxel_a1/voxel_worn_metal.gdshader")
+const Palette := preload("res://scripts/presentation/voxel_a1/voxel_enemy_palette.gd")
 
 const TEAL := Color("#57c2b0")
 const VIOLET := Color("#a286e0")
@@ -233,7 +234,7 @@ static func drone_parts(body: Node3D, rotor: Node3D) -> MeshInstance3D:
 	armor(body, Vector3(0, 0.28, 0.36), Vector3(0.58, 0.43, 0.16), COPPER)
 	armor(body, Vector3(0, 0.28, 0.445), Vector3(0.44, 0.31, 0.10), DARK)
 	armor(body, Vector3(0, 0.28, 0.49), Vector3(0.29, 0.22, 0.067), Color("#416a7e"))
-	var lens := faceted(body, Vector3(0, 0.28, 0.532), Vector3(0.177, 0.139, 0.055), Color("#7adceb"), "gem", true)
+	var lens := faceted(body, Vector3(0, 0.28, 0.532), Vector3(0.177, 0.139, 0.055), Palette.SCOUT, "gem", true)
 	var glass := faceted(body, Vector3(-0.048, 0.315, 0.557), Vector3(0.072, 0.039, 0.014), Color("#a0d6df"), "plate")
 	var glass_material := glass.material_override as StandardMaterial3D
 	glass_material.roughness = 0.19
@@ -256,6 +257,71 @@ static func drone_parts(body: Node3D, rotor: Node3D) -> MeshInstance3D:
 	return lens
 
 
+static func pylon_parts(body: Node3D) -> Dictionary:
+	var shell := Color("#4d4942")
+	var brass := Color("#9a794a")
+	armor(body, Vector3(0, 0.07, 0), Vector3(0.99, 0.14, 0.94), DARK)
+	armor(body, Vector3(0, 0.20, 0), Vector3(0.78, 0.29, 0.73), shell)
+	armor(body, Vector3(0, 0.37, 0), Vector3(0.58, 0.18, 0.53), brass)
+	armor(body, Vector3(0, 0.48, 0), Vector3(0.40, 0.11, 0.37), DARK)
+	var lamps: Array[MeshInstance3D] = []
+	var sockets: Array[Node3D] = []
+	lamps.append(faceted(body, Vector3(0, 0.56, 0), Vector3(0.25, 0.20, 0.25), Palette.PYLON, "gem", true))
+	for dir: Vector3 in [Vector3.FORWARD, Vector3.RIGHT, Vector3.BACK, Vector3.LEFT]:
+		var port := Node3D.new()
+		port.rotation.y = atan2(dir.x, dir.z)
+		port.position = dir * 0.36
+		body.add_child(port)
+		armor(port, Vector3(0, 0.23, 0.09), Vector3(0.33, 0.25, 0.29), brass)
+		armor(port, Vector3(0, 0.22, 0.20), Vector3(0.24, 0.20, 0.12), Color("#756a51"))
+		var socket := faceted(port, Vector3(0, 0.22, 0.27), Vector3(0.135, 0.10, 0.07), Palette.PYLON, "gem", true)
+		lamps.append(socket)
+		sockets.append(socket)
+	return {"emitters": sockets, "energy_parts": lamps}
+
+
+static func reel_parts(body: Node3D) -> Dictionary:
+	var rust := Color("#91533d")
+	var plate := Color("#55545a")
+	armor(body, Vector3(0, 0.34, 0), Vector3(1.10, 0.26, 0.58), plate)
+	armor(body, Vector3(0, 0.15, -0.03), Vector3(0.79, 0.22, 0.46), DARK)
+	var winch := Node3D.new()
+	winch.position = Vector3(0, 0.28, 0.22)
+	body.add_child(winch)
+	armor(winch, Vector3.ZERO, Vector3(0.64, 0.31, 0.32), Color("#32282b"))
+	for ring in 6:
+		armor(winch, Vector3((ring - 2.5) * 0.10, 0, 0), Vector3(0.060, 0.36, 0.36), rust if ring % 2 == 0 else COPPER)
+	for side in [-1.0, 1.0]:
+		armor(body, Vector3(side * 0.43, 0.33, 0.16), Vector3(0.25, 0.42, 0.48), rust)
+		armor(body, Vector3(side * 0.43, 0.51, 0.16), Vector3(0.26, 0.09, 0.49), STEEL)
+	var lamp := faceted(body, Vector3(0.42, 0.35, 0.42), Vector3(0.14, 0.115, 0.09), Palette.CABLE, "gem", true)
+	var status := faceted(body, Vector3(0.41, 0.568, 0.16), Vector3(0.16, 0.055, 0.085), Palette.CABLE, "plate", true)
+	var tip := Node3D.new()
+	tip.position = Vector3(0, 0.10, 0.29)
+	body.add_child(tip)
+	return {"emitters": [tip], "energy_parts": [lamp, status], "winch": winch}
+
+
+static func magnet_parts(body: Node3D) -> Dictionary:
+	var shell := Color("#514b5b")
+	var rim := Color("#716779")
+	armor(body, Vector3(0, 0.14, -0.08), Vector3(1.06, 0.27, 0.81), DARK)
+	armor(body, Vector3(0, 0.31, -0.22), Vector3(0.83, 0.39, 0.46), shell)
+	var lamps: Array[MeshInstance3D] = []
+	for side in [-1.0, 1.0]:
+		var x: float = side * 0.36
+		armor(body, Vector3(x, 0.40, 0.12), Vector3(0.26, 0.47, 0.61), shell)
+		armor(body, Vector3(x, 0.55, 0.29), Vector3(0.28, 0.18, 0.35), rim)
+		armor(body, Vector3(x, 0.35, 0.43), Vector3(0.26, 0.29, 0.22), STEEL)
+		lamps.append(faceted(body, Vector3(x, 0.43, 0.54), Vector3(0.12, 0.11, 0.06), Palette.MAGNET, "plate", true))
+	for ring in 4:
+		lamps.append(faceted(body, Vector3((ring - 1.5) * 0.11, 0.36, 0.05), Vector3(0.068, 0.23, 0.23), Palette.MAGNET, "plate", true))
+	var core := Node3D.new()
+	core.position = Vector3(0, 0.27, 0.35)
+	body.add_child(core)
+	return {"emitters": [core], "energy_parts": lamps}
+
+
 static func bat_face(body: Node3D) -> MeshInstance3D:
 	armor(body, Vector3(0, 0.39, 0.23), Vector3(0.47, 0.26, 0.21), Color("#50374f"), 0.88, false)
 	armor(body, Vector3(0, 0.31, 0.34), Vector3(0.31, 0.17, 0.13), Color("#2f213e"), 0.88, false)
@@ -271,15 +337,62 @@ static func bat_face(body: Node3D) -> MeshInstance3D:
 	return faceted(body, Vector3(0, 0.315, 0.414), Vector3(0.19, 0.11, 0.10), Color("#e7b1ff"), "gem", true)
 
 
-static func gel_details(body: Node3D, dim: Vector3) -> MeshInstance3D:
-	for edge in [-1.0, 1.0]:
-		var bead := faceted(body, Vector3(edge * dim.x * 0.36, dim.y * 0.19, dim.z * 0.18), dim * Vector3(0.49, 0.39, 0.57), Color("#48694c"))
-		var gel_material := bead.material_override as StandardMaterial3D
-		gel_material.roughness = 0.31
-		gel_material.metallic_specular = 0.58
-		armor(body, Vector3(edge * dim.x * 0.33, dim.y * 0.60, dim.z * 0.27), dim * Vector3(0.16, 0.11, 0.17), Color("#9bb49a"), 0.29, false)
-	armor(body, Vector3(0, dim.y * 0.25, dim.z * 0.45), dim * Vector3(0.41, 0.23, 0.11), Color("#324142"), 0.68, false)
-	return faceted(body, Vector3(0, dim.y * 0.27, dim.z * 0.50), dim * Vector3(0.26, 0.18, 0.075), Color("#b9e46e"), "gem", true)
+# A stepped bell with a scalloped skirt. The eyes sit on the upper
+# slope so the expression survives the steep orthographic room camera.
+static func gel(body: Node3D, small: bool) -> Dictionary:
+	var scale_factor := 0.67 if small else 1.0
+	var skin := faceted(body, Vector3.ZERO, Vector3.ONE * scale_factor, Color.WHITE)
+	if not masses.has("gel"):
+		masses["gel"] = _gel_mesh()
+	skin.mesh = masses["gel"]
+	var material := skin.material_override as StandardMaterial3D
+	material.roughness = 0.33
+	material.metallic_specular = 0.54
+	var mask := Node3D.new()
+	body.add_child(mask)
+	mask.position = Vector3(0, 0.48, 0.261) * scale_factor
+	mask.rotation.x = -0.82
+	mask.scale = Vector3.ONE * scale_factor
+	var eyes: Array[MeshInstance3D] = []
+	var ink := Color("#15212a")
+	for side: int in [-1, 1]:
+		var x := 0.165 * side
+		var socket := faceted(mask, Vector3(x, 0.048, 0.041), Vector3(0.183, 0.204, 0.074), ink, "armor", true)
+		socket.rotation.z = side * 0.22
+		eyes.append(faceted(mask, Vector3(x, 0.042, 0.078), Vector3(0.090, 0.108, 0.035), Color("#fffed0"), "armor", true))
+		faceted(mask, Vector3(x * 1.46, -0.11, 0.024), Vector3(0.082, 0.042, 0.031), Color("#dc9157"), "armor", true)
+	faceted(mask, Vector3(0, -0.105, 0.065), Vector3(0.145, 0.048, 0.035), ink, "armor", true)
+	return {"energy_parts": eyes, "gel_mask": mask, "gel_scale": scale_factor}
+
+
+static func _gel_mesh() -> ArrayMesh:
+	var map := {}
+	var step := Vector3(0.067, 0.067, 0.061)
+	const RADII := [5.7, 6.9, 7.1, 6.7, 6.3, 6.1, 5.8, 5.25, 4.25, 2.8]
+	const SHADES := ["#224944", "#287258", "#399059", "#4ba557", "#6eb54b", "#7ac746", "#83ca45", "#9bdd43", "#b1e452", "#c8ee71"]
+	for layer in RADII.size():
+		for x in range(-7, 7):
+			for z in range(-7, 7):
+				var delta := Vector2(float(x) + 0.5, float(z) + 0.5 + layer * 0.08)
+				var rim := cos(delta.angle() * 6.0) * 0.66 if layer < 3 else 0.0
+				if delta.length() > float(RADII[layer]) + rim:
+					continue
+				var color := Color(SHADES[layer])
+				if x <= -2 and z in [-4,-3,-2] and layer >= 7:
+					color = Color("#f9ffc6")
+				elif x >= 3 and z == -2 and layer >= 6:
+					color = Color("#e1ff89")
+				elif layer in [3,4,5] and ((x * 43 + z * 71) % 7 == 1):
+					color = color.darkened(0.16)
+				map[Vector3i(x, layer, z)] = color
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for index: Vector3i in map:
+		var center := (Vector3(index) + Vector3.ONE * 0.5) * step
+		for side: Vector3i in [Vector3i.RIGHT, Vector3i.LEFT, Vector3i.UP, Vector3i.DOWN, Vector3i.BACK, Vector3i.FORWARD]:
+			if not map.has(index + side):
+				_block_face(st, center, step, Vector3(side), map[index])
+	return st.commit()
 
 
 static func ironback_parts(row: Dictionary, body: Node3D) -> void:

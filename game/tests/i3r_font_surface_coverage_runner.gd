@@ -3,7 +3,7 @@ extends SceneTree
 const SkinKit := preload("res://scripts/presentation/art10_ui_skin_kit.gd")
 const InteractableScript := preload("res://scripts/gameplay/interaction/g41_interactable.gd")
 
-const DISPLAY_FONT_PATH := "res://assets/fonts/FusionPixel.otf"
+const DISPLAY_FONT_PATH := "res://assets/fonts/FZXS12.ttf"
 const FALLBACK_FONT_PATH := "res://assets/fonts/NotoSansCJKsc-Regular.otf"
 
 var failures: Array[String] = []
@@ -323,10 +323,12 @@ func _check_font(font: Font, consumer: String) -> void:
 		failures.append("%s did not resolve the shared font stack: %s" % [consumer, font])
 		return
 	var variation := font as FontVariation
+	while variation.base_font is FontVariation:
+		variation = variation.base_font as FontVariation
 	var base_path := variation.base_font.resource_path if variation.base_font != null else ""
 	_require(
 		base_path == DISPLAY_FONT_PATH,
-		"%s primary font is not FusionPixel: %s" % [
+		"%s primary font is not FZXS12: %s" % [
 			consumer,
 			base_path,
 		]
@@ -353,7 +355,7 @@ func _fail_and_finish(message: String) -> void:
 func _finish() -> void:
 	if failures.is_empty():
 		print(
-			"I3R_FONT_SURFACE_COVERAGE=PASS controls=%d visible_controls=%d tooltips=%d settings_popups=%d surfaces=%s primary=FusionPixel fallback=Noto"
+			"I3R_FONT_SURFACE_COVERAGE=PASS controls=%d visible_controls=%d tooltips=%d settings_popups=%d surfaces=%s primary=FZXS12 fallback=Noto"
 			% [
 				checked_text_controls,
 				checked_visible_controls,

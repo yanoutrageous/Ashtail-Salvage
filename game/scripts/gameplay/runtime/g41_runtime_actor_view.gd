@@ -43,6 +43,9 @@ var state_label: Label
 var health_fill: ColorRect
 var health_background: ColorRect
 var identity_label: Label
+var health_trail: ColorRect
+var alert := false
+var _tag_slot := 0
 var cached_visual_scale := 1.0
 var cached_visual_offset := Vector2.ZERO
 var cached_shadow_scale := Vector2.ONE
@@ -109,6 +112,10 @@ func configure(next_subject: StringName, snapshot: Dictionary) -> void:
 	_ensure_enemy_visual()
 	if starts_enemy_appearance:
 		_start_appearance_envelope()
+	var warning := next_visual_state in [&"warning", &"aim"] and hp > 0
+	if alert != warning:
+		alert = warning
+		get_node("HealthBarAnchor").queue_redraw()
 	var signature := "%s|%s|%s|%d|%d|%s|%d" % [
 		String(subject),
 		String(visual_state),
@@ -172,6 +179,8 @@ func _process(delta: float) -> void:
 	if not enemy_visual_enabled:
 		return
 	_advance_transient_state(delta)
+	if health_trail != null and health_trail.size.x > health_fill.size.x:
+		health_trail.size.x = move_toward(health_trail.size.x, health_fill.size.x, delta * 116.0)
 	var frame_count := EnemyVisualCatalog.frame_count(subject, visual_state, visual_variant)
 	var reduce_motion := Art24MotionSettingsScript.reduce_motion_enabled()
 	if reduce_motion:
@@ -286,6 +295,7 @@ func _ensure_contract_nodes() -> void:
 		# itself is depth-sorted behind the altar or a doorway.
 		health_bar_anchor.z_as_relative = false
 		health_bar_anchor.z_index = ENEMY_STATUS_Z
+		health_bar_anchor.draw.connect(_draw_alert.bind(health_bar_anchor))
 	if visual_root.get_node_or_null("ProgramPlaceholder") == null:
 		var polygon := Polygon2D.new()
 		polygon.name = "ProgramPlaceholder"
@@ -293,15 +303,22 @@ func _ensure_contract_nodes() -> void:
 	if get_node_or_null("HealthBarAnchor/HealthBackground") == null:
 		var background := ColorRect.new()
 		background.name = "HealthBackground"
+		background.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		background.position = Vector2(-36, -30)
 		background.size = Vector2(72, 7)
 		background.color = Color(0.035, 0.026, 0.024, 0.96)
 		get_node("HealthBarAnchor").add_child(background)
+		health_trail = ColorRect.new()
+		health_trail.name = "HealthLost"
+		health_trail.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		health_trail.color = Color("#ffcf72")
+		get_node("HealthBarAnchor").add_child(health_trail)
 		var fill := ColorRect.new()
 		fill.name = "HealthFill"
+		fill.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		fill.position = Vector2(-35, -29)
 		fill.size = Vector2(70, 5)
-		fill.color = Color(0.88, 0.24, 0.20, 1.0)
+		fill.color = Color("#ee5642")
 		get_node("HealthBarAnchor").add_child(fill)
 	if get_node_or_null("HealthBarAnchor/IdentityLabel") == null:
 		var identity := Label.new()
@@ -310,15 +327,15 @@ func _ensure_contract_nodes() -> void:
 		identity.size = Vector2(96, 15)
 		identity.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		identity.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-		identity.autowrap_mode = TextServer.AUTOWRAP_OFF
 		identity.clip_text = false
 		identity.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		Art10UISkinKitScript.apply_composition_label(
 			identity,
 			&"status",
-			10,
-			Color(0.96, 0.86, 0.58, 1.0)
+			16,
+			Color("#ffe6ac")
 		)
+		identity.autowrap_mode = TextServer.AUTOWRAP_OFF
 		identity.add_theme_color_override("font_outline_color", Color(0.0, 0.0, 0.0, 0.95))
 		identity.add_theme_constant_override("outline_size", 3)
 		get_node("HealthBarAnchor").add_child(identity)
@@ -355,6 +372,9 @@ func _apply_placeholder() -> void:
 		health_fill.visible = show_health
 		var inner_width := _enemy_health_bar_width() - 2.0
 		health_fill.size.x = inner_width * float(hp) / float(max_hp)
+		if health_trail != null:
+			health_trail.visible = show_health
+			health_trail.size.x = maxf(health_trail.size.x, health_fill.size.x)
 	if identity_label != null:
 		identity_label.visible = show_health and enemy_power >= 0 and not enemy_name.is_empty()
 		if identity_label.visible:
@@ -577,23 +597,119 @@ func _invalidate_texture_selection() -> void:
 func _apply_enemy_health_position() -> void:
 	if not EnemyVisualCatalog.supports(subject):
 		return
-	var health_y := EnemyVisualCatalog.health_bar_y(subject)
+	var health_y := minf(EnemyVisualCatalog.health_bar_y(subject), -39.0 if subject == &"slimeling" else -52.0)
 	var bar_width := _enemy_health_bar_width()
-	var bar_height := 6.0 if subject == &"slimeling" else 7.0
+	var bar_height := 8.0
 	if health_background != null:
 		health_background.position = Vector2(-bar_width * 0.5, health_y)
 		health_background.size = Vector2(bar_width, bar_height)
 	if health_fill != null:
 		health_fill.position = Vector2(-bar_width * 0.5 + 1.0, health_y + 1.0)
 		health_fill.size.y = bar_height - 2.0
+		if health_trail != null:
+			health_trail.position = health_fill.position
+			health_trail.size.y = health_fill.size.y
 	if identity_label != null:
-		var identity_width := 60.0 if subject == &"slimeling" else 96.0
-		identity_label.position = Vector2(-identity_width * 0.5, health_y - 17.0)
-		identity_label.size = Vector2(identity_width, 15.0)
+		var font := identity_label.get_theme_font("font")
+		var px := identity_label.get_theme_font_size("font_size")
+		# Label's minimum size is updated by the next layout pass. Measure the
+		# new text now, including when a player changes UI scale in a fight.
+		var text_width := font.get_string_size(identity_label.text, HORIZONTAL_ALIGNMENT_CENTER, -1, px).x
+		var width := ceilf(maxf(bar_width, text_width + 4.0) * 0.5) * 2.0
+		var height := maxf(24.0, ceilf(font.get_height(px)))
+		identity_label.position = Vector2(-width * 0.5, health_y - height - 1.0)
+		identity_label.size = Vector2(width, height)
+		identity_label.get_parent().queue_redraw()
+
+
+# The room is compressed vertically and the camera zooms during travel.
+# Lay out the small labels in logical screen pixels, leaving the actor's
+# actual position and depth sorting alone.
+func place_health(reserved: Array[Rect2], ui_scale: float) -> void:
+	if health_background == null or not health_background.visible:
+		return
+	var anchor := health_background.get_parent() as Node2D
+	var axes := get_global_transform().get_scale().abs().max(Vector2.ONE * 0.01)
+	anchor.scale = Vector2.ONE / axes
+	var font_size := 16 + roundi(4.0 * (ui_scale - 1.0))
+	if identity_label.get_theme_font_size("font_size") != font_size:
+		identity_label.add_theme_font_size_override("font_size", font_size)
+		_apply_enemy_health_position()
+	var foot := global_position
+	var bounds := identity_label.get_rect().merge(health_background.get_rect())
+	var rise := 35.0 if subject == &"slimeling" else 50.0
+	if subject in [&"bat", &"reel", &"drone"]:
+		rise = 73.0
+	rise = maxf(rise, -EnemyVisualCatalog.health_bar_y(subject) * axes.y)
+	rise += visual_lift * G41RuntimeLayout.ROOM_RECT.size.y * axes.y
+	var upper := Vector2(-bounds.size.x * 0.5, -rise - bounds.size.y)
+	var lower := Vector2(upper.x, 14.0)
+	var shift := Vector2(roundf(bounds.size.x * 0.42), 0)
+	var gap := Vector2(0, bounds.size.y + 9.0)
+	var options := [upper, lower, upper - shift, upper + shift, lower - shift, lower + shift,
+		upper - gap, lower + gap, upper - gap * 2.0, lower + gap * 2.0]
+	var best := INF
+	var winner := 0
+	var point := (foot + upper).round()
+	for index in options.size():
+		var trial := (foot + Vector2(options[index])).round()
+		var rect := Rect2(trial, bounds.size).grow_individual(33.0 if alert else 5.0, 3.0, 5.0, 3.0)
+		var cost := float(index) * 26.0
+		# Hysteresis on near-contacts keeps moving packs from flipping sides.
+		if index == _tag_slot:
+			cost -= 95.0
+			rect = rect.grow(-2.0)
+		if trial.y < 8.0 or trial.y + bounds.size.y > 616.0:
+			cost += 5000.0
+		for other in reserved:
+			if rect.intersects(other):
+				cost += 280.0 + rect.intersection(other).get_area()
+		if cost < best:
+			best = cost
+			winner = index
+			point = trial
+		if index == 0 and cost <= 0.0 and _tag_slot == 0:
+			break
+	if winner != _tag_slot:
+		_tag_slot = winner
+		anchor.queue_redraw()
+	anchor.global_position = point - bounds.position
+	reserved.append(Rect2(point, bounds.size).grow_individual(32.0 if alert else 3.0, 3.0, 3.0, 3.0))
+
+
+func _draw_alert(anchor: Node2D) -> void:
+	if health_background == null or not health_background.visible:
+		return
+	if identity_label != null and identity_label.visible:
+		var board := Rect2(identity_label.position, identity_label.size).grow_individual(3, 0, 3, 2)
+		anchor.draw_rect(board, Color(0.055, 0.072, 0.089, 0.73))
+		var below := _tag_slot % 2 == 1 if _tag_slot < 2 or _tag_slot >= 6 else _tag_slot >= 4
+		var center := board.get_center().x
+		if _tag_slot in [2, 4]:
+			center += roundf(identity_label.size.x * 0.42)
+		elif _tag_slot in [3, 5]:
+			center -= roundf(identity_label.size.x * 0.42)
+		var edge := board.position.y if below else health_background.position.y + health_background.size.y
+		var point := Vector2(center, edge)
+		anchor.draw_colored_polygon(PackedVector2Array([point + Vector2(-4,0),
+			point + Vector2(4,0), point + Vector2(0,-4 if below else 4)]), Color("#f7ce82"))
+	if not alert:
+		return
+	# An exclamation and a triangle are legible even without hue.
+	var tip := health_background.position + Vector2(-17.0, -9.0)
+	if identity_label != null and identity_label.visible:
+		tip.x = minf(tip.x, identity_label.position.x - 17.0)
+	for i in 2:
+		var span := 15.0 if i == 0 else 12.0
+		anchor.draw_colored_polygon(PackedVector2Array([tip - Vector2(0, span),
+			tip + Vector2(span, span * 0.83), tip + Vector2(-span, span * 0.83)]),
+			Color("#20141b") if i == 0 else Color("#ffad53"))
+	anchor.draw_rect(Rect2(tip - Vector2(2, 5), Vector2(4, 8)), Color("#381925"))
+	anchor.draw_rect(Rect2(tip + Vector2(-2, 5), Vector2(4, 3)), Color("#381925"))
 
 
 func _enemy_health_bar_width() -> float:
-	return 54.0 if subject == &"slimeling" else 72.0
+	return 72.0 if subject == &"slimeling" else 124.0
 
 
 func _ellipse_points(radius_x: float, radius_y: float, point_count: int) -> PackedVector2Array:

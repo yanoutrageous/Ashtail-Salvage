@@ -66,6 +66,7 @@ static func default_config() -> Dictionary:
 		"schema_version": 1,
 		"route_mode": &"standard_run",
 		"source_page": &"unknown",
+		"run_origin": &"",
 		"profile_id": "default",
 		"config_id": "standard_10x10",
 		"map_config_id": "classic_10x10_standard",
@@ -318,11 +319,8 @@ static func authorize_with_meta(config: Dictionary, meta_summary: Dictionary) ->
 			equipment_slots[slot] = true
 
 	var profile := M3RItemUsabilityModelScript.build_profile_interfaces(meta_summary)
-	var selected_equipment_weight := 0
-	for item in selected_equipment:
-		selected_equipment_weight += maxi(0, int(item.get("weight", 0)))
-	var equipment_effects := M3RItemUsabilityModelScript.build_equipment_effects(selected_equipment)
-	var equipment_capacity := int(profile.get("equipment_capacity", M3RItemUsabilityModelScript.BASE_EQUIPMENT_CAPACITY))
+	# Only the owned instances above and the persisted profile supply admission weights.
+	var loadout := M3RItemUsabilityModelScript.project_loadout(profile, selected_equipment, selected_consumables)
 	var max_hp := int(profile.get("max_hp", 100))
 	var backpack_capacity := int(profile.get(
 		"backpack_capacity",
@@ -337,14 +335,12 @@ static func authorize_with_meta(config: Dictionary, meta_summary: Dictionary) ->
 	var search_reward_bonus := int(profile.get("search_reward_bonus", 0))
 	var scan_hint_bonus := int(profile.get("scan_hint_bonus", 0))
 	var power := RunBalanceCatalog.DEFAULT_POWER
-	for effect in equipment_effects:
+	for effect in loadout.equipment_effects:
 		match str(effect.get("effect_kind", "")):
 			"power":
 				power += int(effect.get("effect_amount", 0))
 			"max_hp":
 				max_hp += int(effect.get("effect_amount", 0))
-			"equipment_capacity":
-				equipment_capacity += int(effect.get("effect_amount", 0))
 			"backpack_capacity":
 				backpack_capacity += int(effect.get("effect_amount", 0))
 			"salvage_capacity":
@@ -357,13 +353,7 @@ static func authorize_with_meta(config: Dictionary, meta_summary: Dictionary) ->
 				search_reward_bonus += int(effect.get("effect_amount", 0))
 			"scan_hint":
 				scan_hint_bonus += int(effect.get("effect_amount", 0))
-	var carried_weight := 0
-	for item in selected_consumables:
-		var original_weight := maxi(1, int(item.get("base_weight", item.get("weight", 1))))
-		item["base_weight"] = original_weight
-		item["weight"] = maxi(1, original_weight - int(profile.get("consumable_weight_reduce", 0)))
-		carried_weight += maxi(0, int(item.get("weight", 0)))
-	if selected_equipment_weight + carried_weight > equipment_capacity:
+	if loadout.equipment_used > loadout.equipment_capacity:
 		issues.append("shared_weight_exceeds_authoritative_capacity")
 
 	var commission_offer_seed := M7ContentCatalogScript.commission_offer_seed(
@@ -398,45 +388,27 @@ static func authorize_with_meta(config: Dictionary, meta_summary: Dictionary) ->
 	normalized["difficulty_label"] = str(map_definition.get("difficulty_label", ""))
 	normalized["selected_difficulty"] = normalized["difficulty"]
 	normalized["selected_equipment_items"] = selected_equipment.duplicate(true)
-	normalized["selected_consumable_items"] = selected_consumables.duplicate(true)
+	normalized["selected_consumable_items"] = loadout.selected_consumable_items
 	normalized["selected_equipment_ids"] = selected_equipment_ids.duplicate()
 	normalized["selected_consumable_ids"] = selected_consumable_ids.duplicate()
 	normalized["selected_loadout"] = selected_equipment_ids.duplicate()
 	normalized["carried_consumables"] = selected_consumable_ids.duplicate()
-	normalized["equipment_effects"] = equipment_effects.duplicate(true)
+	normalized["equipment_effects"] = loadout.equipment_effects
 	normalized["warehouse_lite"] = M3RItemUsabilityModelScript.build_warehouse_lite(meta_summary)
 	normalized["codex_lite"] = M3RItemUsabilityModelScript.build_codex_lite(meta_summary)
 	normalized["bag_used"] = 0
 	normalized["bag_limit"] = backpack_capacity
 	normalized["backpack_capacity"] = backpack_capacity
-	normalized["equipment_capacity"] = equipment_capacity
-	normalized["equipment_used"] = selected_equipment_weight + carried_weight
+	normalized["equipment_capacity"] = loadout.equipment_capacity
+	normalized["equipment_used"] = loadout.equipment_used
 	normalized["max_hp"] = maxi(1, max_hp)
 	normalized["power"] = power
 	normalized["failure_salvage_capacity"] = failure_salvage_capacity
 	normalized["profile_fields"] = profile.duplicate(true)
 	if Z2Rules.applies_to(meta_summary):
-		normalized["profile_fields"]["cage_requires_acceptance"] = true
-		var ordinal := int(meta_summary.get("run_count", 0)) + 1
-		normalized["profile_fields"]["early_discovery_run"] = ordinal if meta_summary.get("tutorial_completed", false) and ordinal <= Z2EventRuntime.EARLY_DISCOVERY_RUNS else 0
-		var offered: Array[String] = []
-		var seen: Array = meta_summary.get("tutorial_completion_receipt", {}).get("visited_event_types", []).duplicate()
-		if ordinal <= Z2EventRuntime.EARLY_DISCOVERY_RUNS:
-			for record: Dictionary in meta_summary.get("history_records", []):
-				for event: String in record.get("early_offered_events", []):
-					if not offered.has(event):
-						offered.append(event)
-				for event: String in record.get("visited_event_types", []):
-					if not seen.has(event):
-						seen.append(event)
-		normalized["profile_fields"]["visited_event_types"] = seen
-		normalized["profile_fields"]["earlier_offers"] = offered
 		normalized["profile_fields"]["content_eligibility"] = Z2ContentEligibility.freeze_profile(meta_summary)
 		normalized["profile_fields"]["z2_fact_sequence_base"] = int(meta_summary.get("z2_fact_sequence", 0))
-		# Honor a paid or closed pre-upgrade camp offer only for its original departure.
-		var old_offer := _dictionary_from(meta_summary.get("z2_opening_offer", {}))
-		var departure_key := "%s:opening:%d" % [meta_summary.get("profile_id", ""), int(meta_summary.get("run_count", 0))]
-		normalized["z2_opening_offer"] = old_offer if old_offer.get("offer_key") == departure_key else {}
+		normalized["z2_opening_offer"] = _dictionary_from(meta_summary.get("z2_opening_offer", {}))
 	normalized["talent_interface"] = _array_from(profile.get("talent_directions", []))
 	normalized["active_talent_effects"] = _array_from(profile.get("active_talent_effects", []))
 	normalized["profile_id"] = str(meta_summary.get("profile_id", normalized.get("profile_id", "default")))

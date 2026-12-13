@@ -47,12 +47,11 @@ static func prewarm(raw_paths: Array[String]) -> Dictionary:
 	var missing_paths: Array[String] = []
 	var failure_paths: Array[String] = []
 	for path in declared_paths:
+		if contains(path):
+			already_cached += 1
+			continue
 		if not ResourceLoader.exists(path, "Texture2D"):
 			missing_paths.append(path)
-			continue
-		var was_cached := contains(path)
-		if was_cached:
-			already_cached += 1
 			continue
 		if texture(path) == null:
 			failure_paths.append(path)

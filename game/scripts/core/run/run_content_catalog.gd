@@ -11,6 +11,8 @@ const Z2LootCatalogScript := preload("res://scripts/core/content/z2_loot_catalog
 
 
 static func search_items(pos: Vector2i, adjacent_mines: int, is_chest: bool, black_coin: int, context: RunContext = null) -> Array[Dictionary]:
+	if is_chest and _is_first_recovery(context):
+		return [Z2ItemCatalog.definition("con_ration")]
 	var seed_value := adjacent_mines * 11 + black_coin
 	if _uses_z2_loot(context):
 		return _z2_items(context, "chest" if is_chest else "search", pos, seed_value, 2 if is_chest and adjacent_mines >= 2 else 1, 1, adjacent_mines)
@@ -24,6 +26,8 @@ static func search_items(pos: Vector2i, adjacent_mines: int, is_chest: bool, bla
 
 
 static func monster_trophy(pos: Vector2i, reward_gold: int, context: RunContext = null) -> Dictionary:
+	if _is_first_recovery(context):
+		return Z2ItemCatalog.definition("con_med_patch")
 	if _uses_z2_loot(context):
 		var current := _z2_items(context, "monster", pos, reward_gold)
 		return current[0] if not current.is_empty() else {}
@@ -70,6 +74,10 @@ static func trap_cache(context: RunContext) -> Array[Dictionary]:
 	if _uses_z1_loot(context):
 		return _weighted_items(context, &"event", context.get_current_pos(), turn, 2)
 	return M3ItemCatalogScript.deterministic_drop(&"event", Vector2i(turn, turn + 1), turn, 2)
+
+
+static func _is_first_recovery(context: RunContext) -> bool:
+	return context != null and context.mode == &"tutorial" and context.run_start_config.get("run_origin", &"") == TutorialMapCatalog.FIRST_RECOVERY_ORIGIN
 
 
 static func _uses_z2_loot(context: RunContext) -> bool:

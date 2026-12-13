@@ -3,6 +3,7 @@ class_name G41GroundLootEntity
 
 signal feedback_finished(instance_id: String)
 
+const Motion := preload("res://scripts/presentation/art24/art24_motion_settings.gd")
 const ItemVisualCatalog := preload("res://scripts/presentation/art24/art24_item_visual_catalog.gd")
 const ItemRarityDescriptorScript := preload("res://scripts/presentation/item_rarity_descriptor.gd")
 const PICKUP_BEAM_TEXTURES := [
@@ -28,6 +29,7 @@ var reveal_remaining := 0.0
 var pickup_feedback_remaining := 0.0
 var blocked_feedback_remaining := 0.0
 var retiring := false
+var beacon_ink := Color.WHITE
 
 
 func configure_item(projection: Dictionary) -> void:
@@ -45,6 +47,11 @@ func configure_item(projection: Dictionary) -> void:
 	if first_reveal:
 		play_reveal_feedback()
 	set_process(true)
+
+
+func set_focused(next_focused: bool) -> void:
+	if focused != (next_focused and enabled):
+		super.set_focused(next_focused)
 
 
 func set_pickup_result(ok: bool) -> void:
@@ -69,6 +76,7 @@ func begin_pickup_feedback() -> void:
 	if retiring:
 		return
 	retiring = true
+	queue_redraw()
 	enabled = false
 	focused = false
 	visual_state = &"pickup"
@@ -84,7 +92,8 @@ func is_retiring() -> bool:
 
 func _process(delta: float) -> void:
 	var safe_delta := maxf(delta, 0.0)
-	beam_elapsed += safe_delta
+	if not Motion.reduce_motion_enabled():
+		beam_elapsed += safe_delta
 	if beam_elapsed >= BEAM_FRAME_SECONDS:
 		var elapsed_frames := maxi(1, int(beam_elapsed / BEAM_FRAME_SECONDS))
 		beam_elapsed = fmod(beam_elapsed, BEAM_FRAME_SECONDS)
@@ -118,9 +127,14 @@ func _apply_visual_state() -> void:
 	if art_visual != null:
 		# Failure/focus feedback must not overwrite the item's rarity channel.
 		art_visual.modulate = Color(1.10, 1.10, 1.06, 1.0) if focused else Color.WHITE
-		art_visual.scale = Vector2.ONE * (0.21 if focused else 0.18)
+		# Normalize the footprint across atlas icons and individual item art.
+		if art_visual.texture != null:
+			var icon_size := maxf(1, maxf(art_visual.texture.get_width(), art_visual.texture.get_height()))
+			art_visual.scale = Vector2.ONE * (36.0 if focused else 31.0) / icon_size
+	beacon_ink = rarity_color.lightened(0.22)
+	queue_redraw()
 	if beam != null:
-		beam.modulate = Color(rarity_color.r, rarity_color.g, rarity_color.b, 0.90)
+		beam.modulate = Color(beacon_ink, 0.93)
 	var blocked_marker := get_node_or_null("VisualRoot/BlockedMarker") as Label
 	if blocked_marker != null:
 		blocked_marker.visible = visual_state == &"blocked"
@@ -137,6 +151,25 @@ func _apply_visual_state() -> void:
 	_apply_feedback_transform()
 
 
+func _draw() -> void:
+	if retiring or item.is_empty():
+		return
+	# A dark foot and open brackets keep pale drops readable on torch-lit tiles.
+	var edge := 23 if focused else 20
+	var ink := Color("#a4f6d9") if focused else beacon_ink
+	draw_rect(Rect2(-17, 5, 35, 8), Color("#09101499"))
+	draw_rect(Rect2(-12, 13, 25, 2), Color("#09101480"))
+	for side in [-1, 1]:
+		var x: int = edge * side
+		for y in [-23, 9]:
+			var start := Vector2(x, y)
+			var corner := PackedVector2Array([start - Vector2(side * 7, 0), start, start + Vector2(0, 6 if y < 0 else -6)])
+			draw_polyline(corner, Color("#101721e7"), 4)
+			draw_polyline(corner, ink, 2)
+	draw_colored_polygon(PackedVector2Array([Vector2(-7,-34), Vector2(7,-34), Vector2(0,-27)]), Color("#111822"))
+	draw_colored_polygon(PackedVector2Array([Vector2(-5,-33), Vector2(5,-33), Vector2(0,-28)]), ink)
+
+
 func _ensure_art_visuals() -> void:
 	var visual_root := get_node_or_null("VisualRoot") as Node2D
 	if visual_root == null:
@@ -144,14 +177,14 @@ func _ensure_art_visuals() -> void:
 	if visual_root.get_node_or_null("PickupBeam") == null:
 		var beam := Sprite2D.new()
 		beam.name = "PickupBeam"
-		beam.position = Vector2(0, -20)
-		beam.scale = Vector2(0.45, 0.45)
+		beam.position = Vector2(0, -30)
+		beam.scale = Vector2(0.70, 0.70)
 		visual_root.add_child(beam)
 		visual_root.move_child(beam, 0)
 	if visual_root.get_node_or_null("ArtVisual") == null:
 		var art_visual := Sprite2D.new()
 		art_visual.name = "ArtVisual"
-		art_visual.position = Vector2(0, -3)
+		art_visual.position = Vector2(0, -7)
 		art_visual.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 		visual_root.add_child(art_visual)
 	if visual_root.get_node_or_null("BlockedMarker") == null:
@@ -212,15 +245,17 @@ func _apply_feedback_transform() -> void:
 		return
 	if retiring:
 		var pickup_progress := 1.0 - clampf(pickup_feedback_remaining / PICKUP_FEEDBACK_SECONDS, 0.0, 1.0)
-		visual_root.position = Vector2(0.0, -18.0 * pickup_progress)
-		visual_root.scale = Vector2.ONE * (1.0 + 0.12 * pickup_progress)
+		if not Motion.reduce_motion_enabled():
+			visual_root.position = Vector2(0.0, -36.0 * pickup_progress * pickup_progress)
+			visual_root.scale = Vector2.ONE * (1.0 + 0.19 * sin(PI * pickup_progress))
 		visual_root.modulate = Color(1.0, 1.0, 1.0, 1.0 - pickup_progress)
 		return
 	if reveal_remaining > 0.0:
 		var reveal_progress := 1.0 - clampf(reveal_remaining / REVEAL_SECONDS, 0.0, 1.0)
 		var eased_progress := 1.0 - pow(1.0 - reveal_progress, 3.0)
-		visual_root.position = Vector2(0.0, lerpf(6.0, 0.0, eased_progress))
-		visual_root.scale = Vector2.ONE * lerpf(0.72, 1.0, eased_progress)
+		if not Motion.reduce_motion_enabled():
+			visual_root.position = Vector2(0.0, -18.0 * sin(PI * reveal_progress))
+			visual_root.scale = Vector2.ONE * lerpf(0.72, 1.0, eased_progress)
 		visual_root.modulate = Color(1.0, 1.0, 1.0, eased_progress)
 		return
 	visual_root.position = Vector2.ZERO

@@ -1,0 +1,33 @@
+《灰尾回收》许可与署名
+
+以下许可分别适用于所列引擎、字体与特效素材，不涵盖游戏整体。
+
+游戏引擎
+
+本作使用 Godot Engine 4.6.3（Windows x64）。
+引擎版权声明与 MIT 许可见 GODOT_LICENSE.txt。
+引擎所用第三方组件的版权声明与许可见 GODOT_COPYRIGHT.txt。
+
+开源字体
+
+以下两款字体均采用 SIL Open Font License 1.1，完整条款见 FONT_OFL.txt。
+
+Fusion Pixel 12px Mono zh_hans Regular（FusionPixel.otf）
+Copyright (c) 2022, TakWolf (https://takwolf.com)
+
+Noto Sans CJK SC Regular（NotoSansCJKsc-Regular.otf）
+© 2014-2021 Adobe (http://www.adobe.com/).
+Noto is a trademark of Google Inc.
+
+特效贴图
+
+以下两组特效改编自 OpenGameArt 上的作品，原作均以 CC0 1.0 释出。
+
+Reactorcore · Gun Muzzle Flash Effects (Fire and Ion and Melee)
+https://opengameart.org/content/gun-muzzle-flash-effects-fire-and-ion-and-melee
+
+Cethiel · Weapon Slash - Effect
+https://opengameart.org/content/weapon-slash-effect
+
+CC0 1.0 Universal
+https://creativecommons.org/publicdomain/zero/1.0/

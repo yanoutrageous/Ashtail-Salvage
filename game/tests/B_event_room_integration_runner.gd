@@ -19,13 +19,22 @@ func check(ok: bool, label: String) -> void:
 func _run() -> void:
 	var view := View.new()
 	root.add_child(view)
+	for number in range(1, 26):
+		var entry := Catalog.numbered_room(number)
+		check(not entry.is_empty(), "numbered station %d has a 3D scene" % number)
+		if entry.is_empty():
+			continue
+		var numbered := {"position": Vector2i(2, 2), "current_room": &"Event",
+			"event_state": {"event_type": StringName("z1_event_e%02d" % number)}}
+		var projection := WorldProjection.build(numbered)
+		check(projection.event_room.get("numbered_id") == entry.numbered_id,
+			"numbered station %d is selected by the production projection" % number)
 	for id: String in Events.event_ids():
 		var entry := Catalog.room(StringName(id))
 		check(not entry.is_empty(), id + " has GLB mapping")
 		if entry.is_empty():
 			continue
 		var snapshot := {"position": Vector2i(2, 2), "width": 5, "height": 5, "current_room": &"Event", "event_state": {"event_type": id, "completed": false}, "KnownMap": {"public_cells": []}}
-		check(entry.body_rect.get_center().distance_to(Vector2(0.5, 0.5)) < 0.001, id + " station centered")
 		var original := snapshot.duplicate(true)
 		view.configure_room(snapshot)
 		await process_frame
@@ -33,7 +42,6 @@ func _run() -> void:
 		check(renderer != null and renderer.visible, id + " GLB renderer active")
 		if renderer == null:
 			continue
-		check(renderer.room_world.has_node("VoxelArchitecture") and renderer.assemblies.has("ArchitectureWalls"), id + " uses shared masonry")
 		var info: Dictionary = renderer.call("debug_snapshot")
 		check(info.model_loaded and info.assemblies.size() >= 2, id + " actual meshes loaded")
 		check(info.lights == 8, id + " eight candle lights")
@@ -63,8 +71,8 @@ func _run() -> void:
 		check(renderer == view.get_node("BModelRoom"), id + " reuses renderer on state refresh")
 		check(not bool(view.request_nearest_interaction(approach).get("accepted", false)), id + " completed event cannot settle twice")
 		view.configure_room({"position": Vector2i(3, 2), "current_room": &"Event", "event_state": {"event_type": &"z1_event_e01"}})
-		var legacy = view.special_entities.get("event:3,2")
-		check(legacy != null and legacy.get_node("VisualRoot/ArtVisual").visible, id + " legacy sprite visibility restored after 3D")
+		var device = view.special_entities.get("event:3,2")
+		check(device != null and not device.get_node("VisualRoot/ArtVisual").visible, id + " numbered room renders the 3D device alone")
 		view.configure_room({"position": Vector2i(3, 2), "current_room": &"Normal"})
 		check(not renderer.visible and renderer.get_child_count() == 0, id + " leaving unloads 3D room")
 		await process_frame

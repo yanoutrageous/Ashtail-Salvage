@@ -9,6 +9,7 @@ var checks: Array[String] = []
 
 
 func _initialize() -> void:
+	ProjectSettings.set_setting("application/run/m1_debug_tools_enabled", true)
 	capture = OS.get_cmdline_user_args().has("--capture")
 	call_deferred("_test")
 
@@ -22,6 +23,11 @@ func _test() -> void:
 	run = main.get_node("RunScene")
 	run.call("_start_standard_from_ui")
 	await _step(72)
+	for frame in 210:
+		if run.departure == null:
+			break
+		await _step(1)
+	await _step(2)
 	runtime = run.in_run_runtime
 	if not run.run_context.run_active or run.combat_art == null:
 		_finish("production deployment or 3D actor layer missing")
@@ -95,7 +101,35 @@ func _test() -> void:
 	_check(result.get("shape") == &"sector" and int(result.get("hit_count", 0)) == 1, "original melee contract still lands")
 	_check(max_blade_samples > 2, "axe generated sampled blade geometry")
 	await _step(42)
+	_check_frog_ground_impact()
 	_finish("")
+
+
+func _check_frog_ground_impact() -> void:
+	var overlay = run.combat_art
+	var source := Vector2(0.72, 0.45)
+	var player := Vector2(0.36, 0.72)
+	var snapshot := {
+		"room_key": "ground-impact-preview", "encounter_id": "slam-preview",
+		"enemies": [{"enemy_id": "frog", "monster_type": &"field_slam", "behavior_id": &"field_slam",
+			"hp": 91, "pos": source, "state": &"active"}],
+		"hazards": [{"hazard_id": "quake", "origin": source, "direction": Vector2.DOWN, "radius": 0.179}],
+		"recent_events": [{"encounter_id": "slam-preview", "event_type": &"hazard_activated",
+			"event_index": 1, "hazard_id": "quake", "owner_id": "frog"}],
+	}
+	overlay.advance(1.0 / 30.0, player, Vector2.UP, snapshot)
+	_check(overlay.enemies.has("frog"), "wide frog has an actor view at impact")
+	if not overlay.enemies.has("frog"):
+		return
+	var frog := overlay.enemies["frog"].canvas.sprite as Sprite2D
+	var impact := overlay.ground_effects_picture as Sprite2D
+	_check(frog.visible and impact.visible and not impact.z_as_relative and impact.z_index < frog.z_index,
+		"wide frog remains above its ground shock")
+	_check(not overlay.effects_picture.visible, "wide frog shock is absent from the foreground")
+	snapshot["recent_events"] = []
+	for i in 25:
+		overlay.advance(1.0 / 30.0, player, Vector2.UP, snapshot)
+	_check(frog.visible and not impact.visible, "ground shock expires independently of the frog")
 
 
 func _place(player: Vector2, enemy: Vector2) -> void:
@@ -112,8 +146,15 @@ func _place(player: Vector2, enemy: Vector2) -> void:
 
 
 func _shot(heading: Vector2) -> void:
+	var flashes := int(run.combat_art.muzzle_flashes)
 	run.call("_fight_and_show_result", heading)
-	await _step(24)
+	for i in 24:
+		await _step(1)
+		var now := int(run.combat_art.muzzle_flashes)
+		if now > flashes:
+			var age := float(run.combat_art.actor.discharge_age)
+			_check(age > 0.0 and age <= 0.05, "firearm pose starts on the muzzle flash frame")
+			flashes = now
 
 
 func _resolved() -> Dictionary:

@@ -3,6 +3,9 @@ extends Node2D
 ## The renderer consumes public snapshots only and never settles event rewards.
 const Layout = preload("res://scripts/gameplay/runtime/g41_runtime_layout.gd")
 const VoxelArt = preload("res://scripts/presentation/voxel_dungeon/voxel_room_art.gd")
+const RoomProjection := preload("res://scripts/gameplay/runtime/g41_world_object_projection.gd")
+const Motion := preload("res://scripts/presentation/art24/art24_motion_settings.gd")
+const GearFinish := preload("res://scripts/presentation/voxel_a1/voxel_gear_finish.gdshader")
 const X_SPAN := 19.3
 const Y_SPAN := 14.77
 const ELEVATION := 55.0
@@ -52,12 +55,21 @@ var model: Node3D
 var gates: Dictionary = {}
 var gate_targets: Dictionary = {}
 var candle_lights: Array[OmniLight3D] = []
+var subject_light: OmniLight3D
 var assemblies: Dictionary = {}
 var status_lamp: MeshInstance3D
 var _ready_model := false
 var _last_depth := -1
+var sorted_props: Array[Dictionary] = []
+var _unpainted_props: Array[SubViewport] = []
+var _staged_passes: Array[SubViewport] = []
 var _geometry_key := ""
+var _lanterns := ShaderMaterial.new()
+var _elapsed := 0.0
+var _still := false
 var _generated_meshes: Dictionary = {}
+var prepared_room_faces: Dictionary = {}
+var _gate_snapshot_ready := false
 var _prop_impacts: Dictionary = {}
 var _lid_state := -1 # First snapshot for this room has no preceding transition.
 var _lid_progress := 0.0
@@ -68,10 +80,13 @@ func configure(next_entry: Dictionary) -> void:
 	if not (next_entry.get("breakables", []) as Array).is_empty():
 		next_key += "/with_furniture"
 	if _ready_model and _geometry_key == next_key and _lighting_group(next_entry) == _lighting_group(entry):
+		for pass_view in _staged_passes:
+			pass_view.render_target_update_mode = SubViewport.UPDATE_ONCE
+		_staged_passes.clear()
 		show()
 		set_process(true)
 		return
-	_clear()
+	_clear(not next_entry.is_empty())
 	entry = next_entry.duplicate(true)
 	_geometry_key = next_key
 	if entry.is_empty():
@@ -79,17 +94,33 @@ func configure(next_entry: Dictionary) -> void:
 		return
 	_build()
 
-func _clear() -> void:
-	for child in get_children():
-		remove_child(child)
-		child.queue_free()
+func _clear(keep_targets := false) -> void:
+	for row in sorted_props:
+		remove_child(row.sprite)
+		row.sprite.queue_free()
+	sorted_props.clear()
+	_unpainted_props.clear()
+	_staged_passes.clear()
+	if keep_targets and is_instance_valid(viewport) and is_instance_valid(room_world):
+		for child in room_world.get_children():
+			room_world.remove_child(child)
+			child.queue_free()
+	else:
+		for child in get_children():
+			remove_child(child)
+			child.queue_free()
+		viewport = null
+		front_viewport = null
+		room_world = null
+	candle_lights.clear()
+	subject_light = null
 	assemblies.clear()
 	gates.clear()
 	gate_targets.clear()
-	candle_lights.clear()
 	_prop_impacts.clear()
 	_lid_state = -1
 	_lid_progress = 0.0
+	_gate_snapshot_ready = false
 	status_lamp = null
 	_ready_model = false
 	_last_depth = -1
@@ -101,15 +132,16 @@ func deactivate() -> void:
 	hide()
 
 func _build() -> void:
-	viewport = SubViewport.new()
-	viewport.name = "ModelViewport"
-	viewport.transparent_bg = true
-	viewport.world_3d = World3D.new()
-	viewport.size = Vector2i(1080, 820)
-	viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
-	add_child(viewport)
-	room_world = Node3D.new()
-	viewport.add_child(room_world)
+	if viewport == null:
+		viewport = SubViewport.new()
+		viewport.name = "ModelViewport"
+		viewport.transparent_bg = true
+		viewport.world_3d = World3D.new()
+		viewport.size = _room_target_size()
+		viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+		add_child(viewport)
+		room_world = Node3D.new()
+		viewport.add_child(room_world)
 	var environment := WorldEnvironment.new()
 	var group := _lighting_group(entry)
 	var palette: Dictionary = PALETTES[group]
@@ -127,12 +159,15 @@ func _build() -> void:
 	if entry.get("generated", false):
 		model = _build_generated(art, group)
 	else:
-		room_world.add_child(art.build_event_shell(Layout.ROOM_WALL_RECTS, str(entry.get("growth_key", _geometry_key))))
+		room_world.add_child(art.build_event_shell(RoomProjection.ROOM_WALL_RECTS, str(entry.get("growth_key", _geometry_key))))
 		model = (load(String(entry.model_path)) as PackedScene).instantiate() as Node3D
 		_place_authored_furniture()
 	room_world.add_child(model)
 	if String(entry.get("code", "")) == "B26":
 		_replace_offering_altar()
+	if String(entry.get("code", "")) == "B41":
+		_finish_cage_metal()
+		room_world.add_child(VoxelArt.new().build_cage_hardware())
 	var props: Array = entry.get("breakables", [])
 	if not props.is_empty():
 		room_world.add_child(VoxelArt.new().build_breakables(props))
@@ -142,22 +177,34 @@ func _build() -> void:
 		entry.units.append({"id": prop.id, "ground_y": Rect2(prop.rect).end.y})
 		_set_assembly_visible(String(prop.id) + "_debris", false)
 		_set_assembly_visible(String(prop.id) + "_burst", false)
-	camera = _camera(viewport, 1)
-	front_viewport = SubViewport.new()
-	front_viewport.name = "ForegroundViewport"
-	front_viewport.size = viewport.size
-	front_viewport.transparent_bg = true
-	front_viewport.world_3d = viewport.world_3d
-	front_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
-	add_child(front_viewport)
-	front_camera = _camera(front_viewport, 2)
-	back_sprite = _sprite(viewport, -100)
-	front_sprite = _sprite(front_viewport, 650)
-	var occlusion := ShaderMaterial.new()
-	occlusion.shader = preload("res://scripts/presentation/B/B_foreground_color.gdshader")
-	occlusion.set_shader_parameter("lit_room", viewport.get_texture())
-	front_sprite.material = occlusion
+	if front_viewport == null:
+		camera = _camera(viewport, 1)
+		front_viewport = SubViewport.new()
+		front_viewport.name = "ForegroundViewport"
+		front_viewport.size = viewport.size
+		front_viewport.transparent_bg = true
+		front_viewport.world_3d = viewport.world_3d
+		front_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+		add_child(front_viewport)
+		front_camera = _camera(front_viewport, 2)
+		back_sprite = _sprite(viewport, -100)
+		front_sprite = _sprite(front_viewport, 650)
+		var occlusion := ShaderMaterial.new()
+		occlusion.shader = preload("res://scripts/presentation/B/B_foreground_color.gdshader")
+		occlusion.set_shader_parameter("lit_room", viewport.get_texture())
+		front_sprite.material = occlusion
+	viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+	_lanterns.shader = preload("res://scripts/presentation/voxel_dungeon/lantern_light.gdshader")
+	_lanterns.set_shader_parameter("frame", Vector4(FRAME.position.x, FRAME.position.y, FRAME.size.x, FRAME.size.y))
+	_lanterns.set_shader_parameter("light_tint", palette.pool)
+	_lanterns.set_shader_parameter("offset", float(hash(_geometry_key) % 630) * 0.01)
+	_lanterns.set_shader_parameter("beam", 1.0 if group == Lighting.EXPLORATION else 0.42)
+	_still = Motion.reduce_motion_enabled()
+	_lanterns.set_shader_parameter("atmosphere", 0.0 if _still else 1.0)
+	back_sprite.material = _lanterns
 	_build_lights(group, palette)
+	_build_sorted_props()
+	front_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE if sorted_props.is_empty() else SubViewport.UPDATE_DISABLED
 	_build_gates()
 	status_lamp = _box(room_world, Vector3.ZERO, Vector3(0.12, 0.12, 0.12), Color("86b7a2"))
 	var anchor: Vector2 = entry.interaction_pos
@@ -202,7 +249,38 @@ func _replace_offering_altar() -> void:
 	for old_piece: MeshInstance3D in model.find_children("*__main_station_*", "MeshInstance3D", true, false):
 		old_piece.hide()
 		old_piece.set_meta("B_assembly", &"former_altar")
-	room_world.add_child(VoxelArt.new().build_offering_altar(Rect2(entry.body_rect)))
+	for old_prop: MeshInstance3D in model.find_children("*", "MeshInstance3D", true, false):
+		if String(old_prop.name).contains("__offering_pots_") or String(old_prop.name).contains("__spent_wax_"):
+			old_prop.hide()
+			old_prop.set_meta("B_assembly", &"former_altar_dressing")
+	room_world.add_child(VoxelArt.new().build_offering_altar(Rect2(entry.body_rect), entry.units))
+
+
+func _finish_cage_metal() -> void:
+	var finishes := {}
+	for mesh: MeshInstance3D in model.find_children("*", "MeshInstance3D", true, false):
+		for surface in mesh.mesh.get_surface_count():
+			var source := mesh.mesh.surface_get_material(surface)
+			if source == null or source.resource_name not in ["Event_iron", "Event_edge", "Event_copper"]:
+				continue
+			if not finishes.has(source.resource_name):
+				var material := ShaderMaterial.new()
+				material.shader = GearFinish
+				var tone: Color = {"Event_iron": Color("#4f5e68"), "Event_edge": Color("#617079"), "Event_copper": Color("#aa6942")}[source.resource_name]
+				material.set_shader_parameter("base_tone", tone)
+				material.set_shader_parameter("base_roughness", 0.55 if source.resource_name == "Event_edge" else 0.67)
+				material.set_shader_parameter("metalness", 0.29)
+				material.set_shader_parameter("finish", 3)
+				finishes[source.resource_name] = material
+			mesh.set_surface_override_material(surface, finishes[source.resource_name])
+
+
+static func prepare_generated_faces(room: Dictionary, boxes: Array) -> Dictionary:
+	var palette: Dictionary = PALETTES[_lighting_group(room)]
+	var art := VoxelArt.new()
+	art.sconce_flame = palette.flame
+	art.sconce_core = palette.core
+	return art.prepare_room_faces(room, boxes)
 
 
 func _build_generated(art: VoxelArt, group: Lighting) -> Node3D:
@@ -211,7 +289,8 @@ func _build_generated(art: VoxelArt, group: Lighting) -> Node3D:
 		entry.get("props"), entry.get("object_rect"), entry.get("interaction_pos")
 	])
 	if not _generated_meshes.has(key):
-		var fresh := art.build(entry)
+		var fresh := art.build(entry) if prepared_room_faces.is_empty() else art.mount_room_faces(prepared_room_faces)
+		prepared_room_faces.clear()
 		var meshes: Array[Dictionary] = []
 		for part: MeshInstance3D in fresh.get_children():
 			meshes.append({"name": part.name, "mesh": part.mesh, "transform": part.transform, "assembly": part.get_meta("B_assembly", &"")})
@@ -240,7 +319,7 @@ func _camera(parent: SubViewport, mask: int) -> Camera3D:
 	c.size = height
 	# Match projection width to the source room coordinate span before the 2D
 	# viewport is fitted to the same room rectangle as actors and hit tests.
-	parent.size = Vector2i(roundi(820 * X_SPAN * FRAME.size.x / height), 820)
+	parent.size = _room_target_size()
 	var center := local_to_model(FRAME.get_center())
 	c.position = center + Vector3(0, sin(deg_to_rad(ELEVATION)), cos(deg_to_rad(ELEVATION))) * 30.0
 	parent.add_child(c)
@@ -248,6 +327,16 @@ func _camera(parent: SubViewport, mask: int) -> Camera3D:
 	c.cull_mask = mask
 	c.current = true
 	return c
+
+func _room_target_size() -> Vector2i:
+	var height := Y_SPAN * sin(deg_to_rad(ELEVATION)) * FRAME.size.y
+	var aspect := X_SPAN * FRAME.size.x / height
+	var extent := Layout.local_size_to_world(FRAME.size)
+	var transform_2d := get_screen_transform()
+	var required := maxf(transform_2d.x.length() * extent.x / aspect, transform_2d.y.length() * extent.y)
+	var pixels := clampi(ceili(required / 32.0) * 32, 256, 820)
+	return Vector2i(roundi(pixels * aspect), pixels)
+
 
 func _sprite(source: SubViewport, depth: int) -> Sprite2D:
 	var sprite := Sprite2D.new()
@@ -277,7 +366,7 @@ func _index_meshes(node: Node) -> void:
 	for child in node.get_children():
 		_index_meshes(child)
 
-func _lighting_group(room: Dictionary) -> Lighting:
+static func _lighting_group(room: Dictionary) -> Lighting:
 	match StringName(room.get("room_type", &"")):
 		&"Mine", &"Monster", &"Boss", &"Combat":
 			return Lighting.DANGER
@@ -317,6 +406,7 @@ func _build_lights(group: Lighting, palette: Dictionary) -> void:
 	fill.shadow_opacity = 0.53
 	fill.directional_shadow_max_distance = 45.0
 	fill.light_energy = 0.27 if entry.get("polished", false) else 0.12
+	fill.name = "Fill"
 	room_world.add_child(fill)
 	var masonry := DirectionalLight3D.new()
 	masonry.name = "MasonryFill"
@@ -370,6 +460,7 @@ func _build_lights(group: Lighting, palette: Dictionary) -> void:
 				work.light_energy = 0.70
 	work.shadow_enabled = false
 	room_world.add_child(work)
+	subject_light = work
 
 func _box(parent: Node3D, pos: Vector3, size: Vector3, color: Color) -> MeshInstance3D:
 	var obj := MeshInstance3D.new()
@@ -399,6 +490,7 @@ func _build_gates() -> void:
 		gate.hide()
 		gates[side] = gate
 		gate_targets[side] = -1.9
+		_set_assembly_visible("Signal_" + side, false)
 
 func apply_snapshot(snapshot: Dictionary, doors: Array[Dictionary]) -> void:
 	if not _ready_model:
@@ -428,10 +520,18 @@ func apply_snapshot(snapshot: Dictionary, doors: Array[Dictionary]) -> void:
 	for d in doors:
 		var side := String(d.get("orientation", ""))
 		if gates.has(side):
-			gate_targets[side] = -1.9 if StringName(d.get("visual_state", &"")) == &"available" else 0.0
+			var target := -1.9 if StringName(d.get("visual_state", &"")) == &"available" else 0.0
+			if _set_assembly_visible("Signal_" + side, target < 0.0):
+				changed = true
+			gate_targets[side] = target
+			if not _gate_snapshot_ready:
+				var gate: Node3D = gates[side]
+				changed = not is_equal_approx(gate.position.y, target) or changed
+				gate.position.y = target
+				gate.visible = target > -1.64
+	_gate_snapshot_ready = true
 	if changed:
-		viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
-		front_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+		_request_model_redraw()
 
 
 func _apply_voxel_prop_state(snapshot: Dictionary) -> bool:
@@ -453,6 +553,79 @@ func _apply_voxel_prop_state(snapshot: Dictionary) -> bool:
 				changed = true
 	return changed
 
+# A threat room can put two actors on opposite sides of one prop. Cache its
+# visible silhouette at its own foot depth instead of reordering it for one actor.
+func _build_sorted_props() -> void:
+	front_sprite.show()
+	if StringName(entry.get("room_type", "")) not in [&"Monster", &"Boss", &"Combat"]:
+		return
+	var layer_index := 3 # layers one and two are the room passes, bit two is wall lighting
+	for unit: Dictionary in entry.units:
+		var pieces: Array = assemblies.get(String(unit.id), [])
+		if pieces.is_empty():
+			continue
+		var layer := 1 << layer_index
+		layer_index += 1
+		var uv_bounds := Rect2()
+		var unit_id := String(unit.id)
+		var pass_meshes := pieces.duplicate()
+		pass_meshes.append_array(assemblies.get(unit_id + "_debris", []))
+		pass_meshes.append_array(assemblies.get(unit_id + "_burst", []))
+		for piece: MeshInstance3D in pass_meshes:
+			piece.layers |= layer
+			var box := piece.get_aabb()
+			for corner in 8:
+				var pixel := camera.unproject_position(piece.global_transform * box.get_endpoint(corner))
+				var uv := pixel / Vector2(viewport.size)
+				uv_bounds = uv_bounds.expand(uv) if uv_bounds.has_area() else Rect2(uv, Vector2(0.0001,0.0001))
+		var sprite := Sprite2D.new()
+		sprite.centered = false
+		sprite.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+		sprite.z_index = preload("res://scripts/gameplay/runtime/g41_world_object_presentation_descriptor.gd").ground_depth(float(unit.ground_y))
+		add_child(sprite)
+		var view := SubViewport.new()
+		view.world_3d = viewport.world_3d
+		view.transparent_bg = true
+		view.gui_disable_input = true
+		sprite.add_child(view)
+		var cam := Camera3D.new()
+		cam.projection = Camera3D.PROJECTION_ORTHOGONAL
+		cam.cull_mask = layer
+		view.add_child(cam)
+		cam.current = true
+		sprite.texture = view.get_texture()
+		var surface := ShaderMaterial.new()
+		surface.shader = preload("res://scripts/presentation/B/B_sorted_prop.gdshader")
+		surface.set_shader_parameter("room_color", viewport.get_texture())
+		sprite.material = surface
+		var row := {"sprite":sprite, "view":view, "camera":cam, "bounds":uv_bounds.grow(0.018), "unit_id":unit_id}
+		sorted_props.append(row)
+		_fit_prop_pass(row)
+		view.render_target_update_mode = SubViewport.UPDATE_DISABLED
+		_unpainted_props.append(view)
+	front_sprite.visible = sorted_props.is_empty()
+
+
+func _fit_prop_pass(row: Dictionary) -> void:
+	var pixels := Vector2(viewport.size)
+	var uv: Rect2 = row.bounds
+	var first := (uv.position * pixels).floor()
+	var last := (uv.end * pixels).ceil()
+	var view := row.view as SubViewport
+	view.size = Vector2i(last - first).max(Vector2i.ONE)
+	var center := ((first + last) * 0.5 - pixels * 0.5) * (camera.size / pixels.y)
+	var cam := row.camera as Camera3D
+	cam.size = camera.size * view.size.y / pixels.y
+	cam.transform = camera.transform
+	cam.position += camera.basis.x * center.x - camera.basis.y * center.y
+	var sprite := row.sprite as Sprite2D
+	var surface := sprite.material as ShaderMaterial
+	surface.set_shader_parameter("uv_origin", first / pixels)
+	surface.set_shader_parameter("uv_extent", Vector2(view.size) / pixels)
+	sprite.position = back_sprite.position + first * back_sprite.scale
+	sprite.scale = back_sprite.scale
+
+
 func _set_lid_pose(progress: float) -> void:
 	var rect := Rect2(entry.object_rect)
 	var hinge := local_to_model(Vector2(rect.get_center().x, rect.position.y)) + Vector3.UP * 0.72
@@ -461,7 +634,7 @@ func _set_lid_pose(progress: float) -> void:
 	_set_prop_transform("chest_lid", Transform3D(turn, hinge - turn * hinge))
 
 func update_player_depth(player: Vector2) -> void:
-	if not _ready_model:
+	if not sorted_props.is_empty() or not _ready_model:
 		return
 	var bucket := roundi(player.y * 1000)
 	if bucket == _last_depth:
@@ -476,7 +649,49 @@ func update_player_depth(player: Vector2) -> void:
 	if changed:
 		front_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
 
+func stage_offscreen(anticipate_combat: bool) -> void:
+	# On first entry all combat gates are closed. Warm that variant now;
+	# the admitted snapshot corrects the pose if the encounter changed.
+	if anticipate_combat:
+		for gate: Node3D in gates.values():
+			gate.position.y = 0.0
+			gate.show()
+	_staged_passes.assign([viewport])
+	if front_sprite.visible:
+		_staged_passes.append(front_viewport)
+	for view in _staged_passes:
+		view.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	hide()
+	set_process(true)
+
+
 func _process(delta: float) -> void:
+	# Build on the approach frame and let the render work start separately.
+	# Each pass is drawn once, even while the staged room is hidden.
+	if not is_visible_in_tree():
+		if not _staged_passes.is_empty():
+			_staged_passes.pop_front().render_target_update_mode = SubViewport.UPDATE_ONCE
+		elif not _unpainted_props.is_empty():
+			_unpainted_props.pop_front().render_target_update_mode = SubViewport.UPDATE_ONCE
+		return
+	if not _unpainted_props.is_empty():
+		_unpainted_props.pop_front().render_target_update_mode = SubViewport.UPDATE_ONCE
+	var still := Motion.reduce_motion_enabled()
+	if _still != still:
+		_still = still
+		_lanterns.set_shader_parameter("atmosphere", 0.0 if _still else 1.0)
+	if not still:
+		_elapsed += delta
+		_lanterns.set_shader_parameter("tick", _elapsed)
+	var target_size := _room_target_size()
+	if viewport.size != target_size:
+		viewport.size = target_size
+		front_viewport.size = target_size
+		back_sprite.scale = Layout.local_size_to_world(FRAME.size) / Vector2(target_size)
+		front_sprite.scale = back_sprite.scale
+		for row in sorted_props:
+			_fit_prop_pass(row)
+		_request_model_redraw()
 	if _lid_state == 1 and _lid_progress < 1.0:
 		_lid_progress = move_toward(_lid_progress, 1.0, delta / CHEST_OPEN_SECONDS)
 		_set_lid_pose(_lid_progress)
@@ -496,11 +711,11 @@ func _process(delta: float) -> void:
 func sync_breakable_props(hp_by_id: Dictionary, impacted_ids: Array = []) -> void:
 	if not _ready_model:
 		return
-	var changed := false
+	var dirty: Array[String] = []
 	for prop: Dictionary in entry.get("breakables", []):
 		var id: String = prop.id
 		var broken := int(hp_by_id.get(id, prop.max_hp)) <= 0
-		changed = _set_assembly_visible(id, not broken) or changed
+		var changed := _set_assembly_visible(id, not broken)
 		changed = _set_assembly_visible(id + "_debris", broken) or changed
 		if id in impacted_ids:
 			_prop_impacts[id] = {"elapsed": 0.0, "broken": broken, "center": local_to_model(Rect2(prop.rect).get_center())}
@@ -512,8 +727,10 @@ func sync_breakable_props(hp_by_id: Dictionary, impacted_ids: Array = []) -> voi
 			_set_prop_transform(id, Transform3D.IDENTITY)
 			_set_assembly_visible(id + "_burst", false)
 			changed = true
-	if changed:
-		_request_model_redraw()
+		if changed:
+			dirty.append(id)
+	if not dirty.is_empty():
+		_request_model_redraw(dirty)
 
 
 func _set_assembly_visible(id: String, value: bool) -> bool:
@@ -531,7 +748,8 @@ func _set_prop_transform(id: String, value: Transform3D) -> void:
 
 
 func _advance_prop_impacts(delta: float) -> void:
-	for id: String in _prop_impacts.keys():
+	var dirty: Array = _prop_impacts.keys()
+	for id: String in dirty:
 		var impact: Dictionary = _prop_impacts[id]
 		impact.elapsed = float(impact.elapsed) + delta
 		var progress := minf(float(impact.elapsed) / IMPACT_SECONDS, 1.0)
@@ -549,12 +767,16 @@ func _advance_prop_impacts(delta: float) -> void:
 		if not impact.broken:
 			var tilt := Basis(Vector3.BACK, sin(progress * TAU) * (1.0 - progress) * 0.19)
 			_set_prop_transform(id, Transform3D(tilt, center - tilt * center))
-	_request_model_redraw()
+	_request_model_redraw(dirty)
 
 
-func _request_model_redraw() -> void:
+func _request_model_redraw(dirty: Array = []) -> void:
 	viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
-	front_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+	if front_sprite.visible:
+		front_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+	for row in sorted_props:
+		if row.view not in _unpainted_props and (dirty.is_empty() or row.unit_id in dirty):
+			(row.view as SubViewport).render_target_update_mode = SubViewport.UPDATE_ONCE
 
 static func local_to_model(pos: Vector2) -> Vector3:
 	return Vector3((pos.x - 0.5) * X_SPAN, 0.06, (pos.y - 0.5) * Y_SPAN)

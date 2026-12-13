@@ -8,6 +8,12 @@ var room_data: Dictionary = {}
 
 
 func configure(next_room_data: Dictionary) -> void:
+	var view = get_node_or_null("../G41RoomRuntimeView")
+	var voxel_background: bool = view != null and view.combat_art != null and next_room_data.get("room_type", &"Unknown") != &"Unknown"
+	next_room_data = next_room_data.duplicate()
+	next_room_data["voxel_background"] = voxel_background
+	if room_data == next_room_data:
+		return
 	room_data = next_room_data.duplicate(true)
 	_apply_visuals()
 
@@ -25,7 +31,7 @@ func _apply_visuals() -> void:
 	var title := get_node_or_null("RoomTitle") as Label
 	var prop := get_node_or_null("Interactables/PropSprite") as Sprite2D
 	var background_asset := StringName(room_data.get("background_asset_id", &""))
-	var background_ref := ContentDBAccessScript.get_asset_ref(background_asset) if background_asset != &"" else null
+	var background_ref := ContentDBAccessScript.get_asset_ref(background_asset) if background_asset != &"" and not room_data.get("voxel_background", false) else null
 	var fallback := get_node_or_null("Background/MissingBackgroundFallback") as Node2D
 
 	if background != null:
@@ -41,7 +47,7 @@ func _apply_visuals() -> void:
 		fallback.visible = background == null or background.texture == null
 		fallback.set_meta("requested_asset_id", background_asset)
 		fallback.set_meta("fallback_reason", &"background_texture_unresolved" if fallback.visible else &"none")
-	if bool(room_data.get("B_model_room", false)):
+	if bool(room_data.get("B_model_room", false)) or bool(room_data.get("voxel_background", false)):
 		if background != null:
 			background.hide()
 		if fallback != null:

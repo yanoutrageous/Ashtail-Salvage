@@ -16,6 +16,7 @@ const DARK_OAK := Color("#503529")
 const AMBER := Color("#ffc47b")
 const TEAL := Color("#62d9bf")
 const RED := Color("#e27850")
+const PAVING_SHADER := preload("res://scripts/presentation/voxel_dungeon/quarry_floor.gdshader")
 const STONE_SHADER := preload("res://scripts/presentation/voxel_dungeon/voxel_block_patina.gdshader")
 
 enum Finish { STONE, IRON, WOOD, BRONZE, GLOW, PAVING }
@@ -44,18 +45,22 @@ var default_group := ""
 
 
 func build(entry: Dictionary) -> Node3D:
+	var faces := prepare_room_faces(entry, BoxMesh.new().get_mesh_arrays())
+	return mount_room_faces(faces)
+
+
+# Pure procedural geometry. Each worker owns its inputs and SurfaceTools.
+func prepare_room_faces(entry: Dictionary, box_arrays: Array) -> Dictionary:
 	rng.seed = hash(entry["geometry_key"])
 	growth_key = str(entry.get("growth_key", entry["geometry_key"])) if entry.get("room_type") != "Shell" else ""
-	boxes = BoxMesh.new().get_mesh_arrays()
-	var scene := Node3D.new()
-	scene.name = "VoxelArchitecture"
+	boxes = box_arrays
 	var palette := {
 		"Spawn": "#777363", "Monster": "#615d65", "Combat": "#615d65", "Chest": "#6c706b",
 		"Mine": "#665851", "Exit": "#567272", "Boss": "#63556b", "Event": "#687269",
 	}
 	var kind := String(entry["room_type"])
 	stone = Color(palette.get(kind, "#626b66"))
-	_build_shell(scene, entry.wall_rects)
+	_build_shell_faces(entry.wall_rects)
 	for index in entry["props"].size():
 		var prop: Rect2 = entry["props"][index]
 		match kind:
@@ -66,9 +71,9 @@ func build(entry: Dictionary) -> Node3D:
 			_:
 				_perimeter_prop(prop, "fixture_%d" % index, index)
 	var station := Vector2(entry["interaction_pos"])
+	if entry.get("arrival", false) or kind == "Spawn":
+		_landing_table()
 	match kind:
-		"Spawn":
-			_floor_seal(Vector2(0.5, 0.52), BRASS, 3.60)
 		"Monster", "Combat", "Boss":
 			_floor_seal(Vector2(0.5, 0.51), RED if kind != "Boss" else Color("#b191d2"), 4.20)
 		"Chest":
@@ -81,7 +86,31 @@ func build(entry: Dictionary) -> Node3D:
 			_floor_seal(station, TEAL, 2.85)
 	if kind in ["Normal", "Spawn"]:
 		_corner_stones()
-	_finish(scene)
+	var faces := {}
+	for key in groups:
+		faces[key] = (groups[key] as SurfaceTool).commit_to_arrays()
+	return faces
+
+
+func mount_room_faces(faces: Dictionary) -> Node3D:
+	var scene := Node3D.new()
+	scene.name = "VoxelArchitecture"
+	_add_dungeon_floor(scene)
+	var stone_material := ShaderMaterial.new()
+	stone_material.shader = STONE_SHADER
+	var ember_material := StandardMaterial3D.new()
+	ember_material.vertex_color_use_as_albedo = true
+	ember_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	for key in faces:
+		var mesh := ArrayMesh.new()
+		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, faces[key])
+		mesh.surface_set_material(0, ember_material if _emissive(key) else stone_material)
+		var part := MeshInstance3D.new()
+		part.name = "Stonework" if String(key).is_empty() else key
+		part.mesh = mesh
+		if not String(key).is_empty():
+			part.set_meta("B_assembly", key)
+		scene.add_child(part)
 	return scene
 
 
@@ -92,13 +121,16 @@ func build_event_shell(walls: Array, room_key := "event masonry") -> Node3D:
 	stone = Color("#626b66")
 	var shell := Node3D.new()
 	shell.name = "VoxelArchitecture"
-	_build_shell(shell, walls)
+	_add_dungeon_floor(shell)
+	_build_shell_faces(walls)
 	_finish(shell)
 	return shell
 
 
-func _build_shell(scene: Node3D, walls: Array) -> void:
-	_add_dungeon_floor(scene)
+func _build_shell_faces(walls: Array) -> void:
+	_box(Vector3(0, -0.17, 0), Vector3(X_SPAN, 0.33, Z_SPAN), MORTAR.darkened(0.24))
+	for direction: Vector2i in [Vector2i.UP, Vector2i.RIGHT, Vector2i.DOWN, Vector2i.LEFT]:
+		_threshold(direction)
 	default_group = "ArchitectureWalls"
 	for rect: Rect2 in walls:
 		if rect.size.x > 0.30 and (is_zero_approx(rect.position.x) or is_equal_approx(rect.end.x, 1.0)):
@@ -113,9 +145,11 @@ func _build_shell(scene: Node3D, walls: Array) -> void:
 			_wall(rect)
 	default_group = ""
 	_frame_dressing()
+	if not growth_key.is_empty():
+		_overgrowth()
 
 
-func build_offering_altar(rect: Rect2) -> Node3D:
+func build_offering_altar(rect: Rect2, units: Array) -> Node3D:
 	boxes = BoxMesh.new().get_mesh_arrays()
 	rng.seed = 26
 	var altar := Node3D.new()
@@ -123,8 +157,8 @@ func build_offering_altar(rect: Rect2) -> Node3D:
 	var id := "main_station"
 	var size := rect.size * Vector2(X_SPAN, Z_SPAN)
 	var p := _point(rect.get_center(), 0.0)
-	var slate := Color("#657775")
-	var capstone := Color("#8f9c8d")
+	var slate := Color("#526460")
+	var capstone := Color("#758477")
 	var bronze := Color("#bd9b62")
 	var iron := Color("#414c4c")
 	_stone_block(p + Vector3.UP * 0.173,
@@ -134,6 +168,11 @@ func build_offering_altar(rect: Rect2) -> Node3D:
 	_stone_block(p + Vector3.UP * 0.657,
 		Vector3(size.x * 0.76, 0.52, size.y * 0.69), slate.darkened(0.09), 0.074, id)
 	for side in [-1.0, 1.0]:
+		for tier in range(2):
+			for column in range(6):
+				var course := p + Vector3((float(column) - 2.5) * size.x * 0.153, 0.125 + tier * 0.105, side * (size.y * 0.49 - tier * 0.035))
+				_stone_block(course, Vector3(size.x * 0.145, 0.097, 0.066),
+					_shade(slate.darkened(0.13), 0.135), 0.019, id)
 		for column in [-1.0, 0.0, 1.0]:
 			var tablet := p + Vector3(column * size.x * 0.211, 0.638, side * size.y * 0.344)
 			_stone_block(tablet, Vector3(size.x * 0.176, 0.360, 0.108),
@@ -171,6 +210,16 @@ func build_offering_altar(rect: Rect2) -> Node3D:
 		_box(foot + Vector3(0, 0.30, 0.07), Vector3(0.071, 0.12, 0.051), Color("#d5b67f"), id)
 		_stone_block(foot + Vector3.UP * 0.421, Vector3(0.10, 0.14, 0.11),
 			AMBER, 0.036, id, PI * 0.25, Finish.GLOW)
+	var coping := "ArchitectureWalls"
+	for side in [-1.0, 1.0]:
+		for half in [-1.0, 1.0]:
+			for index in range(4):
+				var z: float = half * (2.18 + float(index) * 0.91)
+				var tint := _shade(slate.lightened(0.10), 0.12)
+				_stone_block(Vector3(side * 8.23, 3.79, z),
+					Vector3(0.78, 0.22, 0.87), tint, 0.068, coping)
+				_box(Vector3(side * 7.86, 3.57, z), Vector3(0.10, 0.12, 0.85),
+					tint.darkened(0.29), coping)
 	var offering := p + Vector3.UP * 1.25
 	_stone_block(offering + Vector3.UP * 0.062, Vector3(0.96, 0.12, 0.96),
 		iron, 0.042, id, PI * 0.25, Finish.IRON)
@@ -179,11 +228,67 @@ func build_offering_altar(rect: Rect2) -> Node3D:
 	_stone_block(offering + Vector3.UP * 0.24, Vector3(0.55, 0.10, 0.55),
 		iron, 0.027, id, PI * 0.25, Finish.IRON)
 	_stone_block(offering + Vector3.UP * 0.379, Vector3(0.39, 0.33, 0.4),
-		Color("#65b2bd"), 0.105, id, PI * 0.25, Finish.GLOW)
+		Color("#6ea895"), 0.082, id, PI * 0.25, Finish.GLOW)
 	_stone_block(offering + Vector3.UP * 0.529, Vector3(0.30, 0.16, 0.30),
-		Color("#a0d5d1"), 0.061, id, PI * 0.25, Finish.GLOW)
+		Color("#b2d4ad"), 0.050, id, PI * 0.25, Finish.GLOW)
+	for unit: Dictionary in units:
+		var unit_id := String(unit.id)
+		var bounds: Array = unit.get("footprint", [])
+		if bounds.size() != 4:
+			continue
+		var footprint := Rect2(bounds[0], bounds[1], bounds[2], bounds[3])
+		var base := _point(footprint.get_center())
+		var span := footprint.size * Vector2(X_SPAN, Z_SPAN)
+		if unit_id == "offering_pots":
+			var pot_size := footprint.size * Vector2(0.48, 0.92)
+			_breakable_urn(Rect2(footprint.position, pot_size), unit_id)
+			_breakable_urn(Rect2(footprint.end - pot_size, pot_size * 0.80), unit_id)
+		elif unit_id == "spent_wax":
+			_stone_block(base + Vector3.UP * 0.11, Vector3(span.x, 0.21, span.y),
+				slate.darkened(0.18), 0.046, unit_id)
+			_box(base + Vector3.UP * 0.24, Vector3(span.x * 0.81, 0.042, span.y * 0.77),
+				iron, unit_id, 0.0, Finish.IRON)
+			for offset in [-0.22, 0.22]:
+				var height: float = 0.34 + float(offset) * 0.46
+				var candle := base + Vector3(offset * span.x, 0.27, offset * span.y * 0.4)
+				_stone_block(candle + Vector3.UP * (height * 0.5), Vector3(0.16, height, 0.16),
+					Color("#d7bd85"), 0.018, unit_id)
+				_box(candle + Vector3.UP * (height + 0.035), Vector3(0.028, 0.07, 0.026),
+					iron, unit_id)
+				_stone_block(candle + Vector3.UP * (height + 0.11), Vector3(0.078, 0.127, 0.073),
+					AMBER, 0.025, unit_id, 0.0, Finish.GLOW)
 	_finish(altar)
 	return altar
+
+
+func build_cage_hardware() -> Node3D:
+	boxes = BoxMesh.new().get_mesh_arrays()
+	rng.seed = 41
+	var cage := Node3D.new()
+	cage.name = "CageHardware"
+	var cast_iron := Color("#55636b")
+	var inset := Color("#38444a")
+	var copper := Color("#a57248")
+	for side in [-1.0, 1.0]:
+		for rail_z in [-2.60, 1.80]:
+			var post := Vector3(side * 3.40, 0.0, rail_z)
+			_stone_block(post + Vector3.UP * 0.305, Vector3(0.56, 0.12, 0.57),
+				inset, 0.034, "", 0.0, Finish.IRON)
+			_stone_block(post + Vector3.UP * 2.84, Vector3(0.46, 0.19, 0.45),
+				cast_iron, 0.034, "", 0.0, Finish.IRON)
+			for x in [-0.156, 0.156]:
+				for z in [-0.156, 0.156]:
+					_box(post + Vector3(x, 2.953, z), Vector3(0.075, 0.049, 0.075),
+						copper, "", 0.0, Finish.BRONZE)
+		var socket := Vector3(side * 3.38, 2.16, -2.60)
+		_stone_block(socket, Vector3(0.49, 0.49, 0.43), inset,
+			0.045, "", 0.0, Finish.IRON)
+		_box(socket + Vector3(0.0, 0.0, 0.221), Vector3(0.28, 0.28, 0.033),
+			copper.darkened(0.19), "", 0.0, Finish.BRONZE)
+		_box(socket + Vector3(0.0, 0.0, 0.248), Vector3(0.17, 0.175, 0.048),
+			cast_iron, "", 0.0, Finish.IRON)
+	_finish(cage)
+	return cage
 
 
 func build_breakables(props: Array) -> Node3D:
@@ -312,13 +417,14 @@ func _add_dungeon_floor(scene: Node3D) -> void:
 				var slab: Mesh = part.mesh.duplicate()
 				for surface in slab.get_surface_count():
 					var original := slab.surface_get_material(surface) as BaseMaterial3D
-					if original != null:
-						var stone := original.duplicate() as BaseMaterial3D
-						stone.albedo_color *= Color("#ebe8e0")
-						slab.surface_set_material(surface, stone)
+					if original != null and original.albedo_texture != null:
+						var pavement := ShaderMaterial.new()
+						pavement.shader = PAVING_SHADER
+						pavement.set_shader_parameter("paving", original.albedo_texture)
+						pavement.set_shader_parameter("packed_orm", original.roughness_texture)
+						slab.surface_set_material(surface, pavement)
 				floor_meshes.append(slab)
 		shell.free()
-	_box(Vector3(0, -0.17, 0), Vector3(X_SPAN, 0.33, Z_SPAN), MORTAR.darkened(0.24))
 	for mesh in floor_meshes:
 		var floor_piece := MeshInstance3D.new()
 		floor_piece.mesh = mesh
@@ -326,8 +432,6 @@ func _add_dungeon_floor(scene: Node3D) -> void:
 		floor_piece.scale = Vector3(X_SPAN / 16.0, 1.0, Z_SPAN / 12.0)
 		scene.add_child(floor_piece)
 
-	for direction: Vector2i in [Vector2i.UP, Vector2i.RIGHT, Vector2i.DOWN, Vector2i.LEFT]:
-		_threshold(direction)
 
 
 static func gate_center(direction: Vector2i) -> Vector3:
@@ -394,6 +498,22 @@ func _threshold(direction: Vector2i) -> void:
 		var cheek := axis + basis * Vector3(hand * (half_open - GATE_JAMB - 0.055), post_height * 0.5, 0)
 		for face: float in [-1.0, 1.0]:
 			_box(cheek + outward * face * 0.241, Vector3(0.11, post_height, 0.06), METAL, frame_group, turn, Finish.IRON)
+	# Recessed brass chevrons read even when the lintel hides the portcullis.
+	var light_group := "Signal_" + (("east" if direction.x > 0 else "west") if side else ("south" if direction.y > 0 else "north"))
+	var plate := cap + Vector3.UP * (0.5 * CAP_THICKNESS + 0.04)
+	_box(plate, Vector3(1.44, 0.074, 0.77), METAL.darkened(0.38), frame_group, turn, Finish.IRON)
+	var tangent := Vector3(direction.y, 0, -direction.x)
+	for hand: float in [-1.0, 1.0]:
+		var strap := plate + tangent * hand * 0.87
+		_box(strap, Vector3(0.18, 0.103, depth - 0.02), BRASS.darkened(0.17), frame_group, turn, Finish.BRONZE)
+		for stud in [-0.26, 0.26]:
+			_box(strap + outward * stud + Vector3.UP * 0.06, Vector3(0.097, 0.048, 0.097), BRASS, frame_group, 0.0, Finish.BRONZE)
+		var angle := atan2(outward.x, outward.z) + hand * 0.95
+		var needle := plate - tangent * hand * 0.244 + outward * 0.023 + Vector3.UP * 0.045
+		_box(needle + Vector3.UP * 0.019, Vector3(0.14, 0.019, 0.67), Color("#b2ffe7"), light_group, angle)
+		var lamp := plate + tangent * (half_open - 0.23) * hand + Vector3.UP * 0.058
+		_box(lamp, Vector3(0.32, 0.072, 0.67), METAL.darkened(0.35), frame_group, turn, Finish.IRON)
+		_box(lamp + Vector3.UP * 0.06, Vector3(0.175, 0.065, 0.51), Color("#57e1c4"), light_group, turn)
 	# A stone landing beyond the north throat is visible through the open frame.
 	if not side and p.z < 0:
 		var landing := Vector3(0, -0.075, -Z_SPAN * 0.5 - 0.53)
@@ -730,23 +850,186 @@ func _wall_buttress(center: Vector3, basis: Basis, turn: float, x: float, z: flo
 	_stone_block(crest, Vector3(0.65, 0.174, 0.40), WALL_CAP.lerp(accent, 0.20), 0.066, "", turn)
 
 
+# Sconces remain inside the original plinths. The open cage has a warm
+# inner wick and a cool lip of aged copper to silhouette it against the light.
+func _sconce(p: Vector3) -> void:
+	var iron := Color("#384854")
+	_stone_block(p + Vector3.DOWN * 0.145, Vector3(0.42, 0.225, 0.42), iron, 0.037)
+	_box(p + Vector3.UP * 0.23, Vector3(0.19, 0.59, 0.19), iron, "", 0.0, Finish.IRON)
+	for y in [0.02, 0.52]:
+		_box(p + Vector3.UP * y, Vector3(0.28, 0.098, 0.28), BRASS, "", 0.0, Finish.BRONZE)
+	var light := p + Vector3.UP * 0.86
+	var rim := Color("#91653a")
+	for y in [-0.27, 0.26]:
+		_box(light + Vector3.UP * y, Vector3(0.48, 0.084, 0.46), iron.darkened(0.18), "", 0.0, Finish.IRON)
+		_box(light + Vector3.UP * (y + 0.045), Vector3(0.50, 0.031, 0.48), rim, "", 0.0, Finish.BRONZE)
+	_box(light, Vector3(0.34, 0.48, 0.33), sconce_flame, "Embers")
+	_box(light + Vector3.BACK * 0.173, Vector3(0.20, 0.35, 0.02), sconce_core, "Embers")
+	for side in [-1.0, 1.0]:
+		_box(light + Vector3(side * 0.17, 0, 0.165), Vector3(0.047, 0.47, 0.048), rim, "", 0.0, Finish.BRONZE)
+	_stone_block(light + Vector3.UP * 0.36, Vector3(0.34, 0.12, 0.31), rim, 0.046, "", 0, Finish.BRONZE)
+	_box(light + Vector3.UP * 0.437, Vector3(0.17, 0.066, 0.16), BRASS, "", 0.0, Finish.BRONZE)
+
+
+# Keep plant and mineral silhouettes outside the walkable envelope. Opposing
+# pairs of corners give even two adjacent galleries a different profile.
+func _overgrowth() -> void:
+	var growth := RandomNumberGenerator.new()
+	growth.seed = hash([growth_key, "alcoves"])
+	var side := 1 if growth.randi() % 2 else -1
+	var style := int(growth.randi() % 3)
+	_wall_works(side, style)
+	for corner: Vector2 in [Vector2(side, -1), Vector2(-side, 1), Vector2(-side, -1)]:
+		var root := Vector3(corner.x * 8.17, 1.79, corner.y * 5.94)
+		var born := corner.y < 0 and corner.x == side
+		for index in (13 if born else 7):
+			var tip := root + Vector3(growth.randf_range(-0.9, 0.87), growth.randf_range(-0.06, 0.06), growth.randf_range(-0.67, 0.63))
+			var width := growth.randf_range(0.27, 0.61)
+			_stone_block(tip, Vector3(width, growth.randf_range(0.14, 0.39), width * 0.8), Color("#345061"), 0.038, "ArchitectureWallsDrift", growth.randf_range(-0.5, 0.5))
+		if born or (style == 1 and corner.y > 0):
+			_quarry_gems(root, growth)
+		else:
+			_fern(root, growth)
+	var ledge := Vector3(-side * growth.randf_range(4.25, 5.61), 1.8, -5.31)
+	_fern(ledge, growth)
+	for strand in 6:
+		var top := ledge + Vector3(growth.randf_range(-0.97, 0.80), 0, 0.25)
+		var length := growth.randf_range(0.24, 1.13)
+		_box(top + Vector3.DOWN * length * 0.5, Vector3(0.045, length, 0.055), Color("#445234"), "ArchitectureWallsIvy")
+		for i in int(length * 4):
+			var shift := 1.0 if i % 2 == 0 else -1.0
+			var base := top + Vector3(0.07 * shift, -i * 0.24 - 0.1, 0.035)
+			_box(base, Vector3(0.17, 0.12, 0.12), Color("#598344").darkened(growth.randf_range(0, 0.33)), "ArchitectureWallsIvy", shift * 0.42, Finish.GLOW)
+
+
+func _fern(p: Vector3, growth: RandomNumberGenerator) -> void:
+	var ink := Color("#223d3c")
+	for i in 10:
+		var turn := i * TAU * 0.1 + growth.randf() * 0.23
+		var root := p + Vector3(growth.randf_range(-0.53, 0.52), 0, growth.randf_range(-0.21, 0.27))
+		var spoke := Vector3(sin(turn), 0, cos(turn))
+		for j in 4:
+			var leaf: Vector3 = root + spoke * (0.135 * j) + Vector3.UP * (0.14 + [0.0, 0.1, 0.14, 0.045][j])
+			var color := ink.lerp(Color("#7b984f"), j * 0.24 + growth.randf() * 0.29)
+			_box(leaf, Vector3(0.13 if j == 3 else 0.20, 0.12, 0.24), color, "ArchitectureWallsIvy", turn, Finish.GLOW)
+
+
+# The salvagers repaired sections of the quarry with scrounged pipe. Mount
+# it on the cut masonry, never in the doorway or over the walkable tiles.
+func _pipe_run(p: Vector3, length: float, turn: float) -> void:
+	var tint := Color("#895338")
+	var material := "ArchitectureWallsPipe"
+	var basis := Basis(Vector3.UP, turn)
+	var coupling := Color("#be8b55")
+	_box(p, Vector3(length, 0.21, 0.21), tint, material, turn, Finish.BRONZE)
+	_box(p + Vector3.UP * 0.108, Vector3(length, 0.018, 0.092), tint.lightened(0.13), material, turn, Finish.BRONZE)
+	for end in [-1.0, 1.0]:
+		var elbow := p + basis * Vector3(end * (length * 0.5 - 0.06), -0.033, 0)
+		_stone_block(elbow, Vector3(0.35, 0.32, 0.33), tint, 0.062, material, turn, Finish.BRONZE)
+		for x in [0.27, 1.27]:
+			var tie := elbow - basis * Vector3(end * x, -0.015, 0)
+			_box(tie, Vector3(0.14, 0.30, 0.32), coupling, material, turn, Finish.BRONZE)
+			_box(tie + Vector3.UP * 0.15, Vector3(0.15, 0.044, 0.09), Color("#513623"), material, turn, Finish.IRON)
+
+
+func _wall_works(side: int, style: int) -> void:
+	for hand in [-1, 1]:
+		var p := Vector3(hand * 4.70, 1.859, -6.64)
+		if hand != side or style == 0:
+			_pipe_run(p, 4.09, 0.0)
+			_pipe_run(Vector3(hand * 8.45, 1.859, -3.62), 3.05, PI * 0.5)
+		if hand == side or style == 2:
+			_pipe_run(Vector3(hand * 4.70, 1.859, 6.70), 4.09, 0.0)
+		if hand != side:
+			_pipe_run(Vector3(hand * 8.6, 1.859, 3.79), 3.05, PI * 0.5)
+	# Timber collars strapped onto the blue stone beside the lamp recesses.
+	for sign_x in [-1, 1]:
+		for sign_z in [-1, 1]:
+			var anchor := Vector3(sign_x * 3.25, 1.80, sign_z * (6.15 if sign_z < 0 else 6.46))
+			var length := 2.09 if sign_z < 0 else 1.84
+			var group := "ArchitectureWallsTimber"
+			_box(anchor, Vector3(0.46, 0.21, length), DARK_OAK.lightened(0.07), group, 0.0, Finish.WOOD)
+			for end in [-1, 1]:
+				var strap := anchor + Vector3(0, 0.034, (length * 0.5 - 0.22) * end)
+				_box(strap, Vector3(0.53, 0.21, 0.17), METAL, group, 0, Finish.IRON)
+				_box(strap + Vector3.UP * 0.11, Vector3(0.09, 0.037, 0.09), BRASS, group, 0, Finish.BRONZE)
+			if sign_z < 0:
+				var jamb := Vector3(anchor.x, 0.91, -5.12)
+				_box(jamb, Vector3(0.43, 1.77, 0.21), OAK.darkened(0.22), group, 0, Finish.WOOD)
+				for y in [-0.62, 0.58]:
+					_box(jamb + Vector3.UP * y, Vector3(0.47, 0.16, 0.29), METAL, group, 0, Finish.IRON)
+					_box(jamb + Vector3(0, y, 0.152), Vector3(0.095, 0.089, 0.035), BRASS, group, 0, Finish.BRONZE)
+
+
+# Ragged tips follow one mineral seam; the slanted blocks remain attached
+# to one another even at the far end of the seam.
+func _quarry_gems(p: Vector3, growth: RandomNumberGenerator) -> void:
+	var angle := growth.randf_range(-0.22, 0.45)
+	var along := Vector3(cos(angle), 0, sin(angle))
+	var crystal := Color("#148091").lerp(Color("#509c77"), growth.randf())
+	for index in range(-3, 4):
+		var root := p + along * index * 0.243
+		root.z += growth.randf_range(-0.35, 0.28)
+		var height := (1.09 - absf(index) * 0.18) * growth.randf_range(0.69, 1.21)
+		var turn := growth.randf_range(-0.42, 0.68)
+		var width := 0.184 + height * 0.124
+		var step := along * index * 0.029
+		for piece in 3:
+			var core := root + Vector3.UP * height * (0.135 + piece * 0.305) + step * piece
+			_box(core, Vector3(width, height * 0.34, width), crystal.darkened(0.52 - piece * 0.19), "ArchitectureWallsDrift", turn, Finish.GLOW)
+		var tip := root + step * 2.37 + Vector3.UP * height * 0.95
+		_box(tip, Vector3(width * 0.69, 0.13, width * 0.64), crystal.lightened(0.23), "ArchitectureWallsDrift", turn, Finish.GLOW)
+		_box(tip + Vector3.UP * 0.097, Vector3(width * 0.31, 0.09, width * 0.33), crystal.lightened(0.54), "ArchitectureWallsDrift", turn, Finish.GLOW)
+
+
 func _frame_dressing() -> void:
 	for side in [-1.0, 1.0]:
 		for p: Vector3 in [Vector3(side * 2.22, 0.38, -4.95), Vector3(side * 7.02, 0.31, 1.90), Vector3(side * 7.02, 0.31, -1.90), Vector3(side * 2.22, 0.31, 5.21)]:
-			_box(p + Vector3.DOWN * 0.13, Vector3(0.39, 0.26, 0.39), STONE.darkened(0.23))
-			_box(p + Vector3.UP * 0.29, Vector3(0.16, 0.62, 0.16), METAL, "", 0.0, Finish.IRON)
-			_box(p + Vector3.UP * 0.63, Vector3(0.40, 0.19, 0.40), METAL.darkened(0.16), "", 0.0, Finish.IRON)
-			_box(p + Vector3.UP * 0.72, Vector3(0.32, 0.05, 0.32), BRASS.darkened(0.20), "", 0.0, Finish.BRONZE)
-			_box(p + Vector3.UP * 0.88, Vector3(0.18, 0.28, 0.18), Color("#d7b88a"))
-			_box(p + Vector3(0.084, 0.93, 0.05), Vector3(0.045, 0.15, 0.075), Color("#e2cba5"))
-			_box(p + Vector3.UP * 1.08, Vector3(0.13, 0.15, 0.13), sconce_flame, "Embers")
-			_box(p + Vector3(0.016, 1.19, -0.018), Vector3(0.075, 0.095, 0.075), sconce_core, "Embers")
+			_sconce(p)
 		for corner in [-1.0, 1.0]:
 			for index in 12:
 				var offset := rng.randf_range(0.16, 1.1)
 				var p := Vector3(side * (8.0 - offset), 0.09, corner * rng.randf_range(5.05, 5.88))
 				var cube := rng.randf_range(0.06, 0.24)
 				_box(p + Vector3.UP * cube * 0.2, Vector3(cube, cube * 0.55, cube * 1.4), _shade(STONE, 0.23), "", rng.randf_range(-0.3, 0.3))
+
+# A flush transfer table inset into the arrival floor below foot height.
+func _landing_table() -> void:
+	var bed := Color("#373f45")
+	var stripe := Color("#ba9059")
+	var timber := Color("#806149")
+	var steel := Color("#899197")
+	var id := "Turntable"
+	for i in range(-8, 9):
+		var half := sqrt(4.16 - pow(i * 0.23, 2.0))
+		_box(Vector3(0, 0.069, i * 0.23), Vector3(2.0 * half, 0.019, 0.234), bed, id)
+		_box(Vector3(0, 0.082, i * 0.23), Vector3(2.0 * half - 0.10, 0.015, 0.205), _shade(timber, 0.12), id, 0, Finish.WOOD)
+	for index in 32:
+		var angle := TAU * index / 32.0
+		var radial := Vector3(sin(angle), 0, cos(angle))
+		_box(radial * 2.12 + Vector3.UP * 0.082, Vector3(0.44, 0.037, 0.31), bed, id, angle, Finish.IRON)
+		_box(radial * 2.16 + Vector3.UP * 0.10, Vector3(0.43, 0.027, 0.16), stripe if index % 4 == 0 else steel, id, angle, Finish.BRONZE)
+		if index % 2 == 0:
+			_box(radial * 2.35 + Vector3.UP * 0.075, Vector3(0.25, 0.024, 0.27), bed, id, angle, Finish.IRON)
+			_box(radial * 2.36 + Vector3.UP * 0.094, Vector3(0.12, 0.022, 0.12), stripe, id, angle, Finish.BRONZE)
+	for sign_z in [-1.0, 1.0]:
+		for tie in 5:
+			var plank := Vector3(0, 0.076, sign_z * (2.78 + tie * 0.56))
+			_box(plank, Vector3(2.3, 0.027, 0.18), _shade(timber, 0.16), id, rng.randf_range(-0.027, 0.027), Finish.WOOD)
+			for side in [-1.0, 1.0]:
+				_box(plank + Vector3(side * 0.94, 0.024, 0), Vector3(0.10, 0.021, 0.10), stripe, id, 0, Finish.BRONZE)
+		for side in [-1.0, 1.0]:
+			_landing_rail(Vector3(side * 0.72, 0.097, sign_z * 3.86), 3.36, bed, steel)
+		_landing_rail(Vector3(0.72 * sign_z, 0.099, 0), 3.70, bed, steel)
+	_box(Vector3(0, 0.10, 0), Vector3(0.87, 0.025, 0.87), bed, id, PI / 4.0, Finish.IRON)
+	_box(Vector3(0, 0.12, 0), Vector3(0.68, 0.023, 0.68), stripe, id, PI / 4.0, Finish.BRONZE)
+	_box(Vector3(0, 0.134, 0), Vector3(0.34, 0.018, 0.34), bed, id, PI / 4.0, Finish.IRON)
+
+
+func _landing_rail(p: Vector3, length: float, bed: Color, steel: Color) -> void:
+	_box(p, Vector3(0.18, 0.025, length), bed, "Turntable", 0, Finish.IRON)
+	_box(p + Vector3.UP * 0.021, Vector3(0.084, 0.024, length - 0.02), steel, "Turntable", 0, Finish.IRON)
+
 
 func _corner_stones() -> void:
 	for quadrant in [Vector2(-1, -1), Vector2(1, -1), Vector2(-1, 1), Vector2(1, 1)]:
@@ -1082,6 +1365,10 @@ func _face(group: String, center: Vector3, basis: Basis, points: PackedVector3Ar
 		surface.add_index(start + (i + 1 if clockwise else i))
 	vertex_counts[group] = start + points.size()
 
+func _emissive(group: String) -> bool:
+	return group in ["Embers", "mine_signal"] or group.begins_with("Signal_")
+
+
 func _finish(parent: Node3D) -> void:
 	var stone_material := ShaderMaterial.new()
 	stone_material.shader = STONE_SHADER
@@ -1090,7 +1377,7 @@ func _finish(parent: Node3D) -> void:
 	ember_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	for key in groups:
 		var surface: SurfaceTool = groups[key]
-		surface.set_material(ember_material if key in ["Embers", "mine_signal"] else stone_material)
+		surface.set_material(ember_material if _emissive(key) else stone_material)
 		var part := MeshInstance3D.new()
 		part.name = "Stonework" if String(key).is_empty() else key
 		part.mesh = surface.commit()

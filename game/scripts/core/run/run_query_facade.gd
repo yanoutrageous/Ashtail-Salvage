@@ -12,7 +12,9 @@ const RuleEffectModifierSchemaScript := preload("res://scripts/core/rules/rule_e
 const ContentDeliverySchemaScript := preload("res://scripts/core/content/content_delivery_schema.gd")
 
 
-func build_result_snapshot(context: RunContext) -> Dictionary:
+## Gameplay carries the registry index. Diagnostics can opt into complete
+## definitions and expanded pool entries, or query them separately below.
+func build_result_snapshot(context: RunContext, full_content := false) -> Dictionary:
 	var ledger_snapshot: Dictionary = get_asset_snapshot(context)
 	var event_log_snapshot: Array[Dictionary] = get_event_log_snapshot(context)
 	var transaction_log_snapshot: Array[Dictionary] = get_transaction_log_snapshot(context)
@@ -20,9 +22,9 @@ func build_result_snapshot(context: RunContext) -> Dictionary:
 	var map_result := build_map_result(context)
 	var run_flow_snapshot := build_run_flow_snapshot(context, run_map_snapshot, map_result)
 	var run_result: Dictionary = RunResultBuilderScript.build(context, ledger_snapshot, run_map_snapshot, map_result, run_flow_snapshot)
-	var current_room_detail := get_current_room_detail(context)
+	var current_room_detail := get_current_room_detail(context, run_map_snapshot)
 	var rule_summary_preview := build_rule_effect_modifier_summary(context, current_room_detail)
-	var content_delivery_preview := build_content_delivery_summary(context, current_room_detail)
+	var content_delivery_preview := build_content_delivery_summary(context, current_room_detail, full_content)
 	var result_id := "%s:%s:%s" % [String(context.run_id), context.outcome, context.turn]
 	var active_command: Dictionary = context.active_command.duplicate(true)
 	var active_command_name := String(active_command.get("command_name", ""))
@@ -30,7 +32,7 @@ func build_result_snapshot(context: RunContext) -> Dictionary:
 	return {
 		"run_id": context.run_id,
 		"result_id": result_id,
-		"result_source_command": active_command.duplicate(true),
+		"result_source_command": active_command,
 		"debug_command_used": context.debug_used or active_source == "debug" or active_command_name.begins_with("debug_"),
 		"debug_used": context.debug_used,
 		"debug_commands": context.debug_commands.duplicate(true),
@@ -67,6 +69,8 @@ func build_result_snapshot(context: RunContext) -> Dictionary:
 		"backpack_capacity": ledger_snapshot.get("backpack_capacity", 0),
 		"backpack_used": ledger_snapshot.get("backpack_used", 0),
 		"backpack_remaining": ledger_snapshot.get("backpack_remaining", 0),
+		"equipment_capacity": ledger_snapshot.get("equipment_capacity", 0),
+		"equipment_used": ledger_snapshot.get("equipment_used", 0),
 		"carried_item_count": context.carried_items.size(),
 		"carried_item_value": RunInventory.get_carried_item_value(context),
 		"carried_items": context.carried_items.duplicate(true),
@@ -124,18 +128,18 @@ func build_result_snapshot(context: RunContext) -> Dictionary:
 	}
 
 
-func build_status_snapshot(context: RunContext) -> Dictionary:
+func build_status_snapshot(context: RunContext, full_content := false) -> Dictionary:
 	var ledger_snapshot: Dictionary = get_asset_snapshot(context)
 	var event_log_snapshot: Array[Dictionary] = get_event_log_snapshot(context)
 	var transaction_log_snapshot: Array[Dictionary] = get_transaction_log_snapshot(context)
-	var content_def_snapshot: Dictionary = get_content_def_snapshot(context)
+	var content_def_snapshot: Dictionary = get_content_def_snapshot(context, full_content)
 	var run_map_snapshot := build_run_map_snapshot(context)
 	var map_result_preview := build_map_result(context)
 	var run_flow_snapshot := build_run_flow_snapshot(context, run_map_snapshot, map_result_preview)
 	var run_result: Dictionary = RunResultBuilderScript.build(context, ledger_snapshot, run_map_snapshot, map_result_preview, run_flow_snapshot)
-	var current_room_detail := get_current_room_detail(context)
+	var current_room_detail := get_current_room_detail(context, run_map_snapshot)
 	var rule_summary_preview := build_rule_effect_modifier_summary(context, current_room_detail)
-	var content_delivery_preview := build_content_delivery_summary(context, current_room_detail)
+	var content_delivery_preview := build_content_delivery_summary(context, current_room_detail, full_content)
 	return {
 		"run_id": context.run_id,
 		"mode": context.mode,
@@ -169,6 +173,8 @@ func build_status_snapshot(context: RunContext) -> Dictionary:
 		"backpack_capacity": ledger_snapshot.get("backpack_capacity", 0),
 		"backpack_used": ledger_snapshot.get("backpack_used", 0),
 		"backpack_remaining": ledger_snapshot.get("backpack_remaining", 0),
+		"equipment_capacity": ledger_snapshot.get("equipment_capacity", 0),
+		"equipment_used": ledger_snapshot.get("equipment_used", 0),
 		"inventory_items": ledger_snapshot.get("inventory_items", []),
 		"equipped_items": ledger_snapshot.get("equipped_items", []),
 		"room_floor_items": ledger_snapshot.get("room_floor_items", []),
@@ -235,7 +241,8 @@ func build_status_snapshot(context: RunContext) -> Dictionary:
 		"failed": context.failed,
 		"abandoned": context.abandoned,
 		"exit_id": context.exit_id,
-		"tutorial_popup": TutorialService.normalized_popup(context.tutorial_popup),
+		"tutorial_popup": context.tutorial_popup.duplicate(true),
+		"first_recovery_picked_up": TutorialService.first_recovery_picked_up(context),
 		"result_snapshot": context.result_snapshot.duplicate(true),
 		"failure_salvage": context.failure_salvage.duplicate(true),
 		"stats": context.run_stats.duplicate(true),
@@ -261,10 +268,10 @@ func get_transaction_log_snapshot(context: RunContext) -> Array[Dictionary]:
 	return context.transaction_log.snapshot()
 
 
-func get_content_def_snapshot(context: RunContext) -> Dictionary:
+func get_content_def_snapshot(context: RunContext, full_content := true) -> Dictionary:
 	if context == null or context.content_defs == null:
 		return {}
-	return context.content_defs.snapshot()
+	return context.content_defs.snapshot() if full_content else context.content_defs.summary_snapshot()
 
 
 func build_rule_effect_modifier_summary(context: RunContext, current_room_detail: Dictionary = {}) -> Dictionary:
@@ -294,7 +301,7 @@ func build_rule_effect_modifier_summary(context: RunContext, current_room_detail
 	return summary
 
 
-func build_content_delivery_summary(context: RunContext, current_room_detail: Dictionary = {}) -> Dictionary:
+func build_content_delivery_summary(context: RunContext, current_room_detail: Dictionary = {}, full_content := true) -> Dictionary:
 	var delivery_context := {
 		"context_id": "room.%s.content_delivery_preview" % String(current_room_detail.get("room_type_key", "unknown")),
 		"run_id": "" if context == null else String(context.run_id),
@@ -303,7 +310,7 @@ func build_content_delivery_summary(context: RunContext, current_room_detail: Di
 		"seed": 0 if context == null else int(context.seed_value),
 	}
 	if context != null and context.content_defs != null:
-		return context.content_defs.content_delivery_preview(delivery_context)
+		return context.content_defs.content_delivery_preview(delivery_context, full_content)
 	return ContentDeliverySchemaScript.build_content_delivery_preview({}, delivery_context)
 
 
@@ -325,10 +332,14 @@ func build_run_flow_snapshot(context: RunContext, run_map_snapshot: Dictionary =
 	return RunFlowStateContractScript.build_flow_snapshot(context, run_map_snapshot, map_result)
 
 
-func get_current_room_detail(context: RunContext) -> Dictionary:
+func get_current_room_detail(context: RunContext, run_map_snapshot: Dictionary = {}) -> Dictionary:
 	if context == null or context.truth_map == null:
 		return {}
-	var detail := context.truth_map.get_room_state(context.player_pos, context.intel_map)
+	# The map already projected this room during the same query. Keep its
+	# RoomState independent of the display annotations added here.
+	var detail := _dictionary_from_variant(run_map_snapshot.get("RunMapState", {}).get("current_room", {}))
+	if detail.is_empty():
+		detail = context.truth_map.get_room_state(context.player_pos, context.intel_map)
 	detail["schema_kind"] = &"RoomDetailPreview"
 	detail["current_room"] = true
 	return detail

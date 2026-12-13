@@ -1,6 +1,7 @@
 extends RefCounted
 class_name RunSurfaceModel
 
+const Protocol := preload("res://scripts/core/run/protocol_service.gd")
 const RunUIViewModel := preload("res://scripts/ui/shell/run_ui_view_model.gd")
 const PresentationTheme := preload("res://scripts/presentation/presentation_theme.gd")
 const SemanticActionHintScript := preload("res://scripts/core/input/semantic_action_hint.gd")
@@ -11,22 +12,32 @@ static func layout_geometry(profile: Dictionary) -> Dictionary:
 	var viewport := UILayerContractScript.viewport_size_from_profile(profile)
 	var scale_step := (clampf(float(profile.get("ui_scale_factor", 1.0)), 1.0, 1.5) - 1.0) / 0.5
 	var margin := 12.0
-	var left_width := clampf(viewport.x * 0.165, 214.0, 290.0) + 46.0 * scale_step
-	var right_width := clampf(viewport.x * 0.155, 180.0, 272.0) + 28.0 * scale_step
-	var protocol := Rect2(margin, margin, left_width, 91.0 + 45.0 * scale_step)
-	var weapon := Rect2(margin, protocol.end.y + 8.0, left_width, 122.0 + 44.0 * scale_step)
-	var title := Rect2(margin, weapon.end.y + 8.0, left_width, 26.0 + 12.0 * scale_step)
-	var description := Rect2(margin, title.end.y + 5.0, left_width, minf(155.0 + 60.0 * scale_step, viewport.y - title.end.y - margin))
-	var right_rail := Rect2(viewport.x - right_width - margin, margin, right_width, minf(viewport.y * 0.40, right_width + 4.0))
+	var left_width := clampf(viewport.x * 0.20, 240.0, 360.0) + 32.0 * scale_step
+	var right_width := clampf(viewport.x * 0.22, 280.0, 400.0) + 32.0 * scale_step
+	var protocol := Rect2(margin, margin, left_width, 148.0 + 42.0 * scale_step)
+	var weapon := Rect2(margin, protocol.end.y + 8.0, left_width, 151.0 + 25.0 * scale_step)
+	var title := Rect2(margin, weapon.end.y + 8.0, left_width, 34.0 + 16.0 * scale_step)
+	var description_height := minf(viewport.y - title.end.y - 32.0, viewport.y * 5.0 / 12.0 + 64.0 * scale_step - weapon.size.y - 8.0)
+	var description := Rect2(margin, title.end.y + 8.0, left_width, maxf(120.0, description_height))
+	# Keep the world framed the same on both sides of the origin. The HUD uses
+	# the real panel bounds for popup exclusion, including the two load meters.
+	var ui := 1.0 + 0.5 * scale_step
+	var map_side := roundf(clampf(viewport.y * 0.25, 174.0, 218.0) + 28.0 * scale_step)
+	var panel_width := map_side + 36.0
+	var heading := roundf(26.0 * ui)
+	var warning := roundf(31.0 * ui)
+	var line := roundf(26.0 * ui)
+	var drill := bool(profile.get("first_recovery_drill", false))
+	var map_height := floorf(map_side * 2.0 / 3.0) if drill else map_side
+	var panel_height := 36.0 + heading + map_height + 6.0 + warning
+	if not drill:
+		panel_height += 4.0 + line * 3.0
+	var right_rail := Rect2(viewport.x - panel_width - margin, margin, panel_width, panel_height)
 	var center_left := protocol.end.x + margin
-	var center_width := maxf(1.0, right_rail.position.x - margin - center_left)
-	var centered_width := maxf(1.0, viewport.x - 2.0 * maxf(center_left, viewport.x - right_rail.position.x + margin))
-	var action_width := minf(centered_width, 760.0 + 60.0 * scale_step)
-	var action := Rect2((viewport.x - action_width) * 0.5, viewport.y - 44.0 - 26.0 * scale_step, action_width, 36.0 + 26.0 * scale_step)
-	var bag_width := minf(centered_width, 414.0 + 104.0 * scale_step)
-	var bag_height := 48.0 + 12.0 * scale_step
-	var bag := Rect2((viewport.x - bag_width) * 0.5, action.position.y - bag_height - 6.0, bag_width, bag_height)
-	var risk := Rect2(right_rail.position.x, right_rail.end.y + 4.0, right_width, 30.0 + 8.0 * scale_step)
+	var center_width := maxf(1.0, viewport.x - right_width - margin * 2.0 - center_left)
+	var dock_height := 59.0 + 6.0 * scale_step
+	var action := Rect2(center_left, viewport.y - dock_height - 8.0, viewport.x - center_left - margin, dock_height)
+	var risk := Rect2(center_left + (center_width - 242.0 - 22.0 * scale_step) * 0.5, action.position.y - 48.0, 242.0 + 22.0 * scale_step, 42.0)
 	return {
 		"viewport_size": viewport,
 		"protocol_rect": protocol,
@@ -34,9 +45,12 @@ static func layout_geometry(profile: Dictionary) -> Dictionary:
 		"room_title_rect": title,
 		"description_rect": description,
 		"scanner_rail_rect": right_rail,
-		"room_stage_rect": Rect2(center_left, margin, center_width, maxf(1.0, bag.position.y - margin * 2.0)),
+		"scanner_heading": heading,
+		"scanner_height": map_height,
+		"scanner_line": line,
+		"scanner_warning": warning,
+		"room_stage_rect": Rect2(center_left, margin, center_width, maxf(1.0, risk.position.y - margin * 2.0)),
 		"action_rect": action,
-		"bag_rect": bag,
 		"mine_risk_rect": risk,
 	}
 
@@ -66,7 +80,7 @@ static func build(snapshot: Dictionary, minimap_view_model: MiniMapViewModel, la
 	var current_room_detail: Dictionary = _dict_from(snapshot, "current_room_detail")
 	var return_eligibility: Dictionary = _dict_from(snapshot, "return_eligibility")
 	var rule_effect_summary: Dictionary = _dict_from(snapshot, "rule_effect_modifier_summary_preview")
-	var content_delivery_summary: Dictionary = _dict_from(snapshot, "content_delivery_summary_preview")
+	var content_delivery_summary: Dictionary = snapshot.get("content_delivery_summary_preview", {})
 	var encounter_section := _encounter_section(snapshot)
 	var last_message := String(snapshot.get("last_message", ""))
 	var visible_last_message := event_result_feedback_text(reward) if _is_event_result(reward) else RunUIViewModel.player_message(last_message, event_state)
@@ -78,20 +92,26 @@ static func build(snapshot: Dictionary, minimap_view_model: MiniMapViewModel, la
 	elif room_type == &"Event":
 		room_title = String(event_state.get("player_title", room_title))
 	var status_lines := _status_lines(snapshot, room_type, adjacent_mines, search_data, current_room_detail, return_eligibility, run_flow_snapshot, rule_effect_summary, content_delivery_summary)
-	var commission_line := _commission_progress_line(snapshot)
+	var commission := _commission_progress(snapshot)
+	var commission_line := str(commission.get("text", ""))
 	if commission_line != "":
 		status_lines.push_front(commission_line)
 
 	return {
 		"room_title": room_title,
+		"tutorial_mode": StringName(snapshot.get("mode", &"")) == &"tutorial",
+		"room_action": _room_action(snapshot, room_type, search_data, event_state, cage_active),
 		"room_type": room_type,
 		"room_position": position,
 		"room_coordinate": "(%d,%d)" % [position.x, position.y],
 		"room_summary": _room_summary(snapshot, room_type, adjacent_mines),
-		"current_objective": "清理围笼内的目标，完成后开门。" if cage_active else _objective_for_room(room_type, search_data, event_state),
+		"current_objective": "避开铁栏，击败对手后开门。" if cage_active else _objective_for_room(room_type, search_data, event_state),
 		"commission_text": commission_line,
+		"commission_ready": commission.get("ready", false),
 		"protocol_level": snapshot.get("protocol_level", 5),
 		"protocol_title": protocol_title_for_level(snapshot.get("protocol_level", 5)),
+		"protocol_hint": protocol_hint(snapshot),
+		"entry_difficulty": entry_difficulty(snapshot),
 		"pressure": snapshot.get("pressure", 0),
 		"danger_label": _danger_label(room_type, adjacent_mines),
 		"danger_theme_key": PresentationTheme.risk_key(adjacent_mines, room_type),
@@ -111,6 +131,7 @@ static func build(snapshot: Dictionary, minimap_view_model: MiniMapViewModel, la
 		"run_id": snapshot.get("run_id", ""),
 		"currency_text": "黑币 %s · 金币 %s" % [snapshot.get("black_coin", 0), snapshot.get("gold_coin", 0)],
 		"has_tutorial_popup": not _dict_from(snapshot, "tutorial_popup").is_empty(),
+		"first_recovery_drill": _dict_from(snapshot, "run_start_config").get("run_origin", &"") == TutorialMapCatalog.FIRST_RECOVERY_ORIGIN,
 		"mine_risk": mine_risk_descriptor(adjacent_mines),
 		# Command results are transient presentation events. Rehydrating the last
 		# result on every model refresh recreated the permanent strip beneath the
@@ -143,10 +164,14 @@ static func build(snapshot: Dictionary, minimap_view_model: MiniMapViewModel, la
 
 
 static func _commission_progress_line(snapshot: Dictionary) -> String:
+	return str(_commission_progress(snapshot).get("text", ""))
+
+
+static func _commission_progress(snapshot: Dictionary) -> Dictionary:
 	var run_start := _dict_from(snapshot, "run_start_config")
 	var commission_id := str(run_start.get("selected_objective_id", ""))
 	if commission_id == "":
-		return ""
+		return {}
 	var label := str(run_start.get("selected_objective_label", commission_id))
 	var stats := _dict_from(snapshot, "stats")
 	var current := 0
@@ -154,9 +179,9 @@ static func _commission_progress_line(snapshot: Dictionary) -> String:
 	match commission_id:
 		"commission_recover_supply":
 			target = 2
-			for raw_item in (snapshot.get("inventory_items", []) as Array):
-				if raw_item is Dictionary and str((raw_item as Dictionary).get("item_type", "")) != "consumable":
-					current += 1
+			var carried := _array_from(snapshot, "inventory_items") + _array_from(snapshot, "equipped_items")
+			current = M7ContentCatalog.count_non_consumables(carried, run_start)
+			label = "新获非消耗品"
 		"commission_route_survey":
 			target = 12
 			current = int(snapshot.get("unique_rooms_explored", stats.get("moves", 0)))
@@ -171,7 +196,7 @@ static func _commission_progress_line(snapshot: Dictionary) -> String:
 			current = int(stats.get("events_completed", 0))
 		"commission_critical_extract":
 			current = 1 if int(snapshot.get("protocol_level", 5)) == 1 else 0
-	return "委托 %s %d/%d" % [label, mini(current, target), target]
+	return {"text": "%s %d/%d" % [label, mini(current, target), target], "ready": current >= target}
 
 
 static func _encounter_section(snapshot: Dictionary) -> Dictionary:
@@ -505,7 +530,7 @@ static func _encounter_title(raw_title: String) -> String:
 		"Monster combat encounter":
 			return "怪物遭遇"
 		"Extraction encounter":
-			return "撤离遭遇"
+			return "逃离本房"
 		"No encounter":
 			return "无遭遇"
 		_:
@@ -600,55 +625,58 @@ static func _is_cage_active(snapshot: Dictionary, event_state: Dictionary) -> bo
 	return StringName(event_state.get("event_type", &"")) == &"cage" and not bool(event_state.get("completed", false)) and not _dict_from(event_state, "combat_request").is_empty()
 
 
+static func can_open_event(event: Dictionary) -> bool:
+	return not event.is_empty() and (not bool(event.get("completed", false)) or bool(event.get("allow_after_completion", false)))
+
+
 static func _action_buttons(snapshot: Dictionary, search_data: Dictionary, event_state: Dictionary, room_type: StringName) -> Array[Dictionary]:
 	var run_active := bool(snapshot.get("run_active", false))
 	var phase := StringName(snapshot.get("phase", &"idle"))
 	var combat_runtime: Dictionary = _dict_from(snapshot, "combat_runtime")
-	var combat_flee_available := room_type == &"Monster" and (bool(combat_runtime.get("active", false)) or bool(combat_runtime.get("flee_authorized", false)))
 	var cage_active := _is_cage_active(snapshot, event_state)
-	var has_event := not event_state.is_empty()
+	var combat_active := bool(combat_runtime.get("active", false)) or cage_active
+	var combat_flee_available := not cage_active and (bool(combat_runtime.get("active", false)) or bool(combat_runtime.get("flee_authorized", false)))
+	var field_attack_available := StringName(snapshot.get("mode", &"")) != &"tutorial"
+	var has_event := can_open_event(event_state)
 	var can_search := bool(search_data.get("can_search", false))
 	var floor_count := int(snapshot.get("room_floor_item_count", 0))
+	var loot_available := floor_count > 0 and (room_type != &"Chest" or bool(search_data.get("searched", false)))
 	var interact_hint := SemanticActionHintScript.current_display_label(&"interact")
 	var extract_hint := SemanticActionHintScript.current_display_label(&"request_extract")
+	var interact_label := "搜索"
+	if has_event:
+		interact_label = "查看事件"
+	elif room_type == &"Chest":
+		interact_label = "开宝箱"
+	elif room_type == &"Exit" and not can_search:
+		interact_label = "撤离结算"
 	var actions: Array[Dictionary] = [
-		_action(&"interact", "搜索/交互", run_active and not cage_active and (can_search or has_event or room_type == &"Exit"), _interact_hint(room_type, search_data, has_event)),
+		_action(&"interact", interact_label, run_active and not cage_active and (can_search or has_event or room_type == &"Exit"), _interact_hint(room_type, search_data, has_event)),
 		_action(&"inventory", "背包", run_active, "查看背包和装备摘要。"),
-		_action(&"ground_loot", "地面物品", run_active and floor_count > 0, "查看当前房间地面物品。"),
+		_action(&"ground_loot", "拾取", run_active and loot_available, "拾取附近地面物品或已开宝箱里的物品。"),
 		_action(&"map", "扫描图", run_active, "打开大地图扫描视图。"),
-		_action(&"combat", "攻击", run_active and (room_type == &"Monster" or cage_active), "当前房间存在可攻击目标时可用。"),
-		_action(&"extract", "撤离", run_active and (room_type == &"Exit" or phase == &"confirm_extract" or combat_flee_available), "靠近可通行的门后使用 %s 或点击此处，确认逃离战斗。" % extract_hint if combat_flee_available else "在撤离点请求或确认撤离；也可使用 %s 通过搜索/交互进入确认。" % interact_hint),
+		_action(&"combat", "攻击", run_active and (combat_active or field_attack_available), "使用手中的武器攻击。"),
+		_action(&"extract", "逃离本房" if combat_flee_available else "撤离结算", run_active and (room_type == &"Exit" or phase == &"confirm_extract" or combat_flee_available), "靠近可通行的门后使用 %s 或点击此处，逃离本房，继续本局探索。" % extract_hint if combat_flee_available else "在撤离点请求或确认撤离；也可使用 %s 通过搜索/交互进入确认。" % interact_hint),
 		_action(&"pause", "菜单", run_active, "打开菜单和设置入口。"),
 	]
-	return _context_order_actions(actions)
-
-
-static func _context_order_actions(actions: Array[Dictionary]) -> Array[Dictionary]:
-	var by_id: Dictionary = {}
-	for action in actions:
-		by_id[StringName(action.get("id", &""))] = action
-	var context_priority: Array[StringName] = [
-		&"combat",
-		&"interact",
-		&"ground_loot",
-		&"extract",
-		&"inventory",
-		&"map",
-		&"pause",
-	]
-	var ordered: Array[Dictionary] = []
-	for action_id in context_priority:
-		var enabled_action: Dictionary = by_id.get(action_id, {})
-		if not enabled_action.is_empty() and bool(enabled_action.get("enabled", false)):
-			ordered.append(enabled_action)
-	for action_id in context_priority:
-		var disabled_action: Dictionary = by_id.get(action_id, {})
-		if not disabled_action.is_empty() and not bool(disabled_action.get("enabled", false)):
-			ordered.append(disabled_action)
-	for index in range(ordered.size()):
-		ordered[index]["is_primary"] = index == 0 and bool(ordered[index].get("enabled", false))
-		ordered[index]["context_rank"] = index
-	return ordered
+	actions[0]["shares_extract"] = interact_label == "撤离结算"
+	# The row stays in one order. Only its highlighted action follows the room.
+	var recommendation: StringName = &""
+	for candidate in [&"ground_loot", &"combat", &"extract", &"interact"]:
+		if candidate == &"interact" and room_type == &"Normal" and _dict_from(snapshot, "run_start_config").get("run_origin", &"") == TutorialMapCatalog.FIRST_RECOVERY_ORIGIN:
+			continue
+		if candidate == &"combat" and not combat_active:
+			continue
+		for action in actions:
+			if action.id == candidate and action.enabled:
+				recommendation = candidate
+				break
+		if recommendation != &"":
+			break
+	for index in actions.size():
+		actions[index]["is_primary"] = actions[index].id == recommendation
+		actions[index]["context_rank"] = index
+	return actions
 
 
 static func _action(action_id: StringName, label: String, enabled: bool, description: String) -> Dictionary:
@@ -682,24 +710,19 @@ static func event_modal_text(event_state: Dictionary) -> String:
 	var event_type := StringName(event_state.get("event_type", event_state.get("type", &"event")))
 	var lines: Array[String] = []
 	if bool(event_state.get("completed", false)):
-		return "%s已经处理，不会重复结算。" % _event_type_label(event_type)
+		return "%s已处理。" % _event_type_label(event_type)
 	match event_type:
 		&"trader":
 			lines.append("旅商的货架只为这次相遇开放。")
-			lines.append("交易会立即结算；离开后可继续探索。")
 		&"dice":
 			lines.append("骰盅已经落桌，筹码只收本局黑币。")
-			lines.append("下注结果会立即结算，也可以直接离开。")
 		&"altar":
 			lines.append("祭坛仍在搏动，献祭生命可换取一次恩赐。")
-			lines.append("生命不会降至 1 以下；离开不会消耗资源。")
+			lines.append("至少保留 1 点生命。")
 		&"trap":
 			lines.append("机关尚未解除，贸然操作可能触发反噬。")
-			lines.append("处理结果会立即生效，也可以保持现状离开。")
 		_:
 			lines.append("异常信号正在等待回应。")
-			lines.append("选择一种处理方式，或暂时离开。")
-	lines.append("本事件完成后不会重复结算。")
 	return _join_lines(lines)
 
 
@@ -741,23 +764,34 @@ static func loot_modal_text(reward: Dictionary, last_message: String = "") -> St
 static func extract_modal_text(snapshot: Dictionary) -> String:
 	var lines: Array[String] = []
 	var risky := int(snapshot.get("protocol_level", 5)) <= 1
-	lines.append("撤离状态 · 极端危险" if risky else "撤离状态 · 可撤离")
-	lines.append("收益 · 黑资 %s · 已锁定 %s" % [
+	var start: Dictionary = snapshot.get("run_start_config", {})
+	if StringName(snapshot.get("mode", &"")) == &"tutorial" or start.get("run_origin", &"") == TutorialMapCatalog.FIRST_RECOVERY_ORIGIN:
+		return "练习物资不入库。"
+	if risky:
+		lines.append("压力过高，建议撤离 · 新房间消耗生命")
+	lines.append("收益 · 黑币 %s · 已锁定 %s" % [
 		snapshot.get("black_coin", snapshot.get("pending_gold", 0)),
 		snapshot.get("safe_yield", snapshot.get("gold_coin", snapshot.get("safe_gold", 0))),
 	])
 	var floor_count := int(snapshot.get("room_floor_item_count", 0))
-	lines.append("负重 · %s/%s　现场遗留 · %s 件" % [
+	lines.append("负重 %s/%s　战利品 %s/%s　遗留 %s 件" % [
+		snapshot.get("equipment_used", 0),
+		snapshot.get("equipment_capacity", 0),
 		snapshot.get("backpack_used", 0),
 		snapshot.get("backpack_capacity", 0),
 		floor_count,
 	])
-	lines.append("目标 · %s" % _extract_objective_summary(snapshot))
+	var commission := _commission_progress_line(snapshot)
+	lines.append("委托 · " + commission.replace("\n", " · ") if not commission.is_empty() else "目标 · %s" % _extract_objective_summary(snapshot))
 	return _join_lines(lines)
 
 
-static func extract_carried_item_models(snapshot: Dictionary) -> Array[Dictionary]:
+static func extract_carried_item_models(snapshot: Dictionary, candidates: Array = []) -> Array[Dictionary]:
 	var models: Array[Dictionary] = []
+	var training := StringName(snapshot.get("mode", &"")) == &"tutorial"
+	var eligible := {}
+	for candidate in candidates:
+		eligible[str(candidate.instance_id)] = true
 	var seen_instance_ids: Dictionary = {}
 	for source_key in ["inventory_items", "equipped_items"]:
 		var source_items: Array = _array_from(snapshot, source_key)
@@ -771,10 +805,19 @@ static func extract_carried_item_models(snapshot: Dictionary) -> Array[Dictionar
 				continue
 			if instance_id != "":
 				seen_instance_ids[instance_id] = true
-			unique_source_items.append(item.duplicate(true))
+			# Resolve eligibility before stacking. Two supplies can look identical
+			# while only the unused instance qualifies for retention.
+			var entry := item.duplicate(true)
+			var supply := bool(item.get("can_consume", false)) or StringName(item.get("item_type", &"")) == &"consumable"
+			entry["destination"] = &"training" if training else &"warehouse"
+			if supply and not training:
+				entry["destination"] = &"choose" if eligible.has(instance_id) else &"clear"
+			unique_source_items.append(entry)
 		for item in RunUIViewModel.aggregate_item_projection(unique_source_items):
 			var presentation := RunUIViewModel.item_presentation(item)
 			models.append({
+				"item_id": str(item.get("item_id", "")),
+				"item_type": item.get("item_type", &""),
 				"instance_id": String(item.get("instance_id", "")),
 				"instance_ids": (item.get("instance_ids", []) as Array).duplicate(),
 				"stack_key": String(item.get("stack_key", "")),
@@ -788,9 +831,24 @@ static func extract_carried_item_models(snapshot: Dictionary) -> Array[Dictionar
 				"collectible_level_text": String(presentation.get("collectible_level_text", "")),
 				"detail_text": String(presentation.get("detail_text", "")),
 				"source": source_key,
+				"destination": item.destination,
 				"read_only": true,
 			})
 	return models
+
+static func extract_manifest_heading(rows: Array[Dictionary], limit: int) -> String:
+	var counts := {&"warehouse": 0, &"clear": 0, &"choose": 0, &"training": 0}
+	for row in rows:
+		counts[row.destination] += int(row.quantity)
+	if counts.training > 0:
+		return "练习物资 · %d 件" % counts.training
+	var heading := "随身物资入仓 %d 件" % counts.warehouse
+	if counts.choose > 0:
+		heading = "默认入仓 %d 件　·　另可选留最多 %d 件补给" % [counts.warehouse, mini(counts.choose, limit)]
+	if counts.clear > 0:
+		heading += "　·　清除 %d 件" % counts.clear
+	return heading
+
 
 
 static func _extract_objective_summary(snapshot: Dictionary) -> String:
@@ -867,8 +925,53 @@ static func _room_summary(snapshot: Dictionary, room_type: StringName, adjacent_
 	return _join_lines(lines)
 
 
+# A single immediate action alongside the longer contract. Never inspect
+# unvisited cells or depend on the drill's scripted room positions here.
+static func entry_difficulty(snapshot: Dictionary) -> StringName:
+	if StringName(snapshot.get("mode", &"")) == &"tutorial":
+		return &"tutorial"
+	var config := _dict_from(snapshot, "run_start_config")
+	return StringName(config.get("difficulty", config.get("selected_difficulty", &"standard")))
+
+
+static func protocol_hint(snapshot: Dictionary, fallback: StringName = &"standard") -> String:
+	var level := clampi(int(snapshot.get("protocol_level", 5)), 1, 5)
+	var difficulty := entry_difficulty(snapshot) if snapshot.has("run_start_config") or snapshot.get("mode", &"") == &"tutorial" else fallback
+	var cost := Protocol.exploration_cost(difficulty, level)
+	var text := "协议 %d  ·  %s\n压力每升 20 点，协议降一级，最低为 1。" % [level, protocol_title_for_level(level)]
+	if cost > 0:
+		return text + "\n首次进入新房间，基础消耗 %d 生命。回访免收。" % cost
+	if StringName(snapshot.get("mode", &"")) == &"tutorial":
+		return text + "\n演练中，探索新房间无需额外消耗生命。"
+	return text + "\n按当前协议，首次进房无需额外消耗生命。"
+
+
+static func _room_action(snapshot: Dictionary, room_type: StringName, search: Dictionary, event: Dictionary, cage: bool) -> String:
+	if StringName(snapshot.get("mode", &"")) == &"tutorial" or not bool(snapshot.get("run_active", false)):
+		return ""
+	if cage:
+		return "绕过铁栏，击败对手"
+	if bool(_dict_from(snapshot, "combat_runtime").get("active", false)):
+		return "躲开预警再出手"
+	if room_type == &"Exit":
+		return "靠近信标，确认撤离"
+	if room_type == &"Chest" and not bool(search.get("searched", false)):
+		return "靠近箱子，查看物资"
+	if int(snapshot.get("room_floor_item_count", 0)) > 0:
+		return "附近有掉落物"
+	if not event.is_empty():
+		return "查看事件" if can_open_event(event) else "已处理 · 可离开"
+	if bool(search.get("can_search", false)):
+		return "本房可搜索"
+	if room_type in [&"Spawn", &"Normal", &"Mine"]:
+		var cost := Protocol.exploration_cost(entry_difficulty(snapshot), int(snapshot.get("protocol_level", 5)))
+		if cost > 0:
+			return "新房间 · 基础消耗 %d 生命" % cost
+	return ""
+
+
 static func _objective_for_room(room_type: StringName, search_data: Dictionary, event_state: Dictionary) -> String:
-	if not event_state.is_empty():
+	if can_open_event(event_state):
 		return "处理当前事件选项，或关闭后继续探索。"
 	if bool(search_data.get("can_search", false)):
 		return "搜索当前房间，回收可用物资。"
@@ -1176,7 +1279,7 @@ static func _modifier_count(rule_effect_summary: Dictionary) -> int:
 
 
 static func _content_pool_label(content_delivery_summary: Dictionary) -> String:
-	var pool: Dictionary = _dict_variant(content_delivery_summary.get("ContentPool", {}))
+	var pool: Dictionary = content_delivery_summary.get("ContentPool", {})
 	if pool.is_empty():
 		return "投放待定"
 	return "投放 %s 项" % int(pool.get("entry_count", _array_variant(pool.get("entries", [])).size()))
@@ -1203,7 +1306,7 @@ static func _phase_label(phase: String) -> String:
 		"idle":
 			return "待行动"
 		"confirm_extract":
-			return "确认撤离"
+			return "撤离并结算"
 		"combat":
 			return "清理威胁"
 		"event":

@@ -21,6 +21,7 @@ const KEY_VSYNC_MODE := "vsync_mode"
 const KEY_FRAME_LIMIT := "frame_limit"
 const KEY_MASTER_VOLUME := "master_volume"
 const KEY_EFFECTS_VOLUME := "effects_volume"
+const KEY_MUSIC_VOLUME := "music_volume"
 const KEY_HAPTICS_ENABLED := "haptics_enabled"
 const KEY_REDUCE_MOTION := "reduce_motion"
 const DISPLAY_RESOLUTION_KEY := &"display.resolution_id"
@@ -28,6 +29,7 @@ const DISPLAY_RESOLUTION_SOURCE_KEY := &"display.resolution_source"
 const REDUCE_MOTION_PROJECT_KEY := "accessibility/reduce_motion"
 const HAPTICS_ENABLED_PROJECT_KEY := "accessibility/haptics_enabled"
 const EFFECTS_BUS_NAME := &"Effects"
+const MUSIC_BUS_NAME := &"Music"
 
 const STATE_IDLE := &"idle"
 const STATE_EDITING := &"editing"
@@ -69,10 +71,15 @@ var _last_confirmation_tick := -1
 class RuntimeDisplayAdapter:
 	extends RefCounted
 
+	var _window_mode := ""
+	var _window_size := Vector2i.ZERO
+	var _resolution_id := ""
+
 	func apply_settings(settings: Dictionary, resolution_size: Vector2i) -> Dictionary:
 		Engine.max_fps = int(settings.get(KEY_FRAME_LIMIT, 0))
 		_apply_master_volume(int(settings.get(KEY_MASTER_VOLUME, 80)))
-		_apply_effects_volume(int(settings.get(KEY_EFFECTS_VOLUME, 80)))
+		_apply_channel_volume(EFFECTS_BUS_NAME, int(settings.get(KEY_EFFECTS_VOLUME, 80)))
+		_apply_channel_volume(MUSIC_BUS_NAME, int(settings.get(KEY_MUSIC_VOLUME, 65)))
 		if not DisplayServer.window_can_draw():
 			return {"ok": true}
 		var vsync_mode := DisplayServer.VSYNC_ENABLED
@@ -82,7 +89,15 @@ class RuntimeDisplayAdapter:
 			"adaptive":
 				vsync_mode = DisplayServer.VSYNC_ADAPTIVE
 		DisplayServer.window_set_vsync_mode(vsync_mode)
-		match String(settings.get(KEY_WINDOW_MODE, "windowed")):
+		var mode := String(settings.get(KEY_WINDOW_MODE, "windowed"))
+		var resolution := String(settings.get(KEY_RESOLUTION_ID, "auto"))
+		# Audio or accessibility edits must preserve the current window size and position.
+		if mode == _window_mode and resolution == _resolution_id and resolution_size == _window_size:
+			return {"ok": true}
+		_window_mode = mode
+		_resolution_id = resolution
+		_window_size = resolution_size
+		match mode:
 			"exclusive":
 				DisplayServer.window_set_flag(DisplayServer.WINDOW_FLAG_RESIZE_DISABLED, false)
 				DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_EXCLUSIVE_FULLSCREEN)
@@ -103,12 +118,12 @@ class RuntimeDisplayAdapter:
 			return
 		_apply_bus_volume(0, percent)
 
-	func _apply_effects_volume(percent: int) -> void:
-		var bus_index := AudioServer.get_bus_index(EFFECTS_BUS_NAME)
+	func _apply_channel_volume(bus_name: StringName, percent: int) -> void:
+		var bus_index := AudioServer.get_bus_index(bus_name)
 		if bus_index < 0:
 			AudioServer.add_bus()
 			bus_index = AudioServer.get_bus_count() - 1
-			AudioServer.set_bus_name(bus_index, EFFECTS_BUS_NAME)
+			AudioServer.set_bus_name(bus_index, bus_name)
 			AudioServer.set_bus_send(bus_index, &"Master")
 		_apply_bus_volume(bus_index, percent)
 
@@ -574,6 +589,8 @@ func _field_name_for_legacy_key(key: StringName) -> String:
 			return KEY_FRAME_LIMIT
 		"master_volume", "audio.master_volume":
 			return KEY_MASTER_VOLUME
+		"music_volume", "audio.music_volume":
+			return KEY_MUSIC_VOLUME
 		"effects_volume", "audio.effects_volume":
 			return KEY_EFFECTS_VOLUME
 		"haptics_enabled", "accessibility.haptics_enabled":

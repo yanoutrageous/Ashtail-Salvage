@@ -76,6 +76,7 @@ func _run() -> void:
 			_test_idle_status(scene)
 			main = await _test_disk_resume(main, scene)
 			scene = main.get_node("RunScene")
+			_test_station_return(scene)
 			_test_retry_continue(scene)
 			_test_close_failure(scene)
 			await _test_saved_closes()
@@ -141,8 +142,10 @@ func _test_modal_combat(scene) -> void:
 		Input.action_press("move_right")
 		scene._process(0.10)
 		Input.action_release("move_right")
-		_check(simulation.tick_index > tick_before, mode + ": battle clock advances")
-		_check(not scene.in_run_runtime.paused, mode + ": modal must not pause simulation")
+		var menu_freezes: bool = mode in ["pause", "settings", "blocking"]
+		var clock_runs: bool = not menu_freezes and scene.screen_state == scene.SCREEN_RUN
+		_check(paused == menu_freezes, mode + ": only the pause-menu stack owns tree pause")
+		_check(simulation.tick_index > tick_before if clock_runs else simulation.tick_index == tick_before, mode + ": battle clock follows modal policy")
 		_check(not scene.player_controller.input_enabled, mode + ": movement input blocked")
 		_check(Vector2(simulation.player.pos).is_equal_approx(position_before), mode + ": held movement does not move player")
 		_check(context.get_current_pos() == room_before and scene.command_bus.command_sequence == sequence_before, mode + ": no transition/gameplay command")
@@ -151,8 +154,8 @@ func _test_modal_combat(scene) -> void:
 		attack.pressed = true
 		_check(not scene._handle_run_action_input(attack), mode + ": new attack input blocked")
 		if timed_status:
-			_check(is_equal_approx(float(context.temporary_statuses[0].remaining), remaining_before - 0.10), mode + ": battle status clock advances exactly once")
-			_check(context.hp < hp_before, mode + ": battle DOT continues")
+			_check(is_equal_approx(float(context.temporary_statuses[0].remaining), remaining_before - (0.10 if clock_runs else 0.0)), mode + ": status clock follows battle clock")
+			_check(context.hp < hp_before if clock_runs else context.hp == hp_before, mode + ": DOT follows battle clock")
 		scene.show()
 		if mode == "settings":
 			scene._cancel_runtime_settings()
@@ -161,10 +164,15 @@ func _test_modal_combat(scene) -> void:
 	context.tutorial_popup.clear()
 	scene._hide_runtime_popups()
 	scene._show_run_screen()
-	_check(not scene.pause_status_label.text.contains("已暂停"), "menu copy must describe continuing exploration")
+	_check(scene.pause_status_label.text.contains("已暂停"), "menu copy must describe suspended gameplay")
 
 
 func _test_combat_resume(main: Node, scene) -> Node:
+	_check(scene.in_run_runtime.request_attack(Vector2.RIGHT).ok, "queue attack before saving")
+	for tick in 12:
+		scene._process(1.0 / 60.0)
+	var recent: Array = scene.in_run_runtime.recent_domain_events
+	_check(recent.any(func(e): return e.event_type == &"player_attack_started"), "checkpoint includes a real attack cue")
 	var saved: Dictionary = scene.runtime_controller.save_current_checkpoint()
 	_check(bool(saved.get("ok", false)), "real combat checkpoint saves")
 	var combat_state: Dictionary = scene.in_run_runtime.export_transaction_state()
@@ -183,6 +191,16 @@ func _test_combat_resume(main: Node, scene) -> Node:
 	_check(scene2.run_context.temporary_statuses == statuses, "combat restore freezes offline status time")
 	scene2.ui_shell.host_route_requested.emit(NavigationIntentScript.make_run(&"z2_combat_test", {"continue_active_run": true}))
 	_check(scene2.screen_state == scene2.SCREEN_RUN and scene2.in_run_runtime.export_transaction_state() == combat_state, "actual continue route does not rerandomize restored combat")
+	var snapshot: Dictionary = scene2.in_run_runtime.build_read_only_snapshot()
+	var service = scene2.player_feedback_service
+	service.clear_history_and_deduplication()
+	scene2._route_combat_domain_feedback(snapshot)
+	_check(service.history().is_empty(), "resuming must not replay saved combat sounds")
+	if scene2.combat_art != null:
+		var latest: int = snapshot.recent_events.back().event_index if not snapshot.recent_events.is_empty() else -1
+		scene2._update_combat_art(0.0, snapshot)
+		_check(scene2.combat_art.last_event == latest, "resume must consume old visual events")
+		_check(scene2.combat_art.impacts.marks.is_empty(), "resume must not replay old damage or hit markers")
 	return restored
 
 
@@ -205,8 +223,8 @@ func _test_idle_status(scene) -> void:
 	var deploy = scene.ui_shell.get_deploy_page()
 	deploy._show_cancel_modal()
 	scene._process(0.25)
-	_check(is_equal_approx(float(context.temporary_statuses[0].remaining), 9.0), "noncombat modals advance one second exactly once")
-	_check(context.hp == hp_before - 2, "noncombat modals continue periodic HP damage")
+	_check(is_equal_approx(float(context.temporary_statuses[0].remaining), 10.0), "paused room and deploy preserve status time")
+	_check(context.hp == hp_before, "paused room and deploy preserve HP")
 	_check(deploy.modal_focus_stack.top_modal_id() == &"deploy_abandon", "background clock refresh preserves Deploy confirmation")
 	var cancel := InputEventAction.new()
 	cancel.action = &"cancel"
@@ -241,6 +259,40 @@ func _test_disk_resume(main: Node, scene) -> Node:
 	_check(resumed.screen_state == resumed.SCREEN_RUN and resumed.last_command_result.get("status") == &"continued_active_run", "actual shell continue route resumes restored run")
 	_check(String(resumed.run_context.run_id) == run_id and resumed.player_controller.get_local_position().is_equal_approx(position), "continue does not start a new run or reset position")
 	return restored
+
+
+func _test_station_return(scene) -> void:
+	var runtime = scene.runtime_controller
+	var run_id: String = scene.run_context.run_id
+	var room: Vector2i = scene.run_context.get_current_pos()
+	var here := Vector2(0.39, 0.54)
+	scene.player_controller.set_local_position(here)
+	var revision: int = runtime.transaction_revision
+	var hp: int = scene.run_context.hp
+	scene._show_pause_panel()
+	var attempts := [0]
+	runtime.checkpoint_writer = func(_snapshot: Dictionary) -> Dictionary:
+		attempts[0] += 1
+		return {"ok": false, "status": "save_failed", "reason": "station_write_failure"}
+	scene._return_from_pause_to_main()
+	_check(attempts[0] == 1 and scene.screen_state == scene.SCREEN_RUN, "return requires a successful checkpoint")
+	_check(scene.persistence_controller.persistence_error_panel.is_visible_in_tree(), "station failure offers retry")
+	_check(scene.run_context.run_active and scene.run_context.hp == hp, "failed station return preserves the expedition")
+	runtime.checkpoint_writer = Callable()
+	if not scene.persistence_controller.persistence_error_panel.visible:
+		scene._hide_runtime_popups()
+		return
+	scene.persistence_controller.persistence_retry_button.pressed.emit()
+	_check(runtime.persistence_error.is_empty() and runtime.transaction_revision > revision, "retry saves the latest position")
+	_check(scene.screen_state == scene.SCREEN_MAIN_MENU and not paused and not scene._is_runtime_modal_open(), "retry returns to the station")
+	_check(str(scene.run_context.run_id) == run_id and scene.run_context.run_active, "return keeps the same expedition")
+	scene.ui_shell.host_route_requested.emit(NavigationIntentScript.make_run(&"station_resume", {"continue_active_run": true}))
+	_check(scene.screen_state == scene.SCREEN_RUN and scene.player_controller.get_local_position().is_equal_approx(here), "station continue keeps exact position")
+	_check(scene.run_context.get_current_pos() == room and scene.run_context.hp == hp, "station does not spend a move or settle")
+	scene._show_pause_panel()
+	scene._return_from_pause_to_main()
+	_check(scene.screen_state == scene.SCREEN_MAIN_MENU and scene.run_context.run_active, "ordinary return is available")
+	scene.ui_shell.host_route_requested.emit(NavigationIntentScript.make_run(&"station_resume", {"continue_active_run": true}))
 
 
 func _test_retry_continue(scene) -> void:
@@ -337,8 +389,7 @@ func _drain_terminal_audio(scene: Node) -> void:
 	for child in scene.player_feedback_service.get_children():
 		if child is AudioStreamPlayer and child.stream != null:
 			streams.append(weakref(child.stream))
-			child.stop()
-			child.stream = null
+	scene.player_feedback_service.release_audio()
 	var deadline := Time.get_ticks_msec() + 1000
 	while streams.any(func(stream: WeakRef) -> bool: return stream.get_ref() != null) and Time.get_ticks_msec() < deadline:
 		await process_frame

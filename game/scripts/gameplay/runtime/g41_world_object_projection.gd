@@ -23,13 +23,23 @@ const MINE_LOCAL_POS := Vector2(0.50, 0.51)
 const MINE_DISPLAY_SIZE := Vector2(72.0 / 560.0, 72.0 / 560.0)
 const EXIT_LOCAL_POS := Vector2(0.50, 0.45)
 const MONSTER_ALTAR_OCCLUDER_RECT := Rect2(Vector2(0.34, 0.36), Vector2(0.32, 0.28))
-const ROOM_WALL_RECTS := G41RuntimeLayout.ROOM_WALL_RECTS
+# Measured solid footprints in the admitted room plates. The middle strip in
+# each wall is the existing door lane. Flat motifs, loose debris, mine spikes
+# and the exit platform remain floor; this does not create hazard rules.
+const ROOM_WALL_RECTS := [
+	Rect2(0.0, 0.0, 0.37, 0.15), Rect2(0.63, 0.0, 0.37, 0.15),
+	Rect2(0.0, 0.87, 0.37, 0.13), Rect2(0.63, 0.87, 0.37, 0.13),
+	Rect2(0.0, 0.15, 0.125, 0.22), Rect2(0.0, 0.63, 0.125, 0.24),
+	Rect2(0.875, 0.15, 0.125, 0.22), Rect2(0.875, 0.63, 0.125, 0.24),
+]
 const NORMAL_REAR_PROP_RECTS := [
 	Rect2(0.145, 0.18, 0.055, 0.035), Rect2(0.795, 0.19, 0.06, 0.04),
 ]
 const NORMAL_FRONT_PROP_RECTS := [
 	Rect2(0.135, 0.81, 0.06, 0.04), Rect2(0.79, 0.80, 0.07, 0.05),
 ]
+# The raised voxel wall cap projects farther into the room than its floor footprint.
+const VOXEL_FRONT_PROP_INSET := 0.055
 const EVENT_PROP_RECTS := [
 	Rect2(0.36, 0.445, 0.28, 0.14),
 ]
@@ -42,25 +52,27 @@ const DOOR_DIRECTIONS := [
 ]
 
 
-static func build(snapshot: Dictionary, combat_snapshot: Dictionary = {}, voxel := false) -> Dictionary:
+static func build(snapshot: Dictionary, combat_snapshot: Dictionary = {}) -> Dictionary:
 	var room_pos: Vector2i = snapshot.get("position", snapshot.get("player_pos", Vector2i.ZERO))
 	var room_type := StringName(snapshot.get("current_room", &"Unknown"))
 	var room_key := "%d,%d" % [room_pos.x, room_pos.y]
-	var event_room := EventRoomCatalog.from_snapshot(snapshot, voxel)
+	var event_room := EventRoomCatalog.from_snapshot(snapshot)
 	var world_objects: Array[Dictionary] = []
 	var chest_contents: Array[Dictionary] = []
 	var room_floor_items := _dictionary_array(snapshot.get("room_floor_items", []))
 
 	if room_type == &"Chest":
 		world_objects.append(_chest_projection(snapshot, room_key))
-		# In a Chest room these ledger instances are container contents.  They
-		# must not also become floor entities with a second interaction anchor.
-		chest_contents = room_floor_items
 	else:
 		var special_projection := _special_room_projection(snapshot, room_type, room_key, event_room)
 		if not special_projection.is_empty():
 			world_objects.append(special_projection)
-		for item in room_floor_items:
+	for item in room_floor_items:
+		# Supplies from the chest have no world anchor. A dropped item
+		# retains its own position even before that chest is opened.
+		if room_type == &"Chest" and not _valid_floor_origin(item.get("floor_origin")):
+			chest_contents.append(item)
+		else:
 			world_objects.append(_ground_loot_projection(item, room_type, event_room))
 
 	return {
@@ -94,6 +106,8 @@ static func _event_projection(snapshot: Dictionary, room_key: String, event_room
 	var encounter_state: Dictionary = encounter_view.get("state", {})
 	var event_type := StringName(event_state.get("event_type", encounter_view.get("encounter_type", &"trader")))
 	var completed := bool(event_state.get("completed", encounter_state.get("completed", StringName(encounter_state.get("state", &"available")) == &"completed")))
+	if bool(event_state.get("allow_after_completion", false)):
+		completed = false
 	var title := String(event_state.get("player_title", _event_title(event_type)))
 	var is_z1 := Z1Events.number(event_type) > 0
 	var projection := {
@@ -210,6 +224,9 @@ static func _exit_projection(snapshot: Dictionary, room_key: String) -> Dictiona
 			"inventory_count": inventory_items.size(),
 			"backpack_used": backpack_used,
 			"backpack_capacity": backpack_capacity,
+			"equipment_used": int(snapshot.get("equipment_used", 0)),
+			"equipment_capacity": int(snapshot.get("equipment_capacity", 0)),
+			"first_recovery_drill": StringName((snapshot.get("run_start_config", {}) as Dictionary).get("run_origin", &"")) == TutorialMapCatalog.FIRST_RECOVERY_ORIGIN,
 			"room_floor_item_count": room_floor_item_count,
 			"objective_summary": objective_summary,
 		},
@@ -248,15 +265,16 @@ static func _objective_summary(snapshot: Dictionary) -> String:
 	return label
 
 
+static func _chest_footprint() -> Rect2:
+	return Rect2(CHEST_LOCAL_POS - Vector2(CHEST_BODY_SIZE.x * 0.5, CHEST_BODY_SIZE.y), CHEST_BODY_SIZE)
+
+
 static func _chest_projection(snapshot: Dictionary, room_key: String) -> Dictionary:
 	var search_state: Dictionary = snapshot.get("search_state_data", {})
 	var opened := bool(search_state.get("searched", false))
 	var visual_key := &"visual.art24.prop.chest_open_state" if opened else &"visual.art24.prop.chest_closed"
 	var art_presentation := AssetContract.world_presentation_for(visual_key)
-	var body_rect := Rect2(
-		CHEST_LOCAL_POS - Vector2(CHEST_BODY_SIZE.x * 0.5, CHEST_BODY_SIZE.y),
-		CHEST_BODY_SIZE
-	)
+	var body_rect := _chest_footprint()
 	var display_size := Vector2(art_presentation.get("display_size_local", Vector2(0.14, 0.14)))
 	var visual_top := CHEST_LOCAL_POS.y - display_size.y
 	return _descriptor({
@@ -280,7 +298,7 @@ static func _chest_projection(snapshot: Dictionary, room_key: String) -> Diction
 
 static func _ground_loot_projection(item: Dictionary, room_type: StringName, event_room: Dictionary) -> Dictionary:
 	var instance_id := String(item.get("instance_id", "missing_instance"))
-	var local_pos := _loot_position_for(instance_id, room_type, event_room)
+	var local_pos := _loot_position_for(instance_id, room_type, event_room, item.get("floor_origin"), bool(item.get("floor_manual", false)))
 	var item_id := String(item.get("item_id", item.get("definition_id", "回收物")))
 	return _descriptor({
 		"projection_id": instance_id,
@@ -306,12 +324,14 @@ static func _door_projections(snapshot: Dictionary, combat_snapshot: Dictionary,
 	var run_start_config: Dictionary = snapshot.get("run_start_config", {})
 	var requires_revealed := bool(snapshot.get("move_requires_revealed", run_start_config.get("move_requires_revealed", false)))
 	var combat_restricted := bool(combat_snapshot.get("door_locked", false))
-	var known_cells := known_public_cells(snapshot)
+	var drill: bool = snapshot.get("mode", &"") == &"tutorial" and run_start_config.get("run_origin", &"") == TutorialMapCatalog.FIRST_RECOVERY_ORIGIN
+	var known_cells := _known_public_cells(snapshot)
 	for door in DOOR_DIRECTIONS:
 		var direction: Vector2i = door.get("delta", Vector2i.ZERO)
 		var target := room_pos + direction
 		var state := &"available"
 		var public_cell := _public_cell_at(known_cells, target)
+		var hint := ""
 		if target.x < 0 or target.y < 0 or target.x >= width or target.y >= height:
 			state = &"blocked_out_of_bounds"
 		elif bool(public_cell.get("flagged", false)):
@@ -320,6 +340,10 @@ static func _door_projections(snapshot: Dictionary, combat_snapshot: Dictionary,
 			state = &"blocked_hidden"
 		elif combat_restricted:
 			state = &"combat_restricted"
+		elif drill:
+			hint = TutorialService.drill_gate_hint(target, bool(snapshot.get("first_recovery_picked_up", false)))
+			if not hint.is_empty():
+				state = &"blocked_flagged" if target == TutorialService.FIRST_RECOVERY_FLAGGED_MINE else &"blocked_hidden"
 		var local_pos: Vector2 = door.get("local_pos", Vector2(0.5, 0.5))
 		var body_size: Vector2 = door.get("body_size", Vector2(0.04, 0.12))
 		var display_size := Vector2(door.get("display_size", body_size))
@@ -346,8 +370,8 @@ static func _door_projections(snapshot: Dictionary, combat_snapshot: Dictionary,
 			"orientation": orientation,
 			"depth_key": &"world.door",
 			"enabled": false,
-			"prompt_text": "",
-			"payload": {"direction": direction, "target": target, "explored": bool(public_cell.get("explored", false)), "orientation": orientation, "inner_floor_rect": room_floor_interior()},
+			"prompt_text": hint,
+			"payload": {"direction": direction, "target": target, "orientation": orientation, "inner_floor_rect": room_floor_interior()},
 		}))
 	return result
 
@@ -369,20 +393,20 @@ static func room_floor_interior() -> Rect2:
 
 
 static func room_solid_rects(
-	room_type: StringName, event_type: StringName = &"", generated_voxel: bool = false, room_key: String = ""
+	room_type: StringName, event_type: StringName = &"", generated_voxel: bool = false
 ) -> Array[Rect2]:
 	var result: Array[Rect2] = []
 	match room_type:
 		&"Monster":
 			result.append(MONSTER_ALTAR_OCCLUDER_RECT)
 		&"Normal", &"Spawn", &"Chest":
-			if generated_voxel:
-				result.assign(_perimeter_layout(room_key))
-			else:
-				result.assign(NORMAL_REAR_PROP_RECTS)
-				result.append_array(NORMAL_FRONT_PROP_RECTS)
+			result.assign(NORMAL_REAR_PROP_RECTS)
+			for fixture: Rect2 in NORMAL_FRONT_PROP_RECTS:
+				if generated_voxel:
+					fixture.position.y -= VOXEL_FRONT_PROP_INSET
+				result.append(fixture)
 		&"Event":
-			var event_room := EventRoomCatalog.room(event_type, generated_voxel)
+			var event_room := EventRoomCatalog.room(event_type)
 			if event_room.is_empty():
 				result.assign(EVENT_PROP_RECTS)
 			elif event_room.has("model_path"):
@@ -392,27 +416,6 @@ static func room_solid_rects(
 	for wall: Rect2 in ROOM_WALL_RECTS:
 		result.append(wall)
 	return result
-
-
-# Slot pairs follow the outer walls. The seed keeps art and collision identical on revisits.
-static func _perimeter_layout(room_key: String) -> Array[Rect2]:
-	var rng := RandomNumberGenerator.new()
-	rng.seed = hash(room_key)
-	var left_first := rng.randf() < 0.5
-	var back_x := rng.randf_range(0.26, 0.305) if left_first else rng.randf_range(0.64, 0.675)
-	var bench_x := rng.randf_range(0.62, 0.69) if left_first else rng.randf_range(0.28, 0.34)
-	var west_y := rng.randf_range(0.265, 0.296) if rng.randf() < 0.5 else rng.randf_range(0.675, 0.745)
-	var east_y := rng.randf_range(0.265, 0.296) if rng.randf() < 0.5 else rng.randf_range(0.675, 0.745)
-	var east_x := 0.825
-	if rng.randf() < 0.40:
-		east_x = 0.13
-		east_y = rng.randf_range(0.68, 0.74) if west_y < 0.5 else rng.randf_range(0.27, 0.30)
-	return [
-		Rect2(back_x, 0.155, 0.083, 0.043),
-		Rect2(0.13, west_y, 0.044, 0.056),
-		Rect2(bench_x, 0.785, 0.092, 0.045),
-		Rect2(east_x, east_y, 0.044, 0.056),
-	]
 
 
 static func _occluder_projections(room_type: StringName, room_key: String, dedicated_event_room: bool) -> Array[Dictionary]:
@@ -454,7 +457,7 @@ static func _descriptor(values: Dictionary) -> Dictionary:
 	return PresentationDescriptor.build(values)
 
 
-static func known_public_cells(snapshot: Dictionary) -> Array:
+static func _known_public_cells(snapshot: Dictionary) -> Array:
 	var run_map_snapshot: Dictionary = snapshot.get("run_map_snapshot", {})
 	var known_map: Dictionary = run_map_snapshot.get("KnownMap", snapshot.get("KnownMap", {}))
 	var cells: Variant = known_map.get("public_cells", [])
@@ -468,19 +471,49 @@ static func _public_cell_at(cells: Array, target: Vector2i) -> Dictionary:
 	return {}
 
 
-static func _loot_position_for(instance_id: String, room_type: StringName, event_room: Dictionary) -> Vector2:
+static func _valid_floor_origin(origin: Variant) -> bool:
+	return origin is Vector2 and origin.is_finite() and Rect2(0, 0, 1, 1).has_point(origin)
+
+
+static func _loot_position_for(instance_id: String, room_type: StringName, event_room: Dictionary, origin: Variant = null, manual := false) -> Vector2:
 	var hash_value := absi(instance_id.hash())
 	var column := hash_value % 4
 	var row := (hash_value / 4) % 3
 	var column_x := 0.38 + float(column) * 0.085
 	var clear_rows: Array[Vector2] = []
-	var solids := room_solid_rects(room_type)
+	var anchored := _valid_floor_origin(origin)
+	var solids := room_solid_rects(room_type, &"", anchored)
+	if room_type == &"Chest":
+		solids.append(_chest_footprint())
 	if not event_room.is_empty():
 		solids.assign(ROOM_WALL_RECTS)
 		if event_room.has("model_path"):
 			solids.append_array(event_room.solids)
 		else:
 			solids.append(Rect2(event_room["body_rect"]))
+	# Project a defeated enemy's feet (or a manual drop) onto reachable
+	# ground. Keep the old hash placement for snapshots without an anchor.
+	if anchored:
+		var bounds := room_floor_interior().grow(-G41RuntimeLayout.PLAYER_BODY_RADIUS)
+		var anchor: Vector2 = origin.clamp(bounds.position, bounds.end)
+		if manual:
+			# Keep a player drop beside the character without hiding it behind
+			# the actor or sending it to the far side of a solid prop.
+			var inward := anchor.direction_to(Vector2(0.5, 0.5))
+			if inward.is_zero_approx():
+				inward = Vector2.RIGHT
+			for turn in [0, 2, -2, 4, 1, -1, 3, -3]:
+				var beside: Vector2 = origin + inward.rotated(PI * 0.25 * turn) * 0.094
+				if bounds.has_point(beside) and _is_clear_loot_position(beside, solids):
+					return beside
+		if _is_clear_loot_position(anchor, solids):
+			return anchor
+		for distance in [0.013, 0.032, 0.06, 0.09, 0.125]:
+			for direction in [Vector2.UP, Vector2.RIGHT, Vector2.DOWN, Vector2.LEFT]:
+				var shifted: Vector2 = anchor + direction * distance
+				if bounds.has_point(shifted) and _is_clear_loot_position(shifted, solids):
+					return shifted
+	if not event_room.is_empty():
 		var drop_anchor := Vector2(event_room["loot_anchor"])
 		var walkable_floor := room_floor_interior().grow(-G41RuntimeLayout.PLAYER_BODY_RADIUS)
 		for offset_y in [0.0, 0.067, -0.067]:

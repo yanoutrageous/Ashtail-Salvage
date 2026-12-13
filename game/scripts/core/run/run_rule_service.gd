@@ -132,7 +132,7 @@ static func apply_search_reward(context: RunContext, pos: Vector2i, adjacent_min
 	return _finalize_rule(context, request, result, applied)
 
 
-static func apply_combat_reward(context: RunContext, pos: Vector2i, reward_gold: int) -> Dictionary:
+static func apply_combat_reward(context: RunContext, pos: Vector2i, reward_gold: int, origin: Vector2 = Vector2(-1, -1)) -> Dictionary:
 	if context == null or context.asset_ledger == null:
 		return make_rule_result(false, &"combat_reward", DEFAULT_ACTOR_ID, "no_active_asset_ledger", [], ["No active asset ledger."])
 	if RunSettlementService.applies_to(context):
@@ -143,6 +143,9 @@ static func apply_combat_reward(context: RunContext, pos: Vector2i, reward_gold:
 	var item_defs: Array[Dictionary] = []
 	var monster_drop := RunRuleContent.monster_trophy(pos, reward_gold, context)
 	if not monster_drop.is_empty():
+		if Rect2(0, 0, 1, 1).has_point(origin):
+			monster_drop = monster_drop.duplicate(true)
+			monster_drop["floor_origin"] = origin
 		item_defs.append(monster_drop)
 	var effects: Array = [
 		_effect_for_request(request, 1, RunAssetEffectHandler.EFFECT_ADD_CURRENCY, "combat", pos, {"currency_id": RunAssetLedger.CURRENCY_BLACK, "amount": reward_gold}),
@@ -456,7 +459,7 @@ static func replace_ground_item(context: RunContext, ground_instance_id: String 
 	return _finalize_rule(context, request, result, applied)
 
 
-static func drop_inventory_item(context: RunContext, instance_id: String = "") -> Dictionary:
+static func drop_inventory_item(context: RunContext, instance_id: String = "", origin: Vector2 = Vector2(-1, -1)) -> Dictionary:
 	if context == null or context.asset_ledger == null:
 		return make_rule_result(false, &"drop_inventory_item", DEFAULT_ACTOR_ID, "no_active_asset_ledger", [], ["No active asset ledger."])
 	var target_id: String = instance_id
@@ -465,8 +468,11 @@ static func drop_inventory_item(context: RunContext, instance_id: String = "") -
 		if inventory_items.is_empty():
 			return make_rule_result(false, &"drop_inventory_item", DEFAULT_ACTOR_ID, "no_inventory_items", [], ["No inventory items."])
 		target_id = String(inventory_items[0].get("instance_id", ""))
-	var request: Dictionary = _make_rule_request(context, &"drop_inventory_item", "drop", {"instance_id": target_id, "room_pos": context.get_current_pos()})
-	var effect: Dictionary = _effect_for_request(request, 1, RunAssetEffectHandler.EFFECT_DROP_INVENTORY_ITEM, "drop", context.get_current_pos(), {"instance_id": target_id, "room_pos": context.get_current_pos()})
+	var placement := {"instance_id": target_id, "room_pos": context.get_current_pos()}
+	if Rect2(0, 0, 1, 1).has_point(origin):
+		placement["floor_origin"] = origin
+	var request: Dictionary = _make_rule_request(context, &"drop_inventory_item", "drop", placement)
+	var effect: Dictionary = _effect_for_request(request, 1, RunAssetEffectHandler.EFFECT_DROP_INVENTORY_ITEM, "drop", context.get_current_pos(), placement)
 	var applied: Dictionary = RunAssetEffectHandler.apply_effects(context, [effect])
 	var result: Dictionary = _dictionary_from_variant(applied.get("last_result", {}))
 	result.merge(make_rule_result(bool(result.get("ok", false)), &"drop_inventory_item", DEFAULT_ACTOR_ID, String(result.get("reason", "")), [effect], [String(result.get("message", "Drop resolved."))]), false)

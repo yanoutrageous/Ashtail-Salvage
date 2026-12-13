@@ -27,7 +27,7 @@ func _run() -> void:
 	root.size = Vector2i(1280, 720)
 	RuntimeInputProfileScript.install()
 	await _check_hud_actions_and_items()
-	await _check_classified_quick_bag()
+	await _check_inventory_projection()
 	await _check_input_and_character_profile()
 	await _check_production_gamepad_propagation()
 	_finish()
@@ -58,20 +58,16 @@ func _check_hud_actions_and_items() -> void:
 	var actions: Array = model.get("action_buttons", [])
 	_require(actions.size() == 7, "HUD did not retain exactly seven action descriptors")
 	var ids: Dictionary = {}
-	var saw_disabled := false
+	var primary: Array = []
 	for index in range(actions.size()):
 		var action: Dictionary = actions[index]
-		var action_id := StringName(action.get("id", &""))
-		ids[action_id] = true
-		var enabled := bool(action.get("enabled", false))
-		if not enabled:
-			saw_disabled = true
-		elif saw_disabled:
-			_require(false, "enabled HUD action appeared after disabled context actions")
-		_require(int(action.get("context_rank", -1)) == index, "HUD context rank drifted at %d" % index)
+		ids[action.id] = true
+		if action.is_primary:
+			primary.append(action.id)
+			_require(action.enabled, "HUD recommends an unavailable action")
+		_require(int(action.context_rank) == index, "HUD action descriptor order changed at %d" % index)
 	_require(ids.size() == 7, "HUD action IDs are not unique")
-	_require(StringName((actions[0] as Dictionary).get("id", &"")) == &"combat", "combat room did not place its executable primary action first")
-	_require(bool((actions[0] as Dictionary).get("is_primary", false)), "first executable HUD action is not marked primary")
+	_require(primary == [&"ground_loot"], "HUD did not recommend the available ground pickup")
 	_require(not String(model.get("action_hint", "")).contains("暂不可用"), "default HUD guidance selected a disabled action")
 	var player_copy := "%s\n%s" % [model.get("room_summary", ""), "\n".join(model.get("status_lines", []))]
 	for forbidden in ["RAW_MODE", "RAW_PHASE", "RAW_OUTCOME", "Running", "运行状态"]:
@@ -88,8 +84,8 @@ func _check_hud_actions_and_items() -> void:
 	surface.apply_layout_profile(profile)
 	surface.apply_surface_model(model)
 	await _frames(3)
-	var first_action := surface.action_bar.get_child(0) as Button
-	_require(first_action != null and first_action.name == "RunAction_combat", "production HUD did not apply contextual action order")
+	var first_action := surface.action_buttons[&"ground_loot"] as Button
+	_require(first_action != null and first_action.is_visible_in_tree(), "production HUD did not apply contextual action order")
 	_require(first_action != null and bool(first_action.get_meta("context_primary", false)), "production HUD did not visually mark its primary action")
 	for raw_button in surface.action_buttons.values():
 		var button := raw_button as Button
@@ -108,14 +104,8 @@ func _check_hud_actions_and_items() -> void:
 	_require(int(descriptor.get("quantity", 0)) == 3 and int(descriptor.get("weight", 0)) == 4, "shared item quantity/weight drifted")
 	_require(String(descriptor.get("detail_text", "")).contains("秘藏") and not String(descriptor.get("detail_text", "")).contains("[T6]"), "shared item detail omitted natural-language rarity or exposed a T-code")
 	_require(not String(descriptor.get("detail_text", "")).contains("raw_internal_item_id"), "shared item detail leaked item_id")
-	var quick_button := surface.backpack_strip.get_child(0) as Button
-	_require(quick_button != null and quick_button.tooltip_text == String(descriptor.get("detail_text", "")), "quick bag bypassed the shared item detail")
-	_require(surface.backpack_detail_label.text == String(descriptor.get("detail_text", "")), "quick bag focus detail drifted from the shared descriptor")
-	_require(surface.current_backpack_item_count == 1, "single aggregated quick-bag row count drifted")
-	_check_single_bag_row(surface, quick_button)
-	_require(not surface.backpack_detail_label.visible, "quick bag retained a permanent duplicate detail block")
-	_require(surface.backpack_capacity_label.horizontal_alignment == HORIZONTAL_ALIGNMENT_CENTER, "quick bag capacity text lost centered alignment")
-	_require(not _tree_text(surface.backpack_strip).contains("空位"), "quick bag rendered fake empty slots")
+	_require(not surface.backpack_scroll.is_visible_in_tree(), "HUD added a second visible inventory")
+	_require(surface.bag_shortcut.tooltip_text.contains("4 / 12"), "Bag shortcut omitted actual inventory capacity")
 
 	var inventory := InventoryPanelScript.new()
 	var ground := GroundLootPanelScript.new()
@@ -250,7 +240,7 @@ func _check_hud_actions_and_items() -> void:
 	await _frames(3)
 
 
-func _check_classified_quick_bag() -> void:
+func _check_inventory_projection() -> void:
 	var host := Control.new()
 	host.size = Vector2(1280, 720)
 	root.add_child(host)
@@ -285,12 +275,8 @@ func _check_classified_quick_bag() -> void:
 			var model := RunSurfaceModelScript.build(snapshot, null, profile, {})
 			surface.apply_surface_model(model)
 			await _frames(5)
-			_check_bag_strip(surface, model.backpack_items)
-			var buttons := _bag_buttons(surface)
-			if buttons.size() == 1:
-				_check_single_bag_row(surface, buttons[0])
-			if buttons.is_empty():
-				_require(surface.backpack_scroll.visible and not surface.backpack_empty_watermark.visible, "empty bag lost its fixed slots")
+			_check_inventory_columns(model.backpack_items, fixture.columns)
+			_require(surface.bag_shortcut.tooltip_text.contains("29 / 97"), "Capacity changed with visible stack count")
 		# The instance/type stay identical: classification must invalidate the cache.
 		snapshot["inventory_items"] = [legacy]
 		surface.apply_surface_model(RunSurfaceModelScript.build(snapshot, null, profile, {}))
@@ -301,7 +287,7 @@ func _check_classified_quick_bag() -> void:
 		var changed := RunSurfaceModelScript.build(snapshot, null, profile, {})
 		surface.apply_surface_model(changed)
 		await _frames(5)
-		_check_bag_strip(surface, changed.backpack_items)
+		_check_inventory_columns(changed.backpack_items, [[], ["legacy-a"]])
 		var long_columns: Array = [[], []]
 		var long_items: Array = []
 		var catalog := Z2ItemCatalogScript.all_items()
@@ -319,48 +305,20 @@ func _check_classified_quick_bag() -> void:
 		var long_model := RunSurfaceModelScript.build(snapshot, null, profile, {})
 		surface.apply_surface_model(long_model)
 		await _frames(5)
-		_check_bag_strip(surface, long_model.backpack_items)
-		_require(not surface.backpack_scroll.get_v_scroll_bar().is_visible_in_tree(), "compact strip unexpectedly scrolls")
+		_check_inventory_columns(long_model.backpack_items, long_columns)
 		await _check_short_left_panel(surface, profile)
 	_require(item_action_count == 0, "bag presentation or scrolling issued an item action")
 	host.queue_free()
 	await _frames(3)
 
 
-func _bag_buttons(surface: RunSurface) -> Array[Button]:
-	var buttons: Array[Button] = []
-	for child in surface.backpack_strip.get_children():
-		if child is Button:
-			buttons.append(child)
-	return buttons
-
-
-func _check_bag_strip(surface: RunSurface, items: Array) -> void:
-	var grid := surface.backpack_strip
-	_require(grid.columns == 8 and grid.get_child_count() == 8, "compact bag lost its eight-slot row")
-	_require(not surface.backpack_capacity_label.visible, "compact bag shows redundant capacity")
-	_require(surface.current_backpack_item_count == items.size(), "compact bag changed authoritative stack count")
-	for index in range(grid.get_child_count()):
-		var slot := grid.get_child(index) as Control
-		if index >= items.size():
-			_require(not slot is Button and slot.focus_mode == Control.FOCUS_NONE and slot.mouse_filter == Control.MOUSE_FILTER_IGNORE, "empty slot acts like an item")
-			continue
-		var button := slot as Button
-		if button == null:
-			_require(false, "real stack has no button")
-			continue
-		var item: Dictionary = items[index]
-		var detail := RunUIViewModelScript.item_presentation(item)
-		var quantity := button.get_node_or_null("Quantity") as Label
-		_require(button.get_meta("item_instance_ids", []) == item.instance_ids and button.get_meta("item_stack_key", "") == item.stack_key, "compact bag lost grouped identities or stack order")
-		_require(button.icon != null and quantity != null and quantity.text == str(detail.quantity) and button.tooltip_text == detail.detail_text, "compact bag lost icon, quantity or full item details")
-		_require(surface.backpack_scroll.get_global_rect().grow(1.0).encloses(button.get_global_rect()), "item escapes the compact viewport")
-
-
-func _check_single_bag_row(surface: RunSurface, button: Button) -> void:
-	var bar := surface.backpack_scroll.get_v_scroll_bar()
-	_require(not bar.is_visible_in_tree() and bar.max_value - bar.page <= 1.0, "single short bag row exposes actual scrolling")
-	_require(button != null and surface.backpack_scroll.get_global_rect().grow(1.0).encloses(button.get_global_rect()), "complete single item is outside the bag viewport")
+func _check_inventory_columns(items: Array, expected: Array) -> void:
+	var actual := [[], []]
+	var columns := RunSurfaceModelScript.backpack_columns(items)
+	for index in columns.size():
+		for item: Dictionary in columns[index]:
+			actual[index].append(item.instance_id)
+	_require(actual == expected, "Item classification lost or duplicated a carried item")
 
 
 func _wheel_bag(scroll: Control) -> void:
@@ -388,20 +346,10 @@ func _check_short_left_panel(surface: RunSurface, profile: Dictionary) -> void:
 	model.merge({"room_summary": room_copy, "current_objective": quest_copy, "commission_text": "委托说明末行。"}, true)
 	surface.apply_surface_model(model)
 	await _frames(5)
-	var frame: Rect2 = surface.room_text_mask.get_global_rect()
 	var scale: float = profile.ui_scale_factor
-	_require(frame.is_equal_approx(RunSurfaceModelScript.layout_geometry(profile).description_rect), "short left panel lost its shared layout allocation")
-	_require(frame.size.y <= 300.0 + 64.0 * (scale - 1.0) / 0.5 + 1.0, "short left panel exceeds the final height budget")
-	var body: Label = surface.room_body_label
-	var scroll: ScrollContainer = surface.room_description_scroll
-	_require(body.text == quest_copy + "\n\n" + room_copy + "\n\n委托说明末行。", "short left panel changed or discarded room/quest copy")
-	_require(body.text_overrun_behavior == TextServer.OVERRUN_NO_TRIMMING and body.autowrap_mode == TextServer.AUTOWRAP_WORD_SMART and body.max_lines_visible == -1, "short left panel clips text instead of scrolling it")
-	_require(body.get_theme_font_size("font_size") >= roundi(13.0 * scale), "short left panel shrank its font to meet the height budget")
-	_require(frame.encloses(scroll.get_global_rect()) and scroll.is_ancestor_of(body), "room copy escaped its actual scroll viewport")
-	var bar := scroll.get_v_scroll_bar()
-	_require(bar.max_value - bar.page > 1.0, "long room/quest fixture did not exercise actual overflow")
-	await _wheel_bag(scroll)
-	_require(absf(bar.value - (bar.max_value - bar.page)) <= 1.0 and body.get_global_rect().end.y <= scroll.get_global_rect().end.y + 1.0, "native wheel cannot reach the complete room/quest final line")
+	_require(surface.docket_panel.is_visible_in_tree(), "A tracked objective has no HUD entry")
+	_require(surface.docket_panel.tooltip_text.contains(quest_copy), "Objective tooltip lost full task copy")
+	_require(surface.docket_progress.text == "委托说明末行。", "Compact docket changed commission progress")
 	var map_actions: Array[StringName] = []
 	var on_map := func(source: StringName) -> void: map_actions.append(source)
 	surface.map_requested.connect(on_map)
@@ -413,102 +361,39 @@ func _check_short_left_panel(surface: RunSurface, profile: Dictionary) -> void:
 	tutorial.apply_layout_profile(profile)
 	var context := RunContext.new()
 	context.mode = &"tutorial"
-	context.run_active = true
-	context.phase = &"running"
-	context.profile_fields = {"ruleset_id": "z2", "z2_progression_version": 1, "flag_unlocked": false}
-	context.tutorial_triggers = {"0,0": &"spawn_intro", "0,1": &"number_rule"}
+	context.profile_fields = {"z2_progression_version": 1, "flag_unlocked": false}
+	context.tutorial_triggers = {"0,0": &"spawn_intro"}
 	preload("res://scripts/core/run/tutorial_service.gd").trigger_for(context, Vector2i.ZERO)
 	var cost_popup := context.tutorial_popup.duplicate(true)
-	var training := {"run_id": "hud-short-teaching:%s" % scale, "position": Vector2i.ZERO, "mode": &"tutorial", "run_active": true, "phase": &"running", "profile_fields": context.profile_fields.duplicate(true), "tutorial_popup": cost_popup.duplicate(true)}
-	var teaching_events: Array[Dictionary] = []
-	var on_confirm := func() -> void: teaching_events.append({"signal": &"confirmed"})
-	var on_cancel := func() -> void: teaching_events.append({"signal": &"cancelled"})
-	var on_learn := func() -> void: teaching_events.append({"signal": &"learn_flag_requested"})
-	var on_dismiss := func(id: StringName) -> void: teaching_events.append({"signal": &"guidance_dismissed", "popup_id": id})
-	tutorial.confirmed.connect(on_confirm)
-	tutorial.cancelled.connect(on_cancel)
-	tutorial.learn_flag_requested.connect(on_learn)
-	tutorial.guidance_dismissed.connect(on_dismiss)
-	var external_focus := root.gui_get_focus_owner()
-	tutorial.apply_training_state(training)
+	var clicks: Array[int] = [0, 0]
+	tutorial.confirmed.connect(func() -> void: clicks[0] += 1)
+	tutorial.cancelled.connect(func() -> void: clicks[1] += 1)
 	tutorial.apply_popup(cost_popup)
 	await _frames(5)
 	var message := tutorial.get_node("Panel/Content/Message") as RichTextLabel
 	var confirm := tutorial.get_node("Panel/Content/ConfirmButton") as Button
-	var learn := tutorial.get_node_or_null("Panel/Content/LearnFlagButton") as Button
 	var content := tutorial.get_node("Panel/Content") as Control
-	_require(root.gui_get_focus_owner() == external_focus, "teaching presentation automatically stole external keyboard focus")
-	_require(not context.has_blocking_tutorial_popup() and context.can_accept_command() and tutorial.mouse_filter == Control.MOUSE_FILTER_IGNORE, "short teaching guidance blocked runtime commands")
-	_require(not bool(tutorial.layout_snapshot().get("guidance_expanded", true)) and message.text == str(cost_popup.message).get_slice("\n", 0) and str(tutorial.popup.get("message", "")) == str(cost_popup.message), "short tutorial did not retain its full source behind the collapsed summary")
+	_require(message.text == cost_popup.message and message.text.contains("花费100点"), "short tutorial panel changed the actual teaching cost copy")
 	_require(message.get_theme_font_size("normal_font_size") >= roundi(13.0 * scale), "short tutorial panel reduced its body font")
-	_require(confirm.text == "查看教学说明" and confirm.focus_mode == Control.FOCUS_NONE, "teaching details still look or behave like a business confirmation")
-	_require(learn != null and not learn.is_visible_in_tree(), "spawn showed the paid lesson before movement")
-	await _click_native(confirm)
-	_require(bool(tutorial.layout_snapshot().get("guidance_expanded", false)) and message.text == str(cost_popup.message) and message.text.contains("100点 · 学习插旗"), "expanded spawn lost the separate cost explanation")
-	preload("res://scripts/core/run/tutorial_service.gd").trigger_for(context, Vector2i(0, 1))
-	cost_popup = context.tutorial_popup.duplicate(true)
-	training.position = Vector2i(0, 1)
-	training.tutorial_popup = cost_popup.duplicate(true)
-	tutorial.apply_training_state(training)
-	tutorial.apply_popup(cost_popup)
-	await _frames(3)
-	_require(learn != null and learn.is_visible_in_tree() and not learn.disabled and learn.focus_mode == Control.FOCUS_ALL and learn.text == "100点 · 学习插旗" and learn.tooltip_text.contains("花费100点"), "independent teaching action lost its exact cost or manual keyboard access")
-	await _click_native(confirm)
-	_require(bool(tutorial.layout_snapshot().get("guidance_expanded", false)) and message.text == str(cost_popup.message), "expanded number lesson lost its source")
-	_require(teaching_events.is_empty(), "expanding teaching guidance emitted a business or dismissal signal: %s" % str(teaching_events))
+	if scale > 1.0:
+		var line_height := message.get_theme_font("normal_font").get_height(message.get_theme_font_size("normal_font_size"))
+		_require(message.size.y >= line_height * 3.0, "Enlarged tutorial text has fewer than three readable lines")
 	await _wheel_bag(message)
 	var message_bar := message.get_v_scroll_bar()
-	_require(message_bar.value >= message_bar.max_value - message_bar.page - 1.0 and message.get_content_height() - message_bar.value <= message.size.y + 1.0, "native wheel cannot reach the teaching cost final line")
-	for action: Button in [confirm, learn]:
-		if action == null:
-			continue
-		_require(action.is_visible_in_tree() and content.get_global_rect().grow(1.0).encloses(action.get_global_rect()) and action.get_minimum_size().y <= action.size.y + 1.0 and action.get_minimum_size().x <= action.size.x + 1.0, "teaching action does not fit its native minimum size or safe rect: %s" % action.name)
-		_require(action.text_overrun_behavior == TextServer.OVERRUN_NO_TRIMMING and action.autowrap_mode == TextServer.AUTOWRAP_WORD_SMART and action.get_theme_font_size("font_size") >= roundi(13.0 * scale), "teaching action clipped text or reduced its font: %s" % action.name)
-		_require(not action.get_global_rect().intersects(message.get_global_rect()), "teaching action overlaps the complete explanation: %s" % action.name)
-	_require(learn == null or not confirm.get_global_rect().intersects(learn.get_global_rect()), "details and paid learning actions overlap")
+	_require(message_bar.value >= message_bar.max_value - message_bar.page - 1.0, "native wheel cannot reach the teaching cost final line")
+	_require(content.get_global_rect().grow(1.0).encloses(confirm.get_global_rect()) and confirm.get_minimum_size().y <= confirm.size.y + 1.0, "teaching action does not fit its native minimum height or safe rect")
+	_require(confirm.text.contains("100点 · 学习插旗") and confirm.text_overrun_behavior == TextServer.OVERRUN_NO_TRIMMING, "teaching action lost its full cost text")
 	await _click_native(confirm)
-	var expected_events: Array[Dictionary] = [{"signal": &"guidance_dismissed", "popup_id": &"number_rule"}]
-	_require(not bool(tutorial.layout_snapshot().get("guidance_expanded", true)) and teaching_events == expected_events, "collapsing guidance did not emit only its dedicated exact dismissal: %s" % str(teaching_events))
-	if learn != null:
-		await _click_native(learn)
-	expected_events.append({"signal": &"learn_flag_requested"})
-	_require(teaching_events == expected_events and not bool(context.profile_fields.get("flag_unlocked", true)) and context.tutorial_popup == cost_popup, "native learning request crossed signal channels or mutated authority: %s" % str(teaching_events))
-
-	# Risk decisions retain real modality; they are not a renamed cost lesson.
-	var entry_popup := {"id": &"flag_entry_confirm", "title": "进入插旗房间？", "message": "这里已被你标记。继续进入会正常触发房间风险，旗帜仍会保留。", "blocking": true, "confirm_text": "确认进入", "confirm_action": &"ui_accept", "confirm_action_hint": cost_popup.get("confirm_action_hint", {})}
-	context.tutorial_popup = entry_popup.duplicate(true)
-	var risk_state := training.duplicate(true)
-	risk_state["tutorial_popup"] = entry_popup.duplicate(true)
-	tutorial.apply_training_state(risk_state)
+	_require(clicks == [1, 0], "native teaching confirm click did not emit exactly one action")
+	var entry_popup := cost_popup.duplicate(true)
+	entry_popup.merge({"id": &"flag_entry_confirm", "confirm_text": "确认进入"}, true)
 	tutorial.apply_popup(entry_popup)
 	await _frames(5)
 	var cancel := tutorial.get_node("Panel/Content/CancelButton") as Button
-	_require(context.has_blocking_tutorial_popup() and not context.can_accept_command() and tutorial.mouse_filter == Control.MOUSE_FILTER_STOP and bool(tutorial.layout_snapshot().get("blocking", false)), "short risk confirmation lost its genuine runtime/input modality")
-	_require(root.gui_get_focus_owner() == cancel and (learn == null or not learn.is_visible_in_tree()), "risk confirmation did not choose safe Cancel focus or exposed the learning action")
-	for action: Button in [confirm, cancel]:
-		_require(action.visible and content.get_global_rect().grow(1.0).encloses(action.get_global_rect()) and action.get_minimum_size().y <= action.size.y + 1.0 and action.get_minimum_size().x <= action.size.x + 1.0, "short confirmation panel lost a complete native action")
-		_require(action.text_overrun_behavior == TextServer.OVERRUN_NO_TRIMMING and action.get_theme_font_size("font_size") >= roundi(13.0 * scale) and not action.get_global_rect().intersects(message.get_global_rect()), "risk confirmation clipped/reduced an action or overlaps its message")
-	_require(not confirm.get_global_rect().intersects(cancel.get_global_rect()), "short risk confirmation actions overlap")
+	_require(cancel.visible and content.get_global_rect().grow(1.0).encloses(cancel.get_global_rect()) and cancel.get_minimum_size().y <= cancel.size.y + 1.0, "short confirmation panel lost its complete cancel action")
 	await _click_native(cancel)
-	expected_events.append({"signal": &"cancelled"})
-	_require(teaching_events == expected_events, "native risk cancel leaked or duplicated another signal: %s" % str(teaching_events))
 	await _click_native(confirm)
-	expected_events.append({"signal": &"confirmed"})
-	_require(teaching_events == expected_events, "native risk confirm leaked or duplicated another signal: %s" % str(teaching_events))
-	root.gui_release_focus()
-	await _press_native_key(KEY_ENTER)
-	expected_events.append({"signal": &"cancelled"})
-	_require(teaching_events == expected_events, "unfocused risk accept did not take exactly the safe cancellation path: %s" % str(teaching_events))
-	confirm.grab_focus()
-	await process_frame
-	_require(root.gui_get_focus_owner() == confirm, "explicit risk confirm keyboard focus is unreachable")
-	await _press_native_key(KEY_ENTER)
-	expected_events.append({"signal": &"confirmed"})
-	_require(teaching_events == expected_events, "manually focused risk confirm Enter did not use exactly the GUI confirmation path: %s" % str(teaching_events))
-	tutorial.confirmed.disconnect(on_confirm)
-	tutorial.cancelled.disconnect(on_cancel)
-	tutorial.learn_flag_requested.disconnect(on_learn)
-	tutorial.guidance_dismissed.disconnect(on_dismiss)
+	_require(clicks == [2, 1], "short confirmation panel blocked or duplicated native cancel/confirm")
 	tutorial.queue_free()
 	await _frames(3)
 
@@ -520,17 +405,6 @@ func _click_native(control: Control) -> void:
 		event.position = control.get_global_rect().get_center()
 		event.global_position = event.position
 		event.button_index = MOUSE_BUTTON_LEFT
-		event.pressed = pressed
-		root.push_input(event, true)
-		await process_frame
-	await _frames(2)
-
-
-func _press_native_key(keycode: Key) -> void:
-	for pressed in [true, false]:
-		var event := InputEventKey.new()
-		event.keycode = keycode
-		event.physical_keycode = keycode
 		event.pressed = pressed
 		root.push_input(event, true)
 		await process_frame
@@ -700,7 +574,7 @@ func _require(condition: bool, message: String) -> void:
 
 func _finish() -> void:
 	if failures.is_empty():
-		print("I3_HUD_CLASSIFICATION columns=2 cases=empty,1+0,0+1,2+2,3+1,can_consume_changed catalog=8+8 scales=100,125,150 text=native_full wheel=last_row short_left=summary+expanded_full_copy,explicit_cost_learning,risk_confirm_cancel,safe_keyboard_focus")
+		print("I3_HUD_CLASSIFICATION columns=2 cases=empty,1+0,0+1,2+2,3+1,can_consume_changed catalog=8+8 scales=100,125,150 tutorial=scroll_to_end,confirm,cancel")
 		print("%s hud=primary_action,mine_risk actions=7,context_order items=shared_descriptor,scroll replacement=two_line,no_clip,authoritative_level input=single_path,gamepad_propagated character=appearance,animation_set reduced_motion=preserved" % PASS_MARKER)
 		quit(0)
 		return

@@ -11,7 +11,26 @@ const DEVICE_ACTIONS := [
 	"检查检修口", "询问引路员", "操作拾料线圈", "查看起爆台", "查看打卡簿",
 	"开启侦察台", "到博弈桌出拳", "查看减压服务", "查看围笼入口", "查看补给货槽",
 ]
-const LEGACY_ACTIONS := {
+const EVENT_ACTIONS := {
+	&"shop": "浏览货架",
+	&"savings": "查看存取报价",
+	&"seal": "查看抢救封条",
+	&"relief": "查看减压服务",
+	&"first_aid": "查看治疗方案",
+	&"consign": "挑选托运物资",
+	&"expand": "查看扩容报价",
+	&"compress": "查看压缩方案",
+	&"pawn": "查看抵押条件",
+	&"information": "打听情报",
+	&"shortcut": "查看捷径出口",
+	&"demine": "选择排雷目标",
+	&"recon": "查看侦察范围",
+	&"mechanism": "查看战力门槛",
+	&"recycle": "查看回收要求",
+	&"coil": "检查拾料线圈",
+	&"clock_in": "查看打卡记录",
+	&"rps": "查看出拳规则",
+	&"cage": "查看围笼",
 	&"trader": "与旅商交易",
 	&"dice": "查看骰桌",
 	&"altar": "查看祭坛献祭",
@@ -42,10 +61,12 @@ static func near_action(event_type: StringName) -> String:
 	var number := Catalog.number(event_type)
 	if number > 0:
 		return DEVICE_ACTIONS[number - 1]
-	return String(LEGACY_ACTIONS.get(event_type, "查看处理方式"))
+	return String(EVENT_ACTIONS.get(event_type, "查看处理方式"))
 
 
 static func near_summary(event_type: StringName, fallback: String) -> String:
+	if fallback == "靠近后可查看处理方式。" and event_type in EVENT_ACTIONS:
+		return ""
 	return String(LEGACY_NEAR_COPY.get(event_type, fallback))
 
 

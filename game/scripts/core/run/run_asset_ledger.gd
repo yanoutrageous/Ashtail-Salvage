@@ -267,7 +267,7 @@ func pickup_ground_item(instance_id: String, room_pos: Vector2i) -> Dictionary:
 	return {"ok": true, "status": &"picked_up", "item": item.duplicate(true), "capacity": get_capacity_snapshot()}
 
 
-func drop_inventory_item(instance_id: String, room_pos: Vector2i) -> Dictionary:
+func drop_inventory_item(instance_id: String, room_pos: Vector2i, origin: Vector2 = Vector2(-1, -1)) -> Dictionary:
 	if not item_instances.has(instance_id):
 		return {"ok": false, "status": &"not_found", "reason": "item_not_found"}
 	var item: Dictionary = item_instances[instance_id]
@@ -275,6 +275,9 @@ func drop_inventory_item(instance_id: String, room_pos: Vector2i) -> Dictionary:
 		return {"ok": false, "status": &"not_in_inventory", "reason": "item_not_in_inventory"}
 	item["location_state"] = LOCATION_ROOM_FLOOR
 	item["room_pos"] = room_pos
+	if Rect2(0, 0, 1, 1).has_point(origin):
+		item["floor_origin"] = origin
+		item["floor_manual"] = true
 	item_instances[instance_id] = item
 	_register_room_floor_item(instance_id, room_pos)
 	settlement_log.append({"type": &"drop", "instance_id": instance_id, "room_pos": room_pos})
@@ -309,7 +312,13 @@ func replace_ground_item_with_inventory_item(ground_instance_id: String, drop_in
 	var projected := _preview_item_moves(moves)
 	if not bool(projected.get("ok", false)):
 		return {"ok": false, "status": &"blocked_capacity", "reason": "replacement_still_over_capacity", "ground_item": ground_item.duplicate(true), "drop_item": drop_item.duplicate(true), "capacity": get_capacity_snapshot()}
+	var floor_origin: Variant = ground_item.get("floor_origin")
+	var manual := bool(ground_item.get("floor_manual", false))
 	_commit_item_moves(moves, projected, room_pos)
+	if floor_origin is Vector2:
+		item_instances[target_drop_id]["floor_origin"] = floor_origin
+		if manual:
+			item_instances[target_drop_id]["floor_manual"] = true
 	var picked_item: Dictionary = item_instances[target_ground_id]
 	var dropped_item: Dictionary = item_instances[target_drop_id]
 	settlement_log.append({"type": &"replace_ground_item", "picked_instance_id": target_ground_id, "dropped_instance_id": target_drop_id, "room_pos": room_pos})
@@ -965,6 +974,9 @@ func _unregister_room_floor_item(instance_id: String, pos: Vector2i) -> void:
 	if not room_floor_items.has(key):
 		return
 	room_floor_items[key].erase(instance_id)
+	if item_instances.has(instance_id):
+		item_instances[instance_id].erase("floor_origin")
+		item_instances[instance_id].erase("floor_manual")
 
 
 func _settlement_candidate_items(include_consumables: bool = false) -> Array[Dictionary]:

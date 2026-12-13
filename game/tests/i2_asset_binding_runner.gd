@@ -24,14 +24,16 @@ const DIRECT_SOURCE_STATUSES := [
 	"art25_generated_audited_reuse",
 	"art21r2_generated_contract_component",
 	"run_vector_generated",
+	"station_generated",
 ]
 const PROTOCOL_UI_SCALES := [1.0, 1.5]
-const PROTOCOL_FRAME_PATH := "res://assets/ui/run_vector/frame_status.svg"
-const PROTOCOL_FRAME_SHA256 := "25FBB88C0E262AB95D77F6903441D40B4F659C8E4FB65512B1C0F9D9DB7847B3"
+const RESULT_PLATE := "res://assets/voxel/station/inscription.png"
+const PROTOCOL_FRAME_PATH := "res://assets/voxel/station/ledger.png"
+const PROTOCOL_FRAME_SHA256 := "B967B36211E8801C57E167D062209066AE34D634E4B638D829F94D77EE833E49"
 # Corner cuts and pins fit inside these source rectangles.
 const PROTOCOL_FIXED_ORNAMENTS := [
-	Rect2(0, 0, 9, 9), Rect2(63, 0, 9, 9),
-	Rect2(0, 39, 9, 9), Rect2(63, 39, 9, 9),
+	Rect2(0, 0, 11, 11), Rect2(181, 0, 11, 11),
+	Rect2(0, 117, 11, 11), Rect2(181, 117, 11, 11),
 ]
 # Reviewed layout coordinates stay independent of NinePatch sampling margins.
 const PROTOCOL_FRAME_RECTS := {100: Rect2(12, 12, 256, 148), 150: Rect2(12, 12, 288, 190)}
@@ -99,6 +101,9 @@ func _check_manifest_assets(failures: Array[String]) -> void:
 	for file_name in DirAccess.get_files_at("res://assets/ui/run_vector"):
 		if file_name.ends_with(".svg"):
 			_check_registered_path("res://assets/ui/run_vector/" + file_name, failures)
+	_check_registered_path(RESULT_PLATE, failures)
+	_check_registered_path("res://assets/voxel/station/threshold.png", failures)
+	# Legacy banner files remain part of the audited package.
 	for path_value in RESULT_PATH_BY_STATE.values():
 		_check_registered_path(String(path_value), failures)
 	for level in range(1, 6):
@@ -165,17 +170,34 @@ func _check_result_runtime(failures: Array[String]) -> void:
 	var panel := ResultPanelScene.instantiate() as ResultPanel
 	canvas.add_child(panel)
 	await _frames(2)
-	for state_value in RESULT_PATH_BY_STATE.keys():
-		var state := StringName(state_value)
-		var dynamic_title := "I2 dynamic localized title: %s" % String(state)
-		panel.set_result_summary(dynamic_title, "I2 summary")
-		panel.call("_apply_result_title_plate", state)
+	# The current report uses one voxel nameplate with live copy and state tint.
+	# Exercise the public path, including two reports in the same panel.
+	var titles := {&"success": "撤离成功", &"failure": "探索失败", &"abandon": "已放弃探索"}
+	var tints := {}
+	for state: StringName in titles:
+		var snapshot := {"settlement_outcome": state, "result_id": "binding_" + String(state)}
+		panel.show_summary(snapshot)
+		if panel.get_node("ResultTitle").text != "结果待保存":
+			failures.append("result_implied_commit_without_persistence_%s" % state)
+		snapshot.persistence_state = &"committed"
+		snapshot.normal_exit_allowed = true
+		panel.show_summary(snapshot)
 		await _frames(1)
 		var banner := panel.get_node("ResultTitlePlate") as TextureRect
-		var expected_path := String(RESULT_PATH_BY_STATE[state])
-		if banner.texture == null or banner.texture.resource_path != expected_path:
-			failures.append("result_banner_%s=%s_expected=%s" % [state, "<null>" if banner.texture == null else banner.texture.resource_path, expected_path])
+		if banner.texture == null or banner.texture.resource_path != RESULT_PLATE or not banner.is_visible_in_tree():
+			failures.append("result_plate_missing_%s" % state)
+		if panel.result_modal_art.texture.resource_path != PROTOCOL_FRAME_PATH:
+			failures.append("result_panel_wrong_frame_%s" % state)
 		var title := panel.get_node("ResultTitle") as Label
+		if not title.is_visible_in_tree() or title.text != titles[state] or title.get_meta(&"result_title_tone", &"") != state:
+			failures.append("result_state_title_%s=%s" % [state, title.text])
+		var ink := title.get_theme_color("font_color")
+		if tints.has(ink):
+			failures.append("result_title_tints_not_distinct_%s" % state)
+		tints[ink] = true
+		var dynamic_title := "I2 dynamic localized title: %s" % String(state)
+		panel.set_result_summary(dynamic_title, "I2 summary")
+		await _frames(1)
 		if not title.visible or title.text != dynamic_title:
 			failures.append("result_dynamic_title_%s_visible=%s_text=%s" % [state, title.visible, title.text])
 	canvas.queue_free()
@@ -344,7 +366,7 @@ func _control_texture(control: Control) -> Texture2D:
 
 
 func _check_protocol_ornaments(frame: Control, texture: Texture2D, scale_percent: int, failures: Array[String]) -> void:
-	if texture.resource_path != PROTOCOL_FRAME_PATH or texture.get_size() != Vector2(72, 48) or FileAccess.get_sha256(PROTOCOL_FRAME_PATH).to_upper() != PROTOCOL_FRAME_SHA256:
+	if texture.resource_path != PROTOCOL_FRAME_PATH or texture.get_size() != Vector2(192, 128) or FileAccess.get_sha256(PROTOCOL_FRAME_PATH).to_upper() != PROTOCOL_FRAME_SHA256:
 		failures.append("protocol_ornament_source_changed_scale_%d" % scale_percent)
 		return
 	if not (frame is NinePatchRect):

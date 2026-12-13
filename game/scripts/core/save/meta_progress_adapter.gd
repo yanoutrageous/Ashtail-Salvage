@@ -1,6 +1,7 @@
 extends RefCounted
 class_name MetaProgressAdapter
 
+const FieldWeapons := preload("res://scripts/gameplay/combat/field_weapons.gd")
 const SaveAdapterScript := preload("res://scripts/core/save/save_adapter.gd")
 const SaveProfileManifestScript := preload("res://scripts/core/save/save_profile_manifest.gd")
 const RunStateSnapshotScript := preload("res://scripts/core/run/run_state_snapshot.gd")
@@ -279,6 +280,19 @@ func prepare_run_admission(admission: Dictionary) -> Dictionary:
 	return {"ok": true, "meta": candidate, "base": base, "departure_sequence": base + 1}
 
 
+func set_departure_weapon(weapon: StringName) -> bool:
+	if not FieldWeapons.available_to(weapon, data.get("unlocked_weapon_ids", [])) or not can_write_persistence() or not data.get("admission", {}).is_empty():
+		return false
+	if last_load_status == "missing" and not initialize_z2_profile(Z2Rules.CONTENT_VERSION).get("ok", false):
+		return false
+	var previous := data.duplicate(true)
+	data["departure_weapon"] = String(weapon)
+	if save():
+		return true
+	data = previous
+	return false
+
+
 func save() -> bool:
 	if not _ensure_writable("save"):
 		return false
@@ -386,18 +400,26 @@ func _apply_z2_settlement(result_snapshot: Dictionary) -> Dictionary:
 	var run_id := str(result_snapshot.get("run_id", ""))
 	if run_id.is_empty() or str(result_snapshot.get("profile_id", active_profile_id)) != active_profile_id:
 		return {"ok": false, "status": "settlement_reference_mismatch"}
-	var payload: Variant = _json_safe(result_snapshot)
+	var receipts := _dictionary_from(data.get("run_receipts", {}))
+	var replay := receipts.has(run_id)
+	var receipt := _dictionary_from(receipts.get(run_id))
+	var receipt_encoding: Variant = receipt.get("fingerprint_encoding", "json")
+	# Legacy receipts bind the full snapshot, even when all four views match.
+	var compact := {}
+	if not replay or receipt_encoding in [SaveAdapterScript.TERMINAL_JSON_FINGERPRINT, SaveAdapterScript.TERMINAL_SNAPSHOT_FINGERPRINT]:
+		compact = RunStateSnapshotScript.compact_result(result_snapshot)
+		if replay and compact.is_empty():
+			compact = _compact_reordered_result(result_snapshot)
+	var payload: Variant = _json_safe(result_snapshot if compact.is_empty() else compact)
 	var fingerprint := SaveAdapterScript.json_fingerprint(payload)
-	var fingerprint_encoding := "json"
+	var fingerprint_encoding := "json" if compact.is_empty() else SaveAdapterScript.TERMINAL_JSON_FINGERPRINT
 	if fingerprint.is_empty() and _is_lossless_terminal_payload(payload):
 		fingerprint = SaveAdapterScript.json_fingerprint(RunStateSnapshotScript.encode(payload))
-		fingerprint_encoding = "run_state_snapshot_v1"
+		fingerprint_encoding = "run_state_snapshot_v1" if compact.is_empty() else SaveAdapterScript.TERMINAL_SNAPSHOT_FINGERPRINT
 	if fingerprint.is_empty():
 		return {"ok": false, "status": "invalid_settlement_payload"}
-	var receipts := _dictionary_from(data.get("run_receipts", {}))
-	if receipts.has(run_id):
-		var receipt := _dictionary_from(receipts[run_id])
-		if receipt.get("fingerprint", "") != fingerprint or receipt.get("fingerprint_encoding", "json") != fingerprint_encoding:
+	if replay:
+		if receipt.get("fingerprint", "") != fingerprint or receipt_encoding != fingerprint_encoding:
 			return {"ok": false, "status": "run_receipt_conflict", "run_id": run_id}
 		return _dictionary_from(receipt.get("result", {}))
 	var admission := _dictionary_from(data.get("admission", {}))
@@ -435,6 +457,31 @@ func _apply_z2_settlement(result_snapshot: Dictionary) -> Dictionary:
 		return {"ok": false, "status": "save_failed", "error": last_error, "rolled_back": true}
 	last_commit = result.duplicate(true)
 	return result.duplicate(true)
+
+
+func _compact_reordered_result(snapshot: Dictionary) -> Dictionary:
+	# A single alias may have different dictionary insertion order on replay.
+	# Equality alone ignores container typing. Recheck bytes on sorted copies.
+	if not snapshot.get("RunResult") is Dictionary:
+		return {}
+	for field in RunStateSnapshotScript.RESULT_ALIASES:
+		if not snapshot.get(field) is Dictionary or snapshot[field] != snapshot.RunResult:
+			return {}
+	var ordered := snapshot.duplicate()
+	for field in ["RunResult"] + RunStateSnapshotScript.RESULT_ALIASES:
+		ordered[field] = snapshot[field].duplicate(true)
+		_sort_terminal_keys(ordered[field])
+	return RunStateSnapshotScript.compact_result(ordered)
+
+
+func _sort_terminal_keys(value: Variant) -> void:
+	if value is Dictionary:
+		value.sort()
+		for key in value:
+			_sort_terminal_keys(value[key])
+	elif value is Array:
+		for item in value:
+			_sort_terminal_keys(item)
 
 
 func _is_lossless_terminal_payload(value: Variant, depth: int = 0) -> bool:
@@ -521,6 +568,8 @@ func _apply_legacy_settlement(result_snapshot: Dictionary) -> Dictionary:
 		data["gold"] = int(data.get("gold", 0)) + _settlement_gold(result_snapshot, settlement)
 		for item in _array_from(settlement.get("warehouse_lite", result_snapshot.get("warehouse_lite", []))):
 			_upsert_warehouse_item(warehouse_items, _minimal_item_record(item))
+			if outcome == "Extracted" and item is Dictionary:
+				_register_extracted_weapon(str(item.get("item_id", "")))
 		data["warehouse_items"] = warehouse_items
 	elif is_failure:
 		data["fail_count"] = int(data.get("fail_count", 0)) + 1
@@ -543,16 +592,17 @@ func _apply_legacy_settlement(result_snapshot: Dictionary) -> Dictionary:
 		for item in delivered:
 			_upsert_warehouse_item(warehouse_items, _minimal_item_record(item))
 		data["warehouse_items"] = warehouse_items
-	if is_success or is_failure or is_abandon:
-		var history_records: Array = _array_from(data.get("history_records", []))
-		history_records.append(_history_record(result_id, outcome, result_snapshot, settlement))
-		while history_records.size() > 50:
-			history_records.pop_front()
-		data["history_records"] = history_records
 	var m7_progression_delta := M7ProgressionServiceScript.apply_settlement(data, result_snapshot) if is_success or is_failure or is_abandon else {}
 	if Z2Rules.applies_to(data) and m7_progression_delta.has("ok") and not bool(m7_progression_delta.ok):
 		data = previous_data
 		return {"ok": false, "status": "quest_progression_rejected", "reason": str(m7_progression_delta.get("reason", "")), "rolled_back": true}
+	if is_success or is_failure or is_abandon:
+		var history_records: Array = _array_from(data.get("history_records", []))
+		var credited := int(data.get("gold", 0)) - int(previous_data.get("gold", 0))
+		history_records.append(_history_record(result_id, outcome, result_snapshot, settlement, credited))
+		while history_records.size() > 50:
+			history_records.pop_front()
+		data["history_records"] = history_records
 	var run_debug_commands: Array = _array_from(result_snapshot.get("debug_commands", []))
 	if not run_debug_commands.is_empty():
 		for debug_entry in run_debug_commands:
@@ -579,6 +629,19 @@ func _apply_legacy_settlement(result_snapshot: Dictionary) -> Dictionary:
 	return last_commit.duplicate(true)
 
 
+func _register_extracted_weapon(item_id: String) -> void:
+	if item_id.is_empty():
+		return
+	for weapon: StringName in FieldWeapons.PROFILES:
+		if FieldWeapons.profile(weapon).get("recovery_item_id", "") != item_id:
+			continue
+		var unlocks := _array_from(data.get("unlocked_weapon_ids", []))
+		if not FieldWeapons.available_to(weapon, unlocks):
+			unlocks.append(String(weapon))
+			data["unlocked_weapon_ids"] = unlocks
+		return
+
+
 func get_summary() -> Dictionary:
 	if data.is_empty():
 		load_or_create_default()
@@ -597,6 +660,8 @@ func get_summary() -> Dictionary:
 		"schema_version": int(data.get("schema_version", 1)),
 		"gold": int(data.get("gold", 0)),
 		"long_term_gold": int(data.get("gold", 0)),
+		"departure_weapon": data.get("departure_weapon", "axe"),
+		"unlocked_weapon_ids": _array_from(data.get("unlocked_weapon_ids", [])),
 		"warehouse_items_count": warehouse_items.size(),
 		"warehouse_items": warehouse_items.duplicate(true),
 		"reserved_instance_ids": reserved_ids,
@@ -615,7 +680,6 @@ func get_summary() -> Dictionary:
 		"talent_budget_granted": maxi(0, int(data.get("talent_budget_granted", 0))),
 		"talent_catalog_version": maxi(0, int(data.get("talent_catalog_version", 0))),
 		"tutorial_completed": bool(data.get("tutorial_completed", false)),
-		"tutorial_completion_receipt": _dictionary_from(data.get("tutorial_completion_receipt", {})),
 		"run_count": int(data.get("run_count", 0)),
 		"extract_count": int(data.get("extract_count", 0)),
 		"fail_count": int(data.get("fail_count", 0)),
@@ -1088,13 +1152,13 @@ func claim_goal_reward(goal_kind: String, goal_id: String, tier: int = 1) -> Dic
 	return _quest_action_result(result, previous_data)
 
 
-func refresh_spawn_opening_offer(offer: Dictionary, payload: Dictionary) -> Dictionary:
-	if not _ensure_writable("refresh_spawn_opening_offer"):
+func apply_z2_opening_action(action: String, payload: Dictionary) -> Dictionary:
+	if not _ensure_writable("apply_z2_opening_action"):
 		return {"ok": false, "status": "write_blocked", "reason": write_block_reason}
-	if offer.is_empty():
-		return {"ok": false, "status": "active_opening_required"}
+	if not data.get("admission", {}).is_empty():
+		return {"ok": false, "status": "departure_in_progress"}
 	var previous := data.duplicate(true)
-	var evaluation := Z2OpeningOfferScript.execute(data, "refresh", payload, 0, offer)
+	var evaluation := Z2OpeningOfferScript.execute(data, action, payload)
 	var response := evaluation.duplicate(true)
 	response.erase("meta")
 	response["status"] = str(evaluation.get("reason", "duplicate_ignored" if evaluation.get("duplicate", false) else "applied"))
@@ -1348,7 +1412,7 @@ func _apply_tutorial_settlement(result_snapshot: Dictionary, result_id: String) 
 			return {"ok": false, "status": "teaching_purchase_required"}
 		data["profile_level"] = 1
 		data["tutorial_purchase_available"] = false
-		data["tutorial_completion_receipt"] = {"result_id": result_id, "visited_event_types": _visited_event_types(result_snapshot)}
+		data["tutorial_completion_receipt"] = {"result_id": result_id}
 	var new_unlocks := M7ProgressionServiceScript.refresh_map_unlocks(data)
 	var saved := save()
 	if not saved:
@@ -1373,16 +1437,7 @@ func _result_id(result_snapshot: Dictionary) -> String:
 	return "%s:%s:%s" % [run_id, str(result_snapshot.get("outcome", "")), int(result_snapshot.get("turn", 0))]
 
 
-func _visited_event_types(result_snapshot: Dictionary) -> Array[String]:
-	var seen: Array[String] = []
-	var stats: Dictionary = result_snapshot.get("run_stats", result_snapshot.get("RunResult", {}).get("run_stats", {}))
-	for event: String in Z2EventRuntime.EVENT_LEVELS:
-		if stats.get("visited_event_" + event, false):
-			seen.append(event)
-	return seen
-
-
-func _history_record(result_id: String, outcome: String, result_snapshot: Dictionary, settlement: Dictionary) -> Dictionary:
+func _history_record(result_id: String, outcome: String, result_snapshot: Dictionary, settlement: Dictionary, credited: int) -> Dictionary:
 	var run_start := _dictionary_from(result_snapshot.get("run_start_config", {}))
 	if run_start.is_empty():
 		var run_result := _dictionary_from(result_snapshot.get("RunResult", result_snapshot.get("run_result", {})))
@@ -1405,8 +1460,6 @@ func _history_record(result_id: String, outcome: String, result_snapshot: Dictio
 		"commission_label": str(run_start.get("selected_objective_label", "")),
 		"seed": recorded_seed,
 		"recorded_at_unix": int(Time.get_unix_time_from_system()),
-		"visited_event_types": _visited_event_types(result_snapshot),
-		"early_offered_events": _array_from(run_start.get("early_offered_events", [])),
 		"carried_equipment": _array_from(run_start.get("selected_equipment_items", [])),
 		"carried_consumables": _array_from(run_start.get("selected_consumable_items", [])),
 		"extracted_items": _array_from(settlement.get("extracted_items", settlement.get("warehouse_items", []))),
@@ -1417,7 +1470,7 @@ func _history_record(result_id: String, outcome: String, result_snapshot: Dictio
 		"black_coin_converted": int(settlement.get("black_coin_converted", 0)),
 		"black_coin_lost": int(settlement.get("black_coin_lost", 0)),
 		"safe_yield_retained": int(settlement.get("safe_yield_retained", settlement.get("safe_yield", 0))),
-		"gold_delta": int(settlement.get("gold_coin_gained", 0)),
+		"gold_delta": credited,
 		"settlement_log": _array_from(settlement.get("settlement_log", [])),
 	}
 	return _dictionary_from(_json_safe(record))
@@ -1584,19 +1637,24 @@ func _save_now() -> bool:
 	if data.get("ruleset_id", "") == "z2":
 		output = data.duplicate(true)
 		var history: Array = output.get("history_records", [])
+		# Keep the 50-record window and each record's exact numeric types, without
+		# rewriting a tagged JSON tree for every historical item on every sale.
+		var remaining := RunStateSnapshotScript.MAX_CHECKPOINT_BYTES
 		for index in range(history.size()):
-			if not RunStateSnapshotScript.can_encode(history[index]):
+			var packed := RunStateSnapshotScript.pack_checkpoint(history[index]) if history[index] is Dictionary else {}
+			if packed.is_empty() or packed.byte_count > remaining:
 				last_error = "invalid_terminal_storage"
 				save_adapter.last_error = last_error
 				return false
-			history[index] = RunStateSnapshotScript.encode(history[index])
+			remaining -= int(packed.byte_count)
+			history[index] = packed
 		for receipt in output.get("run_receipts", {}).values():
 			if not RunStateSnapshotScript.can_encode(receipt.get("result")):
 				last_error = "invalid_terminal_storage"
 				save_adapter.last_error = last_error
 				return false
 			receipt["result"] = RunStateSnapshotScript.encode(receipt["result"])
-		output["terminal_storage_version"] = 1
+		output["terminal_storage_version"] = 2
 	var ok := save_adapter.save_json(output, active_meta_progress_path, false)
 	last_error = save_adapter.last_error
 	return ok
@@ -1607,13 +1665,26 @@ func _restore_terminal_storage() -> bool:
 		return true
 	var restored := data.duplicate(true)
 	var history: Array = restored.get("history_records", [])
+	var remaining := RunStateSnapshotScript.MAX_CHECKPOINT_BYTES
 	for index in range(history.size()):
-		if not RunStateSnapshotScript.valid_encoding(history[index]):
+		var entry: Variant = history[index]
+		if data.terminal_storage_version == 1:
+			if not RunStateSnapshotScript.valid_encoding(entry):
+				return false
+			history[index] = RunStateSnapshotScript.decode(entry)
+		else:
+			if not entry is Dictionary or entry.get("codec") != RunStateSnapshotScript.CHECKPOINT_CODEC:
+				return false
+			var count: Variant = entry.get("byte_count")
+			if not (count is int or count is float) or count > remaining:
+				return false
+			var decoded := RunStateSnapshotScript.unpack_checkpoint(entry)
+			if not decoded.ok:
+				return false
+			remaining -= int(count)
+			history[index] = decoded.state
+		if not history[index] is Dictionary:
 			return false
-		var record: Variant = RunStateSnapshotScript.decode(history[index])
-		if not record is Dictionary:
-			return false
-		history[index] = record
 	for receipt in restored.get("run_receipts", {}).values():
 		if not RunStateSnapshotScript.valid_encoding(receipt.get("result")):
 			return false

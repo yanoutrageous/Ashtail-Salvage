@@ -77,7 +77,7 @@ func _check_case(resolution: Dictionary, ui_scale: float) -> void:
 				shell.is_inside_tree()
 				and shell.get("card_views") is Array
 				and not (shell.get("card_views") as Array).is_empty()
-				and _visible_summary_count(shell) >= 6
+				and _visible_summary_count(shell) >= 3
 			),
 		"%s warehouse and summary ready" % case_id
 	)
@@ -92,7 +92,7 @@ func _check_case(resolution: Dictionary, ui_scale: float) -> void:
 		await _check_contextual_gold_and_map(shell, case_id)
 		_check_text_safety(shell, case_id)
 		# Geometry and focus are exercised with production motion above. Freeze
-		# only the capture phase so the hanging-board sway cannot turn renderer
+		# only the capture phase so idle animation cannot turn renderer
 		# throughput into a false "layout never stabilized" result.
 		shell.set_reduced_motion_enabled(true)
 		await process_frame
@@ -161,31 +161,6 @@ func _capture_census_states(shell: Control, case_id: String, expected_size: Vect
 				"%s__filter__%s__%s" % [case_id, String(tab_id), String(filter_id)],
 				expected_size
 			)
-	shell.show_tab(DeployTabModelScript.TAB_WAREHOUSE)
-	await _wait_until(
-		func() -> bool:
-			return (
-				StringName((shell.get("current_model") as Dictionary).get("active_tab", &""))
-				== DeployTabModelScript.TAB_WAREHOUSE
-			),
-		"%s census summary host" % case_id
-	)
-	for page_id in [&"overview", &"config", &"effect", &"objective"]:
-		shell.call("_show_summary_page", page_id)
-		var page_ready := await _wait_until(
-			func() -> bool: return StringName(shell.get("active_summary_page")) == page_id,
-			"%s census summary %s" % [case_id, String(page_id)]
-		)
-		if not page_ready:
-			continue
-		await _wait_for_stable_layout(
-			shell,
-			"%s census summary layout %s" % [case_id, String(page_id)]
-		)
-		await _capture_case(
-			"%s__summary__%s" % [case_id, String(page_id)],
-			expected_size
-		)
 
 
 func _check_ordinary_split(shell: Control, case_id: String) -> void:
@@ -252,29 +227,14 @@ func _check_summary_contract(shell: Control, case_id: String) -> void:
 	var model := shell.get("current_model") as Dictionary
 	var projection := model.get("summary_projection", {}) as Dictionary
 	var pages := projection.get("pages", {}) as Dictionary
-	var expected_prefixes := {
-		&"overview": ["地图：", "委托：", "装备：", "补给：", "容量：", "出发"],
-		&"config": ["装备：", "补给：", "合计：", "容量："],
-		&"effect": ["协议：", "天赋：", "物品效果："],
-		&"objective": ["委托：", "条件：", "奖励：", "进度：", "适用："],
-	}
-	for page_id in [&"overview", &"config", &"effect", &"objective"]:
-		var expected_lines := pages.get(String(page_id), []) as Array
-		var button := (shell.get("summary_buttons") as Dictionary).get(page_id) as Button
-		_expect(button != null, "%s summary page button missing: %s" % [case_id, page_id])
-		if button == null:
-			continue
-		button.emit_signal("pressed")
-		var changed := await _wait_until(
-			func() -> bool: return StringName(shell.get("active_summary_page")) == page_id,
-			"%s summary page %s" % [case_id, page_id]
-		)
-		if not changed:
-			continue
+	_expect(shell.find_children("DeploySummaryTab_*", "Button", true, false).is_empty(), "%s duplicated right-hand navigation" % case_id)
+	for page_id in [&"ticket", &"effect"]:
+		shell.show_tab(&"warehouse" if page_id == &"ticket" else &"loadout")
+		var expected_lines: Array = projection.ticket if page_id == &"ticket" else pages.effect
 		var visible_text := _visible_summary_text(shell)
-		_expect(visible_text.size() == expected_lines.size(), "%s/%s projected=%d visible=%d" % [case_id, page_id, expected_lines.size(), visible_text.size()])
-		for prefix in expected_prefixes.get(page_id, []) as Array:
-			_expect(_array_has_prefix(visible_text, str(prefix)), "%s/%s missing semantic row %s" % [case_id, page_id, prefix])
+		_expect(visible_text == expected_lines, "%s/%s lost projected rows: %s" % [case_id, page_id, visible_text])
+		for prefix in (["目的地", "出勤负重"] if page_id == &"ticket" else ["协议：", "天赋："]):
+			_expect(_array_has_prefix(visible_text, prefix), "%s/%s missing semantic row %s" % [case_id, page_id, prefix])
 		for raw_label in shell.get("summary_row_labels") as Array:
 			var row_label := raw_label as Label
 			if row_label == null or not row_label.visible:
@@ -288,17 +248,11 @@ func _check_summary_contract(shell: Control, case_id: String) -> void:
 				left_inset >= 8.0 and right_inset >= 8.0,
 				"%s/%s summary row safe inset left=%s right=%s" % [case_id, page_id, left_inset, right_inset]
 			)
-	var overview_button := (shell.get("summary_buttons") as Dictionary).get(&"overview") as Button
-	if overview_button != null:
-		overview_button.emit_signal("pressed")
-		await _wait_until(
-			func() -> bool: return StringName(shell.get("active_summary_page")) == &"overview",
-			"%s restore overview" % case_id
-		)
+	shell.show_tab(&"warehouse")
 	var scroll := shell.get("summary_scroll") as ScrollContainer
 	_expect(scroll != null and scroll.vertical_scroll_mode == ScrollContainer.SCROLL_MODE_AUTO, "%s summary is not vertically scrollable" % case_id)
 	if scroll != null:
-		_expect(_visible_summary_count(shell) == 6, "%s overview does not expose all six decision rows" % case_id)
+		_expect(_visible_summary_text(shell) == projection.ticket, "%s dispatch ticket does not match departure config" % case_id)
 	await _check_summary_scroll_stress(shell, case_id, model)
 
 
@@ -323,13 +277,13 @@ func _check_summary_scroll_stress(shell: Control, case_id: String, original_mode
 	)
 	shell.set("current_model", stress_model)
 	shell.call("_refresh_all", false)
-	shell.call("_show_summary_page", &"config")
+	shell.show_tab(&"loadout")
 	var scroll := shell.get("summary_scroll") as ScrollContainer
 	var ready := await _wait_until(
 		func() -> bool:
 			return (
-				StringName(shell.get("active_summary_page")) == &"config"
-				and _visible_summary_count(shell) == 7
+				StringName(shell.current_model.active_tab) == &"loadout"
+				and _visible_summary_text(shell) == shell.current_model.summary_projection.pages.effect
 				and _scroll_has_range(scroll)
 			),
 		"%s summary stress range" % case_id
@@ -354,15 +308,15 @@ func _check_summary_scroll_stress(shell: Control, case_id: String, original_mode
 			"%s summary stress last row is not fully reachable" % case_id
 		)
 	shell.set("current_model", original_model)
-	shell.call("_refresh_all", false)
-	shell.call("_show_summary_page", &"overview")
+	shell.call("_refresh_all", true)
+	shell.show_tab(&"warehouse")
 	if scroll != null:
 		scroll.scroll_vertical = 0
 	await _wait_until(
 		func() -> bool:
 			return (
-				StringName(shell.get("active_summary_page")) == &"overview"
-				and _visible_summary_count(shell) >= 6
+				StringName(shell.current_model.active_tab) == &"warehouse"
+				and _visible_summary_count(shell) >= 3
 				and (scroll == null or scroll.scroll_vertical == 0)
 			),
 		"%s summary overview restore" % case_id
@@ -430,6 +384,8 @@ func _check_filter_overflow(shell: Control, case_id: String) -> void:
 			return bar != null and scroll.size.x > 0.0 and special.size.x > 0.0,
 		"%s filter geometry ready" % case_id
 	)
+	scroll.scroll_horizontal = 0
+	await _wait_until(func() -> bool: return scroll.scroll_horizontal == 0 and (not previous.visible or previous.disabled), "%s filter start position" % case_id)
 	var bar := scroll.get_h_scroll_bar()
 	var max_scroll := maxi(0, int(ceil(bar.max_value - bar.page))) if bar != null else 0
 	if max_scroll == 0:

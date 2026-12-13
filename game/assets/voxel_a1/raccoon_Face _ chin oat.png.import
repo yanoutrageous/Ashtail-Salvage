@@ -1,0 +1,43 @@
+[remap]
+
+importer="texture"
+type="CompressedTexture2D"
+uid="uid://co42i5qo0un5x"
+path="res://.godot/imported/raccoon_Face _ chin oat.png-00fa5bf7f89c1f54dd6e5809d492a3cd.ctex"
+metadata={
+"vram_texture": false
+}
+generator_parameters={
+"md5": "f83930d97adc0fa10b065c17ed65cb4d"
+}
+
+[deps]
+
+source_file="res://assets/voxel_a1/raccoon_Face _ chin oat.png"
+dest_files=["res://.godot/imported/raccoon_Face _ chin oat.png-00fa5bf7f89c1f54dd6e5809d492a3cd.ctex"]
+
+[params]
+
+compress/mode=0
+compress/high_quality=false
+compress/lossy_quality=0.7
+compress/uastc_level=0
+compress/rdo_quality_loss=0.0
+compress/hdr_compression=1
+compress/normal_map=0
+compress/channel_pack=0
+mipmaps/generate=true
+mipmaps/limit=-1
+roughness/mode=0
+roughness/src_normal=""
+process/channel_remap/red=0
+process/channel_remap/green=1
+process/channel_remap/blue=2
+process/channel_remap/alpha=3
+process/fix_alpha_border=true
+process/premult_alpha=false
+process/normal_map_invert_y=false
+process/hdr_as_srgb=false
+process/hdr_clamp_exposure=false
+process/size_limit=0
+detect_3d/compress_to=1

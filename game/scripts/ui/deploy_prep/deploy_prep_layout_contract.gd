@@ -8,7 +8,7 @@ const NAV_LONG_TERM := Rect2(147, 40, 92, 39)
 const NAV_CHAIN_TOP := Rect2(178, 0, 24, 38)
 const NAV_CHAIN_MIDDLE := Rect2(50, 80, 24, 48)
 
-const CHARACTER_SHADOW := Rect2(64, 554, 146, 31)
+const CHARACTER_SHADOW := Rect2(72, 541, 131, 23)
 const CHARACTER := Rect2(12, 295, 250, 282)
 const APPEARANCE_BUTTON := Rect2(31, 588, 92, 37)
 const CHARACTER_BUTTON := Rect2(132, 588, 92, 37)
@@ -37,7 +37,7 @@ const DETAIL_ART_FRAME := Rect2(624, 158, 78, 96)
 const DETAIL_ART := Rect2(630, 164, 66, 84)
 const DETAIL_TITLE := Rect2(710, 158, 184, 44)
 const DETAIL_BADGE := Rect2(710, 204, 184, 50)
-const DETAIL_BODY_PANEL := Rect2(612, 274, 294, 252)
+const DETAIL_BODY_PANEL := Rect2(612, 274, 294, 246)
 const DETAIL_DESCRIPTION := Rect2(624, 286, 270, 66)
 const DETAIL_FACT_RECTS := [
 	Rect2(624, 356, 270, 34),
@@ -45,9 +45,9 @@ const DETAIL_FACT_RECTS := [
 	Rect2(624, 432, 270, 34),
 	Rect2(624, 470, 270, 50),
 ]
-const DETAIL_FEEDBACK := Rect2(612, 530, 294, 28)
-const DETAIL_PRIMARY_ACTION := Rect2(612, 566, 184, 40)
-const DETAIL_SECONDARY_ACTION := Rect2(804, 566, 102, 40)
+const DETAIL_FEEDBACK := Rect2(616, 524, 286, 50)
+const DETAIL_PRIMARY_ACTION := Rect2(612, 582, 184, 44)
+const DETAIL_SECONDARY_ACTION := Rect2(804, 582, 102, 44)
 const COLLAPSE_HANDLE := Rect2(546, 670, 156, 32)
 const COLLAPSED_OFFSET := Vector2(0, -706)
 
@@ -82,23 +82,23 @@ const MAP_DIFFICULTY_GAP := 8.0
 
 const SUMMARY_CHAIN_LEFT := Rect2(1014, 0, 24, 58)
 const SUMMARY_CHAIN_RIGHT := Rect2(1182, 0, 24, 58)
-const SUMMARY_BOARD := Rect2(984, 54, 252, 494)
+const SUMMARY_BOARD := Rect2(984, 220, 252, 328)
 const SUMMARY_TABS := Rect2(1002, 100, 216, 34)
-const SUMMARY_BODY := Rect2(998, 146, 224, 316)
+const SUMMARY_BODY := Rect2(998, 285, 224, 232)
 const SUMMARY_ROW_RECTS := [
 	Rect2(998, 146, 224, 72),
 	Rect2(998, 226, 224, 72),
 	Rect2(998, 306, 224, 72),
 	Rect2(998, 386, 224, 72),
 ]
-const SUMMARY_MESSAGE_PANEL := Rect2(998, 470, 224, 54)
-const SUMMARY_MESSAGE := Rect2(1008, 480, 204, 34)
+const SUMMARY_MESSAGE_PANEL := Rect2(998, 477, 224, 40)
+const SUMMARY_MESSAGE := Rect2(1006, 480, 208, 34)
 
 const PRIMARY_ACTION := Rect2(984, 574, 252, 72)
 const CANCEL_ACTION := Rect2(998, 662, 224, 44)
 
 const MODAL_BOARD := Rect2(380, 220, 520, 268)
-const MODAL_TITLE := Rect2(456, 258, 368, 42)
+const MODAL_TITLE := Rect2(456, 256, 368, 46)
 const MODAL_BODY := Rect2(456, 314, 368, 74)
 const MODAL_CONFIRM := Rect2(462, 410, 156, 48)
 const MODAL_CANCEL := Rect2(662, 410, 156, 48)
@@ -169,16 +169,23 @@ static func _measure_text(
 			mini(available_width, float(text.length()) * float(font_size)),
 			float(line_count * font_size)
 		)
+	# An empty string has no ink bounds, but the pixel font still reserves
+	# its full line height. Account for it before Control grows past its slot.
+	var line_height := ceilf(font.get_height(font_size))
 	if multiline or text.contains("\n"):
-		return font.get_multiline_string_size(
-			text,
-			alignment,
-			available_width,
-			font_size,
-			-1,
-			TextServer.BREAK_MANDATORY | TextServer.BREAK_WORD_BOUND | TextServer.BREAK_ADAPTIVE
-		)
-	return font.get_string_size(text, alignment, -1.0, font_size)
+		# Font.get_multiline_string_size reports ink height, but Label allocates
+		# the line height of the full pixel font and fallback stack per wrap.
+		var paragraph := TextParagraph.new()
+		paragraph.width = available_width
+		paragraph.alignment = alignment
+		paragraph.break_flags = TextServer.BREAK_MANDATORY | TextServer.BREAK_WORD_BOUND | TextServer.BREAK_ADAPTIVE
+		paragraph.add_string(text, font, font_size)
+		var block := paragraph.get_size()
+		block.y = maxf(block.y, line_height * maxi(1, paragraph.get_line_count()))
+		return block
+	var line := font.get_string_size(text, alignment, -1.0, font_size)
+	line.y = maxf(line.y, line_height)
+	return line
 
 
 static func map_difficulty_button_rect(index: int, option_count: int) -> Rect2:

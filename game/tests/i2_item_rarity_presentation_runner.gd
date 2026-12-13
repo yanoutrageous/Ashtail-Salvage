@@ -196,7 +196,10 @@ func _check_loot_result_consumer() -> void:
 	_check(edge != null and edge.color == descriptor.get("color"), "Loot result did not consume the shared T6 color")
 	_check(edge != null and edge.get_meta("rarity_border_token", &"") == descriptor.get("border_token"), "Loot result did not consume the shared T6 border token")
 	var card_style := card.get_theme_stylebox("panel") as StyleBoxTexture if card != null else null
-	_check(card_style != null and card_style.texture != null and card_style.texture.resource_path.ends_with("item_row_normal.png"), "Loot result still turns high rarity into a full selected border")
+	_check(card_style != null and card_style.texture != null and card_style.texture == preload("res://scripts/ui/run_surface/run_vector_skin.gd").RAIL, "Loot result still turns high rarity into a full selected border")
+	_check(not panel.summary_label.visible and not panel.source_label.visible, "Loot-only result shows empty currency or generic placement copy")
+	panel.show_result("搜索完成", {"black_coin_delta": 7}, "")
+	_check(panel.summary_label.text == "待结算黑币  +7", "Currency-only receipt must distinguish pending black coins")
 	panel.queue_free()
 	await _frames(2)
 

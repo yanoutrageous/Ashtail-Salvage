@@ -1,6 +1,10 @@
 shader_type spatial;
 render_mode diffuse_burley, specular_schlick_ggx;
 
+uniform bool authored_wall = false;
+uniform bool layered_altar_stone = false;
+uniform bool worn_altar_floor = false;
+
 varying vec3 block_point;
 varying vec3 block_normal;
 varying vec3 block_tint;
@@ -13,8 +17,8 @@ float grain(vec3 grid) {
 void vertex() {
 	block_point = VERTEX;
 	block_normal = NORMAL;
-	block_tint = COLOR.rgb;
-	block_finish = UV.x;
+	block_tint = authored_wall ? COLOR.rgb * 1.61 + vec3(0.023, 0.018, 0.026) : COLOR.rgb;
+	block_finish = (authored_wall || worn_altar_floor) ? 0.0 : UV.x;
 }
 
 void fragment() {
@@ -42,6 +46,20 @@ void fragment() {
 		ALBEDO = tone * mix(vec3(1.0), patina, 0.60);
 		ROUGHNESS = 0.91 - top * deposit * 0.18;
 		SPECULAR = 0.27;
+		if (layered_altar_stone) {
+			float band = grain(vec3(floor(point.x * 1.7), floor(point.y * 11.0), floor(point.z * 1.7)));
+			float cleft = smoothstep(0.81, 0.97, grain(floor(point * vec3(7.0, 12.0, 7.0))));
+			ALBEDO *= 0.91 + 0.19 * band - 0.11 * cleft;
+			EMISSION = ALBEDO * (0.084 + 0.031 * top);
+			ROUGHNESS = clamp(0.91 - top * deposit * 0.25 - cleft * 0.06, 0.62, 0.94);
+		}
+		if (worn_altar_floor) {
+			float slab = grain(floor(point * vec3(1.6, 1.0, 1.6)));
+			float damp = smoothstep(0.43, 0.87, slab * 0.77 + patch * 0.23);
+			ALBEDO = block_tint * (0.49 + 0.16 * strata + 0.08 * speckle - 0.12 * damp);
+			ROUGHNESS = mix(0.88, 0.44, damp);
+			SPECULAR = mix(0.25, 0.47, damp);
+		}
 	} else if (block_finish < 1.5 || (block_finish > 2.5 && block_finish < 3.5)) {
 		float oxidation = grain(floor(point * 5.4));
 		float scratched = smoothstep(0.82, 1.0, grain(floor(point * vec3(1.8, 32.0, 5.0))));

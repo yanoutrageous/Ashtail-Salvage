@@ -46,7 +46,7 @@ static func build(profile: Dictionary) -> Dictionary:
 		"pause": _centered_rect(
 			width,
 			height,
-			Vector2(clampf(width * 0.38, 440.0, 560.0), clampf(height * 0.56, 390.0, 500.0))
+			Vector2(clampf(width * 0.38, 440.0, 560.0), clampf(height * 0.56, 394.0, 474.0) + 90.0 * (float(profile.get("ui_scale_factor", 1.0)) - 1.0))
 		),
 		"settings": _centered_rect(
 			width,

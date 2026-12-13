@@ -38,15 +38,21 @@ static func route_combat_attack_resolution(
 		return
 	if not show_feedback.is_valid():
 		return
-	if int(event.get("blocked_count", 0)) > 0:
+	var reason := StringName(event.get("miss_reason", &"blocked" if int(event.get("blocked_count", 0)) > 0 else &""))
+	if reason == &"blocked":
 		show_feedback.call({
 			"ok": false,
 			"status": &"attack_occluded",
-			"message": "攻击被障碍挡住。",
+			"message": "被挡住了，绕开障碍。",
 		})
 		return
+	var message := "攻击未命中。"
+	if reason == &"range":
+		message = "距离太远，再靠近一点。"
+	elif reason == &"aim":
+		message = "打偏了，对准敌人再试。"
 	show_feedback.call({
 		"ok": false,
 		"status": &"attack_missed",
-		"message": "攻击未命中。",
+		"message": message,
 	})

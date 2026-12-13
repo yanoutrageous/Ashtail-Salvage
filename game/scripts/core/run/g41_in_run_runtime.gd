@@ -23,6 +23,10 @@ var encounter_ordinals: Dictionary = {}
 var recent_domain_events: Array[Dictionary] = []
 var paused: bool = false
 var field_weapons := FieldWeapons.initial_state()
+const PropDamage := preload("res://scripts/gameplay/combat/voxel_breakable_combat.gd")
+var _prop_encounter := ""
+var _prop_layout: Array[Dictionary] = []
+var _prop_health: Dictionary = {}
 var _attack_start_changed_supply := false
 var _flee_authorized: bool = false
 var flee_authorized: bool:
@@ -53,6 +57,8 @@ func import_transaction_state(state: Dictionary) -> void:
 	recent_domain_events.assign(state.get("recent_domain_events", []).duplicate(true))
 	paused = bool(state.get("paused", false))
 	field_weapons = state.get("field_weapons", FieldWeapons.initial_state()).duplicate(true)
+	# Older checkpoints predate newer arsenal entries. Preserve every saved round.
+	field_weapons.magazines.merge(FieldWeapons.initial_state().magazines)
 	# Context already contains the saved statuses; installation is not a retreat.
 	_flee_authorized = bool(state.get("flee_authorized", false))
 	if state.get("simulation") == null:
@@ -61,6 +67,7 @@ func import_transaction_state(state: Dictionary) -> void:
 		if simulation == null:
 			simulation = CombatSimulationScript.new() as G41CombatSimulation
 		simulation.import_transaction_state(state["simulation"])
+		_prop_encounter = ""
 	_bind_hit_resolver()
 
 
@@ -172,6 +179,7 @@ func _commit_fixed_step(stepping: G41CombatSimulation) -> Dictionary:
 		return {"ok": false, "reason": "combat_runtime_unavailable"}
 	if runtime_controller.has_pending_combat_save():
 		return {"ok": false, "status": &"checkpoint_pending"}
+	_sync_furniture(stepping)
 	var next_tick := stepping.tick_index + 1
 	var payload := {
 		"encounter_id": stepping.encounter_id,
@@ -190,6 +198,22 @@ func _commit_fixed_step(stepping: G41CombatSimulation) -> Dictionary:
 	return runtime_controller.execute_atomic_operation(
 		&"combat_fixed_step", payload, Callable(self, "_run_fixed_step").bind(stepping, payload), action_id
 	)
+
+
+func _sync_furniture(stepping: G41CombatSimulation) -> void:
+	var health := PropDamage.room_health(context)
+	var fresh := _prop_encounter != stepping.encounter_id
+	if not fresh and health == _prop_health:
+		return
+	if fresh:
+		_prop_encounter = stepping.encounter_id
+		var kind := EventService.get_event_type(context, context.get_current_pos()) if context.current_room_type == &"Event" else &""
+		if context.mode == &"tutorial":
+			_prop_layout.clear()
+		else:
+			_prop_layout = PropDamage.Layout.for_room(context.current_room_type, kind)
+	_prop_health = health.duplicate()
+	stepping.set_furniture_bounds(PropDamage.intact_bounds(_prop_layout, health))
 
 
 func _advance_transient_step(stepping: G41CombatSimulation) -> Dictionary:
@@ -316,8 +340,14 @@ func _context_shield() -> int:
 	return 0 if value == null else int(value)
 
 
+func _weapon_unlocks() -> Array:
+	if runtime_controller == null or runtime_controller.meta_progress_adapter == null:
+		return []
+	return runtime_controller.meta_progress_adapter.data.get("unlocked_weapon_ids", [])
+
+
 func equip_field_weapon(weapon: StringName) -> Dictionary:
-	if weapon not in [FieldWeapons.AXE, FieldWeapons.RIFLE, FieldWeapons.SCATTER] or _weapon_busy():
+	if not FieldWeapons.available_to(weapon, _weapon_unlocks()) or _weapon_busy():
 		return {"ok": false, "message": "当前无法切换武器。"}
 	if weapon == field_weapons["selected"]:
 		return {"ok": true, "message": "当前 · " + ("战斧" if weapon == FieldWeapons.AXE else _ammo_label(weapon))}
@@ -337,7 +367,9 @@ func reload_field_weapon() -> Dictionary:
 	var remaining := int(field_weapons["magazines"][key])
 	var count := mini(int(profile["magazine"]) - remaining, int(field_weapons["reserve"]))
 	if count <= 0:
-		return {"ok": false, "message": "弹匣已满或备用弹不足。"}
+		if remaining >= int(profile["magazine"]):
+			return {"ok": false, "message": "弹匣已满。"}
+		return {"ok": false, "message": "备弹已用完，按 1 切换战斧。"}
 	var multiplier := float(FieldWeapons.passive(weapon).get("reload_multiplier", 1.0)) if remaining > 0 else 1.0
 	return runtime_controller.execute_atomic_operation(&"field_weapon_reload", {"weapon": weapon}, func() -> Dictionary:
 		field_weapons["magazines"][key] += count
@@ -450,9 +482,18 @@ func _weapon_shot_rejection(weapon: StringName, use_skill: bool) -> Dictionary:
 		return _weapon_rejection(&"weapon_attack_busy", "当前武器正在恢复。")
 	var ammo_cost := int(ability.get("ammo_cost", 1))
 	if weapon != FieldWeapons.AXE and _magazine_rounds(weapon) < ammo_cost:
-		var message := "武器技能需要 %d 发弹药，按 R 装填。" % ammo_cost if use_skill else "弹匣已空，按 R 装填。"
-		return _weapon_rejection(&"magazine_empty", message)
+		return _empty_magazine(weapon, ammo_cost)
 	return {}
+
+
+func _empty_magazine(weapon: StringName, cost: int) -> Dictionary:
+	var available := _magazine_rounds(weapon) + int(field_weapons["reserve"])
+	var message := "技能需要 %d 发，按 R 装填。" % cost if cost > 1 else "弹匣已空，按 R 装填。"
+	if available == 0:
+		message = "弹药已用完，按 1 切换战斧。"
+	elif available < cost:
+		message = "技能需要 %d 发，目前仅剩 %d 发。" % [cost, available]
+	return _weapon_rejection(&"magazine_empty", message)
 
 
 func _weapon_rejection(reason: StringName, message: String) -> Dictionary:
@@ -486,7 +527,7 @@ func request_attack(requested_facing: Vector2 = Vector2.ZERO) -> Dictionary:
 	if float(field_weapons["reload"]) > 0.0:
 		return {"ok": false, "status": &"attack_blocked", "reason": &"weapon_reloading", "message": "正在装填。"}
 	if selected != FieldWeapons.AXE and int(field_weapons["magazines"][String(selected)]) <= 0:
-		return {"ok": false, "status": &"attack_blocked", "reason": &"magazine_empty", "message": "弹匣已空，按 R 装填。"}
+		return _empty_magazine(selected, 1)
 	var player_state := StringName(simulation.player.get("state", &"idle"))
 	var cooldown_before := float(simulation.player.get("attack_cooldown", 0.0))
 	var immediate := player_state in [&"idle", &"move"] and cooldown_before <= simulation.EPSILON
@@ -586,6 +627,8 @@ func build_read_only_snapshot() -> Dictionary:
 			input["ready"] = false
 			input["buffer_window_open"] = false
 	combat["field_weapons"] = field_weapons.duplicate(true)
+	if FieldWeapons.PROFILES.size() > 2:
+		combat["unlocked_weapon_ids"] = _weapon_unlocks().duplicate()
 	combat["field_weapon_busy"] = _weapon_busy()
 	combat["field_skill"] = _field_skill_snapshot(selected)
 	return combat
@@ -622,8 +665,14 @@ func _start_current_encounter(player_local_pos: Vector2) -> void:
 		room_pos,
 		context.current_adjacent_mines
 	)
-	if bool(identity.get("tutorial_enemy", false)):
-		monster_types = [StringName(identity["monster_type"])]
+	var beginner_slot := int(context.run_stats.get("monsters_defeated", 0))
+	var beginner_run := context.mode == &"tutorial" or context.protocol_difficulty == 5
+	if beginner_run and context.current_room_type == &"Monster" and beginner_slot >= 0 and beginner_slot < MonsterCatalogScript.BEGINNER_ORDER.size():
+		monster_types = [MonsterCatalogScript.BEGINNER_ORDER[beginner_slot]]
+	elif context.mode != &"tutorial":
+		var ranked_type := MonsterCatalogScript.FieldRanks.pick(context.seed_value, room_pos, int(identity.get("enemy_power", 0)))
+		if ranked_type != &"":
+			monster_types = [ranked_type]
 	if _cage_active():
 		var cage := EventService.cage_state(context, room_pos)
 		monster_types = [StringName(cage.get("monster_type", &"slime"))]
@@ -638,7 +687,7 @@ func _start_current_encounter(player_local_pos: Vector2) -> void:
 		String(identity.get("enemy_name", "异常体"))
 	)
 	mother_profile.merge(identity, true)
-	if String(monster_types[0]).begins_with("z1_monster_") and not bool(identity.get("tutorial_enemy", false)):
+	if MonsterCatalogScript.definition(monster_types[0]).has("display_name"):
 		mother_profile["enemy_name"] = String(MonsterCatalogScript.definition(monster_types[0]).get("display_name", "异常体"))
 	context.enemy_state = mother_profile.duplicate(true)
 	var event_type := EventService.get_event_type(context, room_pos) if context.current_room_type == &"Event" else &""
@@ -655,7 +704,8 @@ func _start_current_encounter(player_local_pos: Vector2) -> void:
 		"z2_talents": Z2Talents.from_context(context),
 		"monster_types": monster_types,
 		"enemy_profiles": [mother_profile],
-		"arena_obstacles": G41WorldObjectProjection.room_solid_rects(context.current_room_type, event_type, Z1EventCatalog.number(event_type) > 0),
+		"arrival_room": context.current_room_type,
+		"arena_obstacles": G41WorldObjectProjection.room_solid_rects(context.current_room_type, event_type),
 	})
 	_bind_hit_resolver()
 	simulation.set_paused(paused)
@@ -667,11 +717,11 @@ func _encounter_types(
 	room_pos: Vector2i = Vector2i.ZERO,
 	adjacent_mines: int = 0
 ) -> Array[StringName]:
-	var difficulty := RunBalanceCatalog.map_difficulty(context) if context != null and RunEffectApplier.is_z2_run(context) else &""
-	return [MonsterCatalogScript.pick_type_for_cell(run_seed, room_pos, adjacent_mines, context == null or context.mode != &"tutorial", difficulty)]
+	return [MonsterCatalogScript.pick_type_for_cell(run_seed, room_pos, adjacent_mines, context == null or context.mode != &"tutorial")]
 
 
 func _consume_domain_events(events: Array[Dictionary]) -> Dictionary:
+	var defeated_id := ""
 	var encounter := simulation.encounter_id if simulation != null else ""
 	for event in events:
 		var event_copy := event.duplicate(true)
@@ -691,8 +741,10 @@ func _consume_domain_events(events: Array[Dictionary]) -> Dictionary:
 					if _magazine_rounds(weapon) < ammo_cost:
 						return {"ok": false, "reason": &"field_weapon_ammo_underflow"}
 					_settle_weapon_shot(weapon, use_skill)
+			&"enemy_defeated":
+				defeated_id = String(event.get("enemy_id", ""))
 			&"combat_cleared":
-				result = _commit_combat_cleared(event)
+				result = _commit_combat_cleared(event, defeated_id)
 			&"player_defeated":
 				result = _commit_player_defeated(event)
 		if not bool(result.get("ok", false)):
@@ -700,7 +752,7 @@ func _consume_domain_events(events: Array[Dictionary]) -> Dictionary:
 	return {"ok": true}
 
 
-func _commit_combat_cleared(event: Dictionary) -> Dictionary:
+func _commit_combat_cleared(event: Dictionary, defeated_id: String) -> Dictionary:
 	var completed_simulation := simulation
 	if command_bus == null or completed_simulation == null:
 		return {"ok": false, "reason": "combat_runtime_unavailable"}
@@ -714,6 +766,7 @@ func _commit_combat_cleared(event: Dictionary) -> Dictionary:
 		"combat_tick": int(event.get("tick", completed_simulation.tick_index)),
 		"combat_seed": completed_simulation.encounter_seed,
 		"combat_snapshot": completed_simulation.build_snapshot(),
+		"defeated_id": defeated_id,
 	})
 	if bool(result.get("ok", false)):
 		# Resolving the room synchronously refreshes the run context and may clear

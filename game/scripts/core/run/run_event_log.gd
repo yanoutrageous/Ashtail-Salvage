@@ -34,11 +34,36 @@ func record_event(event_type: StringName, command_id: String = "", actor_id: Str
 		"command_id": command_id,
 		"actor_id": actor_id,
 		"source": source,
-		"payload": payload.duplicate(true),
+		"payload": _journal_payload(event_type, payload),
 		"sequence": sequence,
 	}
 	events.append(event)
 	return event.duplicate(true)
+
+
+# Journal committed facts. A rule response also carries the full preview,
+# executable effects and their results. Those stay on the live response.
+# In particular a settlement contains this same journal in terminal_facts.
+func _journal_payload(event_type: StringName, payload: Dictionary) -> Dictionary:
+	var field := ""
+	if event_type in [EVENT_ROOM_SEARCHED, EVENT_COMBAT_RESOLVED]:
+		field = "reward"
+	elif event_type == EVENT_SETTLEMENT_COMPLETED:
+		field = "settlement"
+	if field.is_empty() or not payload.get(field) is Dictionary:
+		return payload.duplicate(true)
+	var facts: Dictionary = payload[field].duplicate()
+	for key in ["RulePreviewSummary", "ContentDeliveryPreview", "EffectResultPreview",
+		"ModifierStackPreview", "effects", "produced_effects", "effect_results"]:
+		facts.erase(key)
+	if field == "settlement":
+		# The authoritative manifests and atomically committed ledger remain
+		# in the settlement. Do not insert four copies of the same item list.
+		for key in ["terminal_facts", "settlement_pool", "warehouse_lite", "extracted_items", "salvaged_items"]:
+			facts.erase(key)
+	var entry := payload.duplicate()
+	entry[field] = facts
+	return entry.duplicate(true)
 
 
 func get_events_since(start_index: int) -> Array[Dictionary]:

@@ -15,11 +15,10 @@ const MECHANISM_VARIANT_POOL := [
 	{"variant": "electric", "legacy_event_id": "z1_event_e06", "legacy_slot": 5, "roll_weight": 1},
 	{"variant": "mechanical", "legacy_event_id": "trap", "legacy_slot": 28, "roll_weight": 1},
 ]
-const EARLY_DISCOVERY_RUNS := 5
-const EVENT_LEVELS := {"information": 0, "first_aid": 0, "relief": 0, "recycle": 0,
-	"demine": 6, "shop": 7, "clock_in": 8, "coil": 9, "compress": 9, "mechanism": 11,
-	"expand": 13, "trader": 13, "consign": 13, "recon": 14, "shortcut": 14,
-	"altar": 16, "rps": 17, "savings": 18, "pawn": 18, "seal": 21, "cage": 22, "dice": 26}
+const EVENT_LEVELS := {"information": 1, "relief": 1, "first_aid": 1, "altar": 1,
+	"shop": 2, "recycle": 2, "demine": 3, "clock_in": 3, "mechanism": 4, "coil": 4,
+	"compress": 5, "rps": 5, "shortcut": 6, "consign": 8, "trader": 10, "expand": 12,
+	"savings": 15, "recon": 18, "cage": 21, "seal": 22, "pawn": 23, "dice": 26}
 const EVENT_WEIGHT_TOTAL := 29.0
 const ECONOMY := ["shop", "savings", "seal", "relief", "first_aid", "consign", "expand", "compress", "trader", "pawn"]
 const INFORMATION := ["information", "shortcut", "demine", "recon"]
@@ -33,8 +32,8 @@ const ALIASES := {
 	"z1_event_e15": "pawn", "z1_event_e16": "shortcut", "z1_event_e18": "coil", "z1_event_e19": "demine",
 	"z1_event_e20": "clock_in", "z1_event_e21": "recon", "z1_event_e22": "rps", "z1_event_e24": "cage", "z1_event_e25": "shop",
 }
-const TITLES := {"shop": "商店", "savings": "储蓄", "seal": "封条柜", "relief": "减压", "first_aid": "急救柜", "consign": "托运", "expand": "扩容", "compress": "压缩", "trader": "旅商", "pawn": "预支", "information": "情报", "shortcut": "捷径", "demine": "排雷", "recon": "侦察", "mechanism": "机关", "recycle": "回收", "coil": "拾料线圈", "clock_in": "打卡", "rps": "博弈", "cage": "围笼", "dice": "骰局", "altar": "祭坛"}
-const ACTION_TITLES := {"challenge": "接受围笼挑战", "prepare": "查看服务", "leave": "返回探索", "buy": "购买", "refresh": "刷新三格货架", "deposit": "存入黑币", "withdraw": "取回本息", "use": "使用抢救封条", "flat": "简单休息", "ten_percent": "泡脚", "thirty_percent": "按摩", "consign": "托运", "expand": "扩充战利品背包", "compress": "压缩两件一档藏品", "sell": "出售", "pawn": "抵押预支", "mine_count": "查看5×5雷数", "mine_locations": "查看3×3雷位", "chest_locations": "查看5×5宝箱", "exit_direction": "询问最近出口方向", "preview_target": "查看捷径出口", "travel": "通过捷径", "detonate": "远程起爆", "recon_3": "侦察3×3", "recon_5": "侦察5×5", "recon_7": "侦察7×7", "assist": "交付辅助材料", "attempt": "尝试处理机关", "take": "带走材料", "deliver": "交付材料", "calibrate": "校准线圈", "register": "登记开工", "claim": "签退领款", "rock": "石头", "paper": "布", "scissors": "剪刀", "roll": "掷骰", "offer": "献祭"}
+const TITLES := {"shop": "补给商店", "savings": "储蓄兑付", "seal": "封条柜", "relief": "减压", "first_aid": "急救柜", "consign": "托运", "expand": "扩容", "compress": "压缩", "trader": "旅商", "pawn": "预支", "information": "线报", "shortcut": "捷径", "demine": "排雷", "recon": "侦察", "mechanism": "机关", "recycle": "回收", "coil": "拾料线圈", "clock_in": "打卡", "rps": "博弈", "cage": "围笼", "dice": "骰局", "altar": "祭坛"}
+const ACTION_TITLES := {"prepare": "查看服务", "leave": "返回探索", "buy": "购买", "refresh": "刷新三格货架", "deposit": "存入黑币", "withdraw": "取回本息", "use": "使用抢救封条", "flat": "简单休息", "ten_percent": "泡脚", "thirty_percent": "按摩", "consign": "托运", "expand": "扩充战利品背包", "compress": "压缩两件一档藏品", "sell": "出售", "pawn": "抵押预支", "mine_count": "查看5×5雷数", "mine_locations": "查看3×3雷位", "chest_locations": "查看5×5宝箱", "exit_direction": "询问最近出口方向", "preview_target": "查看捷径出口", "travel": "通过捷径", "detonate": "远程起爆", "recon_3": "侦察3×3", "recon_5": "侦察5×5", "recon_7": "侦察7×7", "assist": "交付辅助材料", "attempt": "尝试处理机关", "take": "带走材料", "deliver": "交付材料", "calibrate": "校准线圈", "register": "登记开工", "claim": "签退领款", "rock": "石头", "paper": "布", "scissors": "剪刀", "roll": "掷骰", "offer": "献祭"}
 
 # This is the production routing/consumer boundary. It never starts a transaction
 # or saves; all entry, choose and continuation hooks run in the existing candidate.
@@ -46,78 +45,16 @@ static func event_ids() -> Array:
 # User authorized inheritance on 2026-11-16. Collapse aliases BEFORE assigning
 # equal shares to the approved D02 level-filtered22; information has one share.
 # Preserve the former total29, not the superseded four-event30/25/25/20 split.
-static func event_pool(frozen: Dictionary, include_savings: bool = true) -> Array:
+static func event_pool(frozen: Dictionary) -> Array:
 	var qualified: Array[String] = []
 	var level := int(frozen.get("profile_level", 0))
 	for event: String in event_ids():
-		if level >= int(EVENT_LEVELS[event]) and (event != "savings" or include_savings):
+		if level >= int(EVENT_LEVELS[event]):
 			qualified.append(event)
 	var result: Array[Dictionary] = []
 	for event: String in qualified:
 		result.append({"event_type": event, "min_level": int(EVENT_LEVELS[event]),
 			"roll_weight": EVENT_WEIGHT_TOTAL / qualified.size(), "probability": 1.0 / qualified.size()})
-	return result
-
-
-# Reserve only exceptional placements. Other rooms keep the original
-# position-seeded draw at entry; the checkpoint owns all reserved identities.
-static func place_special_events(context: RunContext) -> void:
-	var frozen: Dictionary = context.profile_fields.get("content_eligibility", {})
-	var level := int(frozen.get("profile_level", 0))
-	var ordinal := int(context.profile_fields.get("early_discovery_run", 0))
-	var seen: Array = context.profile_fields.get("visited_event_types", []).duplicate()
-	var offered: Array = context.profile_fields.get("earlier_offers", [])
-	var this_run: Array[String] = []
-	var rotation := ["information", "first_aid", "relief", "recycle"]
-	var preferred: Array[String] = []
-	for event: String in EVENT_LEVELS:
-		if EVENT_LEVELS[event] > 0 and EVENT_LEVELS[event] <= level and event != "savings":
-			preferred.push_front(event)
-	for index in rotation.size():
-		preferred.append(rotation[posmod(ordinal - 1 + index, rotation.size())])
-	for pos: Vector2i in context.truth_map.map_profile.get("early_event_positions", []):
-		if not this_run.is_empty():
-			preferred = preferred.filter(func(event: String) -> bool: return event in ["information", "recycle"])
-		var fresh := preferred.filter(func(event: String) -> bool: return not offered.has(event))
-		var candidates := fresh if not fresh.is_empty() else preferred
-		var selected: String = candidates[0]
-		for event: String in candidates:
-			if not seen.has(event):
-				selected = event
-				break
-		this_run.append(selected)
-		context.z1_event_rooms[context.cell_key(pos)] = {"event_type": selected}
-		seen.append(selected)
-		preferred.erase(selected)
-	if not this_run.is_empty():
-		context.run_start_config["early_offered_events"] = this_run
-	if level < EVENT_LEVELS.savings or mini(context.width, context.height) < 10:
-		return
-	var reachable := _reachable_event_rooms(context)
-	# Draw at the map level. A bank consumes two reachable slots, so each
-	# available pair contributes one ticket; at most one bank is placed.
-	var pair_index := posmod(context.seed_value, event_pool(frozen).size())
-	var first_slot := pair_index * 2
-	if first_slot + 1 < reachable.size():
-		for pos: Vector2i in [reachable[first_slot], reachable[first_slot + 1]]:
-			context.z1_event_rooms[context.cell_key(pos)] = {"event_type": "savings"}
-
-
-static func _reachable_event_rooms(context: RunContext) -> Array[Vector2i]:
-	var queue: Array[Vector2i] = [context.truth_map.spawn_pos]
-	var seen := {context.truth_map.spawn_pos: true}
-	var result: Array[Vector2i] = []
-	var index := 0
-	while index < queue.size():
-		var pos := queue[index]
-		index += 1
-		if context.truth_map.get_room_type(pos) == &"Event" and not context.z1_event_rooms.has(context.cell_key(pos)):
-			result.append(pos)
-		for direction: Vector2i in [Vector2i.DOWN, Vector2i.RIGHT, Vector2i.UP, Vector2i.LEFT]:
-			var next := pos + direction
-			if context.truth_map.is_inside(next) and not seen.has(next) and not context.truth_map.is_mine(next):
-				queue.append(next)
-				seen[next] = true
 	return result
 
 
@@ -137,17 +74,10 @@ static func select_event(context: RunContext, pos: Vector2i) -> Dictionary:
 			context.z1_event_rooms[key] = room
 		return {"ok": true, "event_type": existing, "canonical_event_type": canonical(existing),
 			"pool_id": str(room.get("z2_event_selection", {}).get("pool_id", "inherited_saved_event")), "already_selected": true}
-	if context.mode == &"tutorial":
-		var fixed: String = TutorialMapCatalog.EVENT_ROOMS.get(pos, "")
-		if fixed.is_empty():
-			return _fail("unknown_teaching_event")
-		room["event_type"] = fixed
-		context.z1_event_rooms[key] = room
-		return {"ok": true, "event_type": fixed, "canonical_event_type": fixed}
 	var profile: Dictionary = context.run_start_config.get("profile_fields", {})
 	if not profile.get("content_eligibility") is Dictionary:
 		return _fail("missing_frozen_eligibility")
-	var pool := event_pool(profile.content_eligibility, false)
+	var pool := event_pool(profile.content_eligibility)
 	if pool.is_empty():
 		return _fail("empty_eligible_event_pool")
 	var rng := RandomNumberGenerator.new()
@@ -231,8 +161,7 @@ static func canonical(event_id: String) -> String:
 	return str(ALIASES.get(event_id, event_id))
 
 static func applies_to(context: RunContext) -> bool:
-	# Older tutorial checkpoints retain their original map and event rules.
-	if context == null or (context.mode == &"tutorial" and not context.profile_fields.get("tutorial_chest_learning", false)):
+	if context == null:
 		return false
 	var profile: Dictionary = context.run_start_config.get("profile_fields", context.profile_fields)
 	return str(profile.get("ruleset_id", "")) == "z2" and int(profile.get("z2_progression_version", 0)) == 1
@@ -292,11 +221,7 @@ static func public_state(context: RunContext, pos: Vector2i, event_id: String) -
 		state["variant_selection"] = binding.duplicate(true)
 		if not state.has("variant") and binding.has("variant"):
 			state["variant"] = str(binding.variant)
-	var voluntary_cage := event == "cage" and bool(context.profile_fields.get("cage_requires_acceptance", false))
-	var challenge_available: bool = voluntary_cage and not state.has("combat_request") and not state.get("completed", false)
-	if voluntary_cage:
-		state["challenge_available"] = challenge_available
-	var prepared := challenge_available or bool(state.get("prepared", false))
+	var prepared := bool(state.get("prepared", false))
 	state["requires_prepare"] = bool(state.get("requires_prepare", not prepared and not state.get("completed", false)))
 	if event == "altar" and not state.get("completed", false) and int(state.get("tier", 0)) != mini(5, int(state.get("global_tier", 0)) + 1):
 		state["requires_prepare"] = true
@@ -306,7 +231,6 @@ static func public_state(context: RunContext, pos: Vector2i, event_id: String) -
 	if owner == "process":
 		raw_options = _process_options(context, pos, event, state)
 	var options: Array[Dictionary] = []
-	var labels: Dictionary = Dialogue.OPTION_LABELS.get(event, {})
 	var edit_principal: bool = event == "savings" and not state.get("completed", false) and context.z1_event_flags.get("z2_economy", {}).get("savings_pending", {}).is_empty()
 	if (bool(state.requires_prepare) or edit_principal) and event != "cage":
 		var prepare := _ui_option("prepare", 0, {}, true, "", "输入本金后，更新存款保底与异房取款报价。" if edit_principal else "确认当前报价与服务内容。")
@@ -334,20 +258,9 @@ static func public_state(context: RunContext, pos: Vector2i, event_id: String) -
 		var item: Dictionary = raw.get("reward", {}).get("item", {})
 		if item.is_empty() and payload.has("instance_id"):
 			item = context.asset_ledger.item_instances.get(str(payload.instance_id), {})
-		if item.is_empty() and event == "recycle" and not state.get("rewards", []).is_empty():
-			item = state.rewards[0]
-		var label_id := id
-		if event == "recycle" and id == "deliver" and payload.has("instance_id"):
-			label_id = "deliver_inventory"
-		elif id == "roll" and not state.get("rounds", []).is_empty():
-			label_id = "roll_again"
-		var title := str(labels.get(label_id, option.player_title))
-		if title.contains("【物品】"):
-			title = title.replace("【物品】", _item_name(item))
-		if title.contains("【方向】") and payload.get("target_pos") is Vector2i:
-			title = title.replace("【方向】", Information.direction_label(pos, payload.target_pos))
-		option.player_title = title
-		option.label = title
+		if not item.is_empty() and id in ["buy", "sell", "consign", "pawn", "assist", "deliver"]:
+			option.player_title += " " + str(item.get("display_name", item.get("item_id", "")))
+			option.label = option.player_title
 		if id == "assist":
 			option.player_cost = {"kind": &"item", "amount": 1, "display_text": "消耗1件" + _item_name(item)}
 		elif id == "compress":
@@ -355,16 +268,10 @@ static func public_state(context: RunContext, pos: Vector2i, event_id: String) -
 		elif id == "withdraw" and int(raw.get("reward", {}).get("revoke_safe", 0)) > 0:
 			option.player_cost = {"kind": &"gold_coin", "amount": int(raw.reward.revoke_safe), "display_text": "撤销%d安全金币保底" % int(raw.reward.revoke_safe)}
 		options.append(option)
-	if challenge_available:
-		options.append(_ui_option("challenge", 0, {"revision": int(state.revision)}, true, "", "接战后封门，胜利时获得挑战战力奖励。"))
-	if event != "cage" or challenge_available or bool(state.get("completed", false)):
-		var leave := _ui_option("leave")
-		var leave_key := "leave_after_roll" if event == "dice" and not state.get("rounds", []).is_empty() else "leave"
-		leave.player_title = str(labels.get(leave_key, leave.player_title))
-		leave.label = leave.player_title
-		options.append(leave)
+	if event != "cage" or bool(state.get("completed", false)):
+		options.append(_ui_option("leave", 0, {}, true))
 	state["options"] = options
-	state["input_fields"] = ["amount"] if event == "savings" else (["instance_ids"] if event == "compress" else [])
+	state["input_fields"] = ["amount"] if edit_principal else (["instance_ids"] if event == "compress" else [])
 	var room: Dictionary = context.z1_event_rooms.get(context.cell_key(pos), {})
 	if room.has("z2_event_last_result"):
 		state["last_result"] = room.z2_event_last_result.duplicate(true)
@@ -399,7 +306,7 @@ static func choose(context: RunContext, pos: Vector2i, event_id: String, option_
 	if canonical(str(stored_event_type(context, pos))) != event:
 		return _fail("event_binding_conflict")
 	if option_id == "leave":
-		if event == "cage" and bool(cage_state(context, pos).get("active", false)):
+		if event == "cage" and not bool(public_state(context, pos, event).get("completed", false)):
 			return _fail("cage_combat_locked")
 		return {"ok": true, "event_type": event, "completed": false, "stage_completed": false, "stage_facts": [], "facts": {}, "message": "已返回探索。"}
 	hooks = _dependencies(context, hooks)
@@ -416,13 +323,7 @@ static func choose(context: RunContext, pos: Vector2i, event_id: String, option_
 					return bound
 				context.z1_event_rooms[context.cell_key(pos)] = room
 				rules["mechanism_variant"] = str(bound.variant)
-			if event == "cage" and option_id == "challenge":
-				var state := public_state(context, pos, event)
-				if not state.get("challenge_available", false) or payload.get("revision") != state.get("revision"):
-					return _fail("stale_revision")
-				raw = Process.on_room_entered(context, pos, event, rules)
-			else:
-				raw = Process.choose(context, pos, event, option_id, payload, rules)
+			raw = Process.choose(context, pos, event, option_id, payload, rules)
 			if raw.get("ok", false) and option_id == "prepare":
 				var room: Dictionary = context.z1_event_rooms[context.cell_key(pos)]
 				room["z2_event_rules_view"] = {"material_tags": rules.get("material_tags", {}).duplicate(true),
@@ -435,8 +336,7 @@ static func on_room_entered(context: RunContext, pos: Vector2i, event_id: String
 		return _fail("wrong_ruleset")
 	var event := canonical(event_id)
 	hooks = _dependencies(context, hooks)
-	var entry_event := "" if event == "cage" and context.profile_fields.get("cage_requires_acceptance", false) else event
-	var raw := Process.on_room_entered(context, pos, entry_event, hooks.get("process_rules", {}))
+	var raw := Process.on_room_entered(context, pos, event, hooks.get("process_rules", {}))
 	var result := _finish(context, pos, event, "room_entered", raw, hooks, raw.has("combat_request"), false)
 	if result.get("ok", false) and event_ids().has(event):
 		var room_key := context.cell_key(pos)
@@ -586,10 +486,7 @@ static func _finish(context: RunContext, pos: Vector2i, event: String, option: S
 		message = str(result.response_lines[0].get("text", "")) if not result.response_lines.is_empty() else str(dialogue_state.get("player_summary", ""))
 		result["message"] = message
 	elif actual_action and not duplicate:
-		var lines := Dialogue.response(event, option, facts, dialogue_state)
-		result.response_lines.append_array(lines)
-		if event == "shortcut" and option == "travel" and not lines.is_empty():
-			result["player_result_text"] = "%s %s" % [message, str(lines[0].text)]
+		result.response_lines.append_array(Dialogue.response(event, option, facts, dialogue_state))
 	if actual_action and not duplicate:
 		var room: Dictionary = context.z1_event_rooms.get(room_key, {}).duplicate(true)
 		room["z2_event_last_result"] = {"event_type": event, "option_id": option, "stage_facts": stage_facts.duplicate(true),
@@ -706,8 +603,8 @@ static func _summary(context: RunContext, event: String, state: Dictionary) -> S
 		"coil": "校准后等待下一次完整普通房搜索，额外领取1件来自该搜索渠道的物品；实际交付时才完成阶段。",
 		"clock_in": "付费登记，实际进入3间登记时尚未到访的新房后，回到任一打卡处领款；原登记房也可领款。",
 		"rps": "石头、布、剪刀先得两胜者结束。平局继续；胜局领取本房已确定的奖金，败局不领取奖金。",
-		"cage": "接受围笼挑战后开始战斗，封门期间不能撤退。胜利后增加对手基础战力的两倍。",
-		"dice": "每把押20黑币，每房最多3把。1至4点净亏20，5点净赚20，6点净赚60。",
+		"cage": "进入围笼即开始强制战斗，封门期间不能撤退。胜利提升战力；按真实战果结清，不领取普通清场奖励。",
+		"dice": "每押20黑币，每房最多3押。1至4点返还0，5点返还40，6点返还80黑币；后两押使用后续权重。",
 		"altar": "按全局祭坛阶段支付生命，领取本阶段黑币及已生成物品。生命支付后必须至少保留1点；辅助材料可降低本次生命费用。",
 	}
 	var text := str(descriptions.get(event, ""))
@@ -718,7 +615,7 @@ static func _summary(context: RunContext, event: String, state: Dictionary) -> S
 	elif event == "clock_in" and not state.get("contract", {}).is_empty():
 		text += " 当前已进入%d间新房。" % state.contract.get("new_rooms", {}).size()
 	elif event == "mechanism" and state.has("threshold"):
-		text += " 当前战力%d，要求至少%s。" % [context.power, str(state.threshold)]
+		text += " 当前战力%d，要求至少%s。" % [context.power, ceili(float(state.threshold))]
 	elif event == "altar" and state.has("tier"):
 		text += " 当前报价为第%d阶段。" % int(state.tier)
 	elif event == "cage" and state.has("combat_request"):
@@ -742,7 +639,11 @@ static func _option_effect(context: RunContext, pos: Vector2i, event: String, ac
 			return "获得1件%s；满包时放在本房地面。" % _item_name(item) if action == "buy" else "重新生成3件商品；本房下次刷新费用继续增加。"
 		"savings":
 			if action == "deposit":
+				if int(params.get("amount", 0)) <= 0:
+					return "先更新报价，确认本次保底和取款金额。"
 				return "存款生效后获得%d安全金币保底；异房可取回%d黑币本息。" % [int(reward.get("safe_guarantee", 0)), int(reward.get("withdrawal", 0))]
+			if int(reward.get("black", 0)) == 0:
+				return "存入后，前往另一间储蓄房取回本息。"
 			return "取回%d黑币本息，同时撤销%d安全金币保底。" % [int(reward.get("black", 0)), int(reward.get("revoke_safe", 0))]
 		"seal": return "抢救容量增加%d；选中最重普通藏品的结算重量减少%d，最低%d。本局限一次。" % [int(reward.get("salvage_capacity", 0)), int(reward.get("weight_reduction", 0)), int(reward.get("min_weight", 1))]
 		"relief": return "降低%d压力（当前报价）。" % int(reward.get("pressure_reduction", 0))
@@ -760,8 +661,8 @@ static func _option_effect(context: RunContext, pos: Vector2i, event: String, ac
 		"mechanism":
 			var electric := str(state.get("variant", "")) == "electric"
 			if action == "assist":
-				return "消耗该材料，免除本次电流伤害并领取6黑币及本房物品。" if electric else "消耗该材料，机关战力要求降低3。当前要求：%s。" % str(state.get("threshold", 0))
-			return "承受最多10点基础伤害（保留至少1生命），领取6黑币及%s。" % _item_names(state.get("rewards", [])) if electric else "战力至少%s时获得25黑币及%s；失败承受1基础伤害和5基础压力。" % [str(state.get("threshold", 0)), _item_names(state.get("rewards", []))]
+				return "消耗该材料，免除本次电流伤害并领取6黑币及本房物品。" if electric else "消耗该材料，机关战力要求降低3。当前要求：%s。" % ceili(float(state.get("threshold", 0)))
+			return "承受最多10点基础伤害（保留至少1生命），领取6黑币及%s。" % _item_names(state.get("rewards", [])) if electric else "战力至少%s时获得25黑币及%s；失败承受1基础伤害和5基础压力。" % [ceili(float(state.get("threshold", 0))), _item_names(state.get("rewards", []))]
 		"recycle":
 			if item.is_empty() and not state.get("rewards", []).is_empty():
 				item = state.rewards[0]
@@ -774,7 +675,7 @@ static func _option_effect(context: RunContext, pos: Vector2i, event: String, ac
 		"rps":
 			var prize := int(room.get("z2_process", {}).get("rps", {}).get("prize", 0))
 			return "出%s，先得两胜者结束；胜局奖金%d黑币。" % [str(ACTION_TITLES.get(action, action)), prize]
-		"dice": return "第%d把。1至4点净亏20，5点净赚20，6点净赚60黑币。" % (state.get("rounds", []).size() + 1)
+		"dice": return "掷第%d押：1至4点返还0、5点返还40、6点返还80黑币。" % (state.get("rounds", []).size() + 1)
 		"altar": return "消耗该材料，本阶段生命费用降低5。" if action == "assist" else "支付%d生命，获得%d黑币及%s；支付后至少保留1生命。" % [int(state.get("hp_cost", 0)), int(state.get("black_reward", 0)), _item_names(state.get("rewards", []))]
 	return str(row.get("effect", "查看当前服务内容。"))
 
@@ -815,7 +716,7 @@ static func _result_text(context: RunContext, event: String, option: String, res
 		"demine": text = "命中，已解除目标地雷；压力变化%+d。" % int(facts.get("pressure_delta", 0)) if facts.get("hit", false) else "未命中地雷，本次服务已结清。"
 		"recon": text = "已在%d×%d范围标明%d处新雷位。" % [int(facts.get("scan_size", 0)), int(facts.get("scan_size", 0)), int(facts.get("intel_revealed_count", 0))]
 		"mechanism":
-			text = "辅助材料已消耗，机关战力要求降至%s。" % str(facts.threshold) if facts.has("threshold") else ("机关处理成功，获得%d黑币。" % int(facts.get("black_income_gross", 0)) if facts.get("success", false) else "机关判定未通过，本次已结清。")
+			text = "辅助材料已消耗，机关战力要求降至%s。" % ceili(float(facts.threshold)) if facts.has("threshold") else ("机关处理成功，获得%d黑币。" % int(facts.get("black_income_gross", 0)) if facts.get("success", false) else "机关判定未通过，本次已结清。")
 		"recycle":
 			var item: Dictionary = context.asset_ledger.item_instances.get(str(facts.get("item_instance_id", "")), {})
 			text = "已带走%s。" % _item_name(item) if str(facts.get("operation", "")) == "take" else "已交付%s，获得%d安全金币。" % [_item_name(item), int(facts.get("safe_income", 0))]

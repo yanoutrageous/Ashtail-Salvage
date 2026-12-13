@@ -75,14 +75,14 @@ static func item_presentation(item: Dictionary) -> Dictionary:
 	var collection_summary := "  %s" % collectible_level_text if collectible_level_text != "" else ""
 	var summary_text := "%s  %s%s  ×%d  重%s" % [display_name, rarity_text, collection_summary, quantity, weight]
 	var quantity_text := "  ×%d" % quantity if quantity > 1 else ""
-	var display_line := "%s  %s  %s%s%s  重%s  值%s" % [
+	var display_line := "%s  %s  %s%s%s  重%s  %s" % [
 		display_name,
 		type_label,
 		rarity_text,
 		collection_summary,
 		quantity_text,
 		weight,
-		base_value,
+		"值%s" % base_value if int(base_value) >= 0 else "不可出售",
 	]
 	var rarity_line := "品质：%s" % rarity_text
 	if collectible_level > 0:
@@ -92,13 +92,15 @@ static func item_presentation(item: Dictionary) -> Dictionary:
 		rarity_line,
 		"重量：%s　数量：%d" % [weight, quantity],
 	]
-	var description := item_description(item)
-	if not description.is_empty():
-		detail_lines.append(description)
-	if bool(item.get("can_consume", false)):
-		detail_lines.append("可使用：%s %s" % [_effect_kind_label(String(item.get("effect_kind", ""))), item.get("effect_amount", 0)])
+	var effect_text := short_description
+	if effect_text.is_empty() and bool(item.get("can_consume", false)):
+		effect_text = "可使用：%s %s" % [_effect_kind_label(String(item.get("effect_kind", ""))), item.get("effect_amount", 0)]
+	if effect_text != "":
+		detail_lines.append(effect_text)
+	var slot_text := ""
 	if bool(item.get("can_equip", false)):
-		detail_lines.append("可装备：%s" % _equipment_slot_label(String(item.get("equipment_slot", ""))))
+		slot_text = "可装备：%s" % _equipment_slot_label(String(item.get("equipment_slot", "")))
+		detail_lines.append(slot_text)
 	return {
 		"display_name": display_name,
 		"rarity": rarity.duplicate(true),
@@ -110,22 +112,14 @@ static func item_presentation(item: Dictionary) -> Dictionary:
 		"base_value": base_value,
 		"type_label": type_label,
 		"short_description": short_description,
+		"effect_text": effect_text,
+		"slot_text": slot_text,
+		"rarity_line": rarity_line,
 		"summary_text": summary_text,
 		"display_line": display_line,
 		"detail_text": _join_lines(detail_lines),
 		"read_only": true,
 	}
-
-
-static func item_description(item: Dictionary, fallback: String = "") -> String:
-	var description := str(item.get("short_description", item.get("description", fallback))).strip_edges()
-	var flavor := str(item.get("flavor", "")).strip_edges()
-	if str(item.get("content_version", "")) == Z2ItemCatalog.CONTENT_VERSION:
-		var current := Z2ItemCatalog.definition(str(item.get("item_id", "")))
-		flavor = str(current.get("flavor", flavor)).strip_edges()
-	if flavor.is_empty() or flavor == description:
-		return description
-	return flavor if description.is_empty() else description + "\n\n" + flavor
 
 
 static func item_display_line(item: Dictionary) -> String:
@@ -416,6 +410,24 @@ static func reason_label(reason_code: String) -> String:
 			return "当前房间没有可拾取物。"
 		"no_inventory_items":
 			return "背包中没有可用物品。"
+		"healing_condition_not_met", "no_actual_healing":
+			return "生命已满或未达到治疗条件，物品已保留。"
+		"no_pressure_or_cleanse_benefit":
+			return "没有压力或可清除的状态，物品已保留。"
+		"no_exchange_gain":
+			return "黑币不足，无法兑换金币。"
+		"same_status_active":
+			return "相同效果仍在生效，结束后再用。"
+		"run_use_limit":
+			return "本局已达到使用上限。"
+		"insufficient_max_hp":
+			return "生命上限不足，无法支付使用代价。"
+		"no_unknown_scan_target":
+			return "附近没有可扫描的未知房间。"
+		"replacement_still_over_capacity", "loot_capacity_exceeded":
+			return "负重仍超出上限，请先放下更重的物品。"
+		"equipment_locked_in_combat":
+			return "战斗结束后才能更换装备。"
 		"no_consumable_item":
 			return "背包中没有可使用消耗品。"
 		"item_not_consumable":

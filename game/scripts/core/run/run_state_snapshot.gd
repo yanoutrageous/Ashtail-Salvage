@@ -8,6 +8,90 @@ const CHECKPOINT_CODEC := "godot46_data_zstd_v1"
 const MAX_CHECKPOINT_BYTES := 64 * 1024 * 1024
 const ENCODABLE_LEAF_TYPES := [TYPE_NIL, TYPE_BOOL, TYPE_INT, TYPE_STRING, TYPE_STRING_NAME, TYPE_PACKED_STRING_ARRAY]
 
+# Terminal UI and external consumers receive four independent, named views
+# of the same result. Store identical projections once on disk. Keep unknown
+# formats or even slightly different values verbatim in the original codec.
+const TERMINAL_CODEC := "godot46_terminal_zstd_v1"
+const RESULT_ALIASES := ["run_result", "settlement_input", "SettlementInput"]
+
+static func pack_runtime_checkpoint(state: Dictionary) -> Dictionary:
+	var context: Variant = state.get("context")
+	if not context is Dictionary or not context.get("data") is Dictionary or not state.get("receipts") is Dictionary:
+		return pack_checkpoint(state)
+	var result: Variant = context.data.get("result_snapshot")
+	if not result is Dictionary or not result.get("RunResult") is Dictionary:
+		return pack_checkpoint(state)
+	var view := compact_result(result)
+	if view.is_empty():
+		return pack_checkpoint(state)
+	var stored := state.duplicate()
+	stored.context = context.duplicate()
+	stored.context.data = context.data.duplicate()
+	stored.context.data.result_snapshot = view
+	var receipt_id := ""
+	var bytes := var_to_bytes(result)
+	var extra := RESULT_ALIASES.size() * (var_to_bytes(view.RunResult).size() - 4)
+	for id in state.receipts:
+		var entry: Variant = state.receipts[id]
+		if not id is String or id.is_empty() or not entry is Dictionary or not entry.get("result") is Dictionary:
+			continue
+		var action: Variant = entry.result.get("action_result")
+		if not action is Dictionary or not action.get("result_snapshot") is Dictionary or var_to_bytes(action.result_snapshot) != bytes:
+			continue
+		receipt_id = id
+		var copy: Dictionary = entry.duplicate()
+		copy.result = entry.result.duplicate()
+		copy.result.action_result = action.duplicate()
+		copy.result.action_result.result_snapshot = null
+		stored.receipts = state.receipts.duplicate()
+		stored.receipts[id] = copy
+		extra += bytes.size() - 4
+		break
+	var packed := pack_checkpoint({"state": stored, "receipt_id": receipt_id})
+	if packed.is_empty() or packed.byte_count + extra > MAX_CHECKPOINT_BYTES:
+		return pack_checkpoint(state)
+	packed.codec = TERMINAL_CODEC
+	return packed
+
+static func compact_result(result: Dictionary) -> Dictionary:
+	if not result.get("RunResult") is Dictionary:
+		return {}
+	var canonical := var_to_bytes(result.RunResult)
+	var view := result.duplicate()
+	for field in RESULT_ALIASES:
+		if not result.get(field) is Dictionary or var_to_bytes(result[field]) != canonical:
+			return {}
+		view[field] = null # Preserve insertion order through reconstruction.
+	return view
+
+static func _unpack_terminal(wrapper: Dictionary, count: int) -> Dictionary:
+	var state: Variant = wrapper.get("state")
+	var id: Variant = wrapper.get("receipt_id")
+	if wrapper.size() != 2 or not state is Dictionary or not id is String or not state.get("context") is Dictionary or not state.context.get("data") is Dictionary or not state.get("receipts") is Dictionary:
+		return {"ok": false}
+	var result: Variant = state.context.data.get("result_snapshot")
+	if not result is Dictionary or not result.get("RunResult") is Dictionary:
+		return {"ok": false}
+	var extra := RESULT_ALIASES.size() * (var_to_bytes(result.RunResult).size() - 4)
+	var action: Variant
+	if not id.is_empty():
+		var entry: Variant = state.receipts.get(id)
+		if not entry is Dictionary or not entry.get("result") is Dictionary:
+			return {"ok": false}
+		action = entry.result.get("action_result")
+		if not action is Dictionary or not action.has("result_snapshot") or action.result_snapshot != null:
+			return {"ok": false}
+		extra += var_to_bytes(result).size() + extra - 4
+	if count + extra > MAX_CHECKPOINT_BYTES:
+		return {"ok": false}
+	for field in RESULT_ALIASES:
+		if not result.has(field) or result[field] != null:
+			return {"ok": false}
+		result[field] = result.RunResult.duplicate(true)
+	if action != null:
+		action.result_snapshot = result.duplicate(true)
+	return {"ok": true, "state": state}
+
 static func pack_checkpoint(state: Dictionary) -> Dictionary:
 	if not can_encode(state):
 		return {}
@@ -23,7 +107,7 @@ static func pack_checkpoint(state: Dictionary) -> Dictionary:
 static func unpack_checkpoint(encoded: Variant) -> Dictionary:
 	if not encoded is Dictionary or not encoded.has("codec"):
 		return {"ok": true, "state": decode(encoded)} if valid_encoding(encoded) else {"ok": false}
-	if encoded.size() != 4 or encoded.get("codec") != CHECKPOINT_CODEC or not encoded.get("data") is String or not encoded.get("sha256") is String:
+	if encoded.size() != 4 or encoded.get("codec") not in [CHECKPOINT_CODEC, TERMINAL_CODEC] or not encoded.get("data") is String or not encoded.get("sha256") is String:
 		return {"ok": false}
 	var count: Variant = encoded.get("byte_count")
 	if not (count is int or count is float) or not is_finite(float(count)) or float(count) != floor(float(count)) or count < 4 or count > MAX_CHECKPOINT_BYTES or encoded.data.length() > MAX_CHECKPOINT_BYTES * 2:
@@ -44,6 +128,8 @@ static func unpack_checkpoint(encoded: Variant) -> Dictionary:
 	var state: Variant = bytes_to_var(raw)
 	if not state is Dictionary or not can_encode(state) or var_to_bytes(state) != raw:
 		return {"ok": false}
+	if encoded.codec == TERMINAL_CODEC:
+		return _unpack_terminal(state, int(count))
 	return {"ok": true, "state": state}
 
 static func capture_data(target: Object, excluded: Array = []) -> Dictionary:
@@ -72,12 +158,15 @@ static func capture_data(target: Object, excluded: Array = []) -> Dictionary:
 			result[name] = value
 	return result
 
-static func install_data(target: Object, data: Dictionary) -> void:
+static func install_data(target: Object, data: Dictionary, installed: Dictionary = {}) -> void:
 	for raw_name in data:
 		var name := str(raw_name)
 		var value: Variant = data[raw_name]
 		var current: Variant = target.get(name)
-		if current is Array and value is Array:
+		if (target is TruthMap and name == "rooms"
+			and installed.get(raw_name) is Dictionary and installed.get("spawn_pos") == data.get("spawn_pos")):
+			_install_changed_rooms(current, value, installed[raw_name])
+		elif current is Array and value is Array:
 			current.assign(value)
 		elif current is Dictionary and value is Dictionary:
 			current.clear()
@@ -94,6 +183,17 @@ static func install_data(target: Object, data: Dictionary) -> void:
 			if not previews.has(room_type):
 				previews[room_type] = TruthMap.RoomCommonRuleSchemaScript.room_rule_preview_for(room_type)
 			room["RoomRulePreview"] = previews[room_type].duplicate(true)
+
+static func _install_changed_rooms(current: Dictionary, candidate: Dictionary, installed: Dictionary) -> void:
+	# A crossing usually edits just one cell. Unchanged live cells retain
+	# their derived rule previews and resource-independent state.
+	for key in installed:
+		if not candidate.has(key):
+			current.erase(key)
+	for key in candidate:
+		if not current.has(key) or candidate[key] != installed.get(key):
+			current[key] = candidate[key].duplicate(true)
+
 
 static func capture_context(context: RunContext) -> Dictionary:
 	var components: Dictionary = {}
@@ -141,7 +241,8 @@ static func install_context(context: RunContext, snapshot: Dictionary, installed
 				"transaction_log": target = RunTransactionLog.new()
 				"rule_pipeline": target = RunRulePipeline.new()
 			context.set(name, target)
-		install_data(target, component_data)
+		var prior: Variant = installed_components.get(name)
+		install_data(target, component_data, prior if prior is Dictionary else {})
 	install_data(context, snapshot["data"])
 	if context.query_facade == null:
 		context.query_facade = RunQueryFacade.new()
@@ -204,9 +305,14 @@ static func encode(value: Variant) -> Variant:
 			return {"$type": "array", "value": result}
 		TYPE_DICTIONARY:
 			var entries: Array = []
+			# The save format sorts by the JSON spelling of each typed key.
+			# Compute that spelling once, never once per comparison.
 			for key in value:
-				entries.append([encode(key), encode(value[key])])
-			entries.sort_custom(func(a: Array, b: Array) -> bool: return JSON.stringify(a[0]) < JSON.stringify(b[0]))
+				var encoded: Variant = encode(key)
+				entries.append([encoded, encode(value[key]), JSON.stringify(encoded)])
+			entries.sort_custom(func(a: Array, b: Array) -> bool: return a[2] < b[2])
+			for entry: Array in entries:
+				entry.pop_back()
 			return {"$type": "dict", "value": entries}
 	return value
 

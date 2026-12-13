@@ -1,6 +1,7 @@
 extends RefCounted
 class_name RunScenePersistenceController
 
+const Desk := preload("res://scripts/ui/deploy_prep/dispatch_desk_art.gd")
 const UILayerContractScript := preload("res://scripts/ui/shell/ui_layer_contract.gd")
 
 var persistence_error_panel: Control
@@ -8,7 +9,7 @@ var persistence_error_label: Label
 var persistence_retry_button: Button
 var _scene: Node
 var _runtime_ref: WeakRef
-var _quit_after_retry := false
+var _after_save := &""
 
 
 func bind_targets(scene: Node) -> void:
@@ -35,15 +36,27 @@ func capture_player_location() -> void:
 
 
 func request_quit() -> void:
+	_save_for(&"quit")
+
+
+func return_to_station() -> void:
+	_save_for(&"station")
+
+
+func _save_for(destination: StringName) -> void:
 	if _scene == null:
 		return
-	_quit_after_retry = true
+	_after_save = destination
 	if present_error():
 		return
 	capture_player_location()
 	var saved: Dictionary = _scene.runtime_controller.save_current_checkpoint()
 	if bool(saved.get("ok", false)):
-		_scene.get_tree().quit()
+		_after_save = &""
+		if destination == &"quit":
+			_scene.get_tree().quit()
+		else:
+			_scene._show_main_menu()
 	else:
 		if _scene.runtime_controller.persistence_error.is_empty():
 			_scene.runtime_controller.persistence_error = saved.duplicate(true)
@@ -55,11 +68,16 @@ func present_error() -> bool:
 		return false
 	_scene._sync_player_input_enabled()
 	var reason := String(_scene.runtime_controller.persistence_error.get("reason", ""))
-	if reason == "checkpoint_content_mismatch":
+	if reason == "checkpoint_encoding_failed":
+		persistence_error_label.text = "这次记录过大或格式异常，未能保存。可重新载入上一次保存的进度。"
+	elif reason == "checkpoint_content_mismatch":
 		persistence_error_label.text = "这份探索存档来自不同的游戏版本。原存档仍保留，请使用创建它的游戏版本继续。"
 	else:
 		persistence_error_label.text = "保存未完成，探索已停止推进。请检查存储空间或文件访问权限后重试。"
-	persistence_retry_button.text = "重试保存并退出" if _quit_after_retry else "重试并继续"
+	match _after_save:
+		&"quit": persistence_retry_button.text = "重试保存并退出"
+		&"station": persistence_retry_button.text = "重试保存并回大厅"
+		_: persistence_retry_button.text = "重载上次进度" if reason == "checkpoint_encoding_failed" else "重试并继续"
 	if not persistence_error_panel.visible:
 		persistence_error_panel.show()
 		persistence_retry_button.call_deferred("grab_focus")
@@ -75,8 +93,8 @@ func retry() -> void:
 	_scene.player_controller.set_local_position(_scene.runtime_controller.get_restored_local_position(_scene.player_controller.get_local_position()))
 	_scene._refresh_view_models()
 	_scene._sync_player_input_enabled()
-	if _quit_after_retry:
-		request_quit()
+	if _after_save != &"":
+		_save_for(_after_save)
 	elif not _scene.run_context.run_active and not _scene.run_context.result_snapshot.is_empty():
 		_scene._on_result_available(_scene.run_context.result_snapshot)
 	else:
@@ -104,6 +122,7 @@ func restore_pending_phase() -> void:
 func _build_error_panel() -> void:
 	# A sibling of both shells stays available when the run view is hidden.
 	persistence_error_panel = Control.new()
+	persistence_error_panel.process_mode = Node.PROCESS_MODE_ALWAYS
 	persistence_error_panel.name = "PersistenceErrorOverlay"
 	persistence_error_panel.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	UILayerContractScript.apply_layer(persistence_error_panel, &"modal", 1)
@@ -132,5 +151,10 @@ func _build_error_panel() -> void:
 	persistence_retry_button = _scene._add_menu_button(content, "重试并继续", retry)
 	if _scene.run_surface != null:
 		_scene.run_surface.apply_legacy_modal_style(panel, &"ui.danger")
-		_scene.run_surface.apply_legacy_button_style(persistence_retry_button, &"primary")
+		Desk.button_face(persistence_retry_button, false, true)
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	title.add_theme_font_size_override("font_size", 23)
+	persistence_error_label.add_theme_font_size_override("font_size", 18)
+	persistence_retry_button.add_theme_font_size_override("font_size", 18)
+	persistence_retry_button.custom_minimum_size.y = 46
 	persistence_error_panel.hide()

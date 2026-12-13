@@ -1,6 +1,9 @@
 extends PanelContainer
 class_name G41WorldContextPopup
 
+const Desk := preload("res://scripts/ui/deploy_prep/dispatch_desk_art.gd")
+const FieldSkin := preload("res://scripts/ui/run_surface/run_vector_skin.gd")
+
 signal pickup_requested(instance_id: String)
 signal replace_requested(ground_instance_id: String, drop_instance_id: String)
 signal chest_open_requested
@@ -55,7 +58,9 @@ func refresh_input_hints() -> void:
 		and not current_context.is_empty()
 		and not bool(current_context.get("container_open", false))
 	):
-		hint_label.text = "使用 %s 打开" % SemanticActionHintScript.current_display_label(&"interact")
+		primary_button.text = "%s  开物资箱" % SemanticActionHintScript.current_display_label(&"interact")
+	elif visible and context_kind in [&"ground_loot", &"chest"] and not current_context.is_empty():
+		_rebuild(current_context)
 	elif primary_button != null and context_kind == &"event" and primary_button.visible:
 		_apply_event_action(current_context.get("payload", {}))
 
@@ -105,32 +110,11 @@ func clear_context() -> void:
 func activate_primary() -> bool:
 	if not visible:
 		return false
-	if context_kind == &"chest":
-		if not bool(current_context.get("opened_once", false)):
-			chest_open_requested.emit()
-			return true
-		if context_items.is_empty():
-			return false
-		var chest_item := context_items[0]
-		if not _pickup_allowed(chest_item):
-			return false
-		if int(chest_item.get("weight", 0)) > int(current_context.get("backpack_remaining", 0)):
-			_begin_replacement(String(chest_item.get("instance_id", "")))
-		else:
-			pickup_requested.emit(String(chest_item.get("instance_id", "")))
+	if context_kind == &"chest" and not bool(current_context.get("opened_once", false)):
+		chest_open_requested.emit()
 		return true
-	if context_kind == &"ground_loot" and not context_items.is_empty():
-		if replacement_ground_id != "":
-			_cancel_replacement()
-			return true
-		var item := context_items[0]
-		if not _pickup_allowed(item):
-			return false
-		if int(item.get("weight", 0)) > int(current_context.get("backpack_remaining", 0)):
-			_begin_replacement(String(item.get("instance_id", "")))
-		else:
-			pickup_requested.emit(String(item.get("instance_id", "")))
-		return true
+	if context_kind in [&"chest", &"ground_loot"]:
+		return activate_pickup()
 	if context_kind == &"event":
 		var event_payload: Dictionary = current_context.get("payload", {})
 		if bool(event_payload.get("completed", false)) or bool(event_payload.get("display_only", false)):
@@ -142,6 +126,29 @@ func activate_primary() -> bool:
 		exit_requested.emit(exit_payload.duplicate(true))
 		return true
 	return false
+
+
+func activate_pickup(preferred_id: String = "") -> bool:
+	if not visible or context_kind not in [&"chest", &"ground_loot"]:
+		return false
+	if context_kind == &"chest" and not bool(current_context.get("opened_once", false)):
+		return false
+	if replacement_ground_id != "":
+		return true
+	var item := _item_by_instance(context_items, preferred_id)
+	if preferred_id.is_empty():
+		for candidate: Dictionary in context_items:
+			if _pickup_allowed(candidate):
+				item = candidate
+				break
+	if item.is_empty() or not _pickup_allowed(item):
+		return false
+	var instance_id := str(item.get("instance_id", ""))
+	if int(item.get("weight", 0)) > int(current_context.get("backpack_remaining", 0)):
+		_begin_replacement(instance_id)
+	else:
+		pickup_requested.emit(instance_id)
+	return true
 
 
 func show_command_result(result: Dictionary) -> void:
@@ -212,23 +219,7 @@ func _build() -> void:
 	z_index = 80
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	custom_minimum_size = Vector2(POPUP_WIDTH, 0)
-	var frame := Art10UISkinKitScript.style_box_from_asset_ref(
-		Art21UIPlacementContractScript.panel_ref(&"tooltip"),
-		12,
-		12
-	)
-	if frame != null:
-		add_theme_stylebox_override("panel", frame)
-	else:
-		var fallback_frame := StyleBoxFlat.new()
-		fallback_frame.bg_color = Color(0.012, 0.025, 0.028, 0.98)
-		fallback_frame.border_color = Color(0.72, 0.51, 0.20, 0.95)
-		fallback_frame.set_border_width_all(2)
-		fallback_frame.content_margin_left = 12
-		fallback_frame.content_margin_top = 10
-		fallback_frame.content_margin_right = 12
-		fallback_frame.content_margin_bottom = 10
-		add_theme_stylebox_override("panel", fallback_frame)
+	add_theme_stylebox_override("panel", FieldSkin.frame(FieldSkin.PANEL, Vector4(13, 10, 13, 10)))
 
 	var root := VBoxContainer.new()
 	root.name = "ContextContent"
@@ -248,6 +239,7 @@ func _build() -> void:
 	header.add_child(event_icon)
 	title_label = Label.new()
 	title_label.name = "ContextTitle"
+	Art10UISkinKitScript.apply_player_ui_font(title_label, &"display")
 	title_label.add_theme_font_size_override("font_size", 16)
 	title_label.add_theme_color_override("font_color", Color(0.94, 0.78, 0.35, 1.0))
 	header.add_child(title_label)
@@ -270,9 +262,11 @@ func _build() -> void:
 	item_scroll.add_child(item_list)
 	primary_button = Button.new()
 	primary_button.name = "ContextPrimaryButton"
+	Art10UISkinKitScript.apply_player_ui_font(primary_button, &"display")
 	primary_button.custom_minimum_size = Vector2(0, 34)
 	primary_button.pressed.connect(_on_primary_pressed)
 	_style_button(primary_button, &"primary", 13)
+	Desk.button_face(primary_button, false, true)
 	root.add_child(primary_button)
 	status_label = Label.new()
 	status_label.name = "ContextStatus"
@@ -285,24 +279,31 @@ func _build() -> void:
 
 func _rebuild(context: Dictionary) -> void:
 	for child in item_list.get_children():
+		item_list.remove_child(child)
 		child.queue_free()
-	event_icon.texture = null
-	event_icon.hide()
-	var scale_factor := Art10UISkinKitScript.runtime_ui_scale_factor() if context_kind in [&"event", &"ground_loot"] else 1.0
-	if context_kind == &"ground_loot":
-		custom_minimum_size.x = minf(POPUP_WIDTH * scale_factor, maxf(1.0, room_bounds.size.x - 16.0))
+	event_icon.texture = preload("res://assets/ui/salvage_skin/chest.png") if context_kind == &"chest" else (FieldSkin.BAG if context_kind == &"ground_loot" else null)
+	event_icon.visible = event_icon.texture != null
+	var scale_factor := Art10UISkinKitScript.runtime_ui_scale_factor()
+	var unopened := context_kind == &"chest" and not bool(context.get("container_open", false))
+	var empty_chest := context_kind == &"chest" and not unopened and context_items.is_empty()
+	title_label.get_parent().visible = not unopened
+	primary_button.icon = event_icon.texture if unopened else null
+	primary_button.expand_icon = true
+	primary_button.add_theme_constant_override("icon_max_width", roundi(26 * scale_factor))
+	var width := 184.0 if unopened or empty_chest else (256.0 if context_kind == &"event" else POPUP_WIDTH)
+	custom_minimum_size.x = minf(width * scale_factor, maxf(1.0, room_bounds.size.x - 16.0))
+	if context_kind in [&"ground_loot", &"chest"]:
 		UILayerContractScript.apply_layer(self, &"floating_info")
 	else:
-		custom_minimum_size.x = POPUP_WIDTH
 		z_as_relative = true
 		z_index = 80
-	title_label.add_theme_font_size_override("font_size", Art10UISkinKitScript.scaled_font_size(16, scale_factor))
+	title_label.add_theme_font_size_override("font_size", Art10UISkinKitScript.scaled_font_size(21, scale_factor))
 	for label in [hint_label, status_label]:
 		label.add_theme_font_size_override("font_size", Art10UISkinKitScript.scaled_font_size(13, scale_factor))
-	primary_button.add_theme_font_size_override("font_size", Art10UISkinKitScript.scaled_font_size(13, scale_factor))
-	primary_button.custom_minimum_size.y = Art10UISkinKitScript.scaled_control_minimum(Vector2(0.0, 34.0), scale_factor).y
+	primary_button.add_theme_font_size_override("font_size", Art10UISkinKitScript.scaled_font_size(18, scale_factor))
+	primary_button.custom_minimum_size.y = Art10UISkinKitScript.scaled_control_minimum(Vector2(0.0, 40.0), scale_factor).y
 	var backpack_remaining := int(context.get("backpack_remaining", 0))
-	if context_kind == &"ground_loot" and replacement_ground_id != "":
+	if context_kind in [&"ground_loot", &"chest"] and replacement_ground_id != "":
 		_build_replacement_view(context, backpack_remaining)
 		return
 	if context_kind == &"chest":
@@ -313,23 +314,24 @@ func _rebuild(context: Dictionary) -> void:
 			hint_label.text = ""
 			hint_label.visible = false
 			primary_button.visible = false
-			_build_item_rows(context_items, backpack_remaining)
+			if empty_chest:
+				title_label.text = "箱内已空"
+			else:
+				_build_item_rows(context_items, backpack_remaining)
 		else:
-			hint_label.text = "使用 %s 打开" % SemanticActionHintScript.current_display_label(&"interact")
-			hint_label.visible = true
-			primary_button.text = "打开物资箱"
+			hint_label.hide()
+			primary_button.text = "%s  开物资箱" % SemanticActionHintScript.current_display_label(&"interact")
 			primary_button.visible = true
 	elif context_kind == &"ground_loot":
-		title_label.text = "附近回收物"
-		hint_label.text = "附近 %d 件" % context_items.size()
-		hint_label.visible = true
+		title_label.text = "地面物资 · %d 件" % context_items.size()
+		hint_label.visible = false
 		primary_button.visible = false
 		_build_item_rows(context_items, backpack_remaining)
 	else:
 		_rebuild_special_context(context)
-	item_scroll.visible = (context_kind == &"ground_loot") or (context_kind == &"chest" and bool(context.get("container_open", false)))
+	item_scroll.visible = (context_kind == &"ground_loot") or (context_kind == &"chest" and not unopened and not empty_chest)
 	item_scroll.custom_minimum_size.y = minf(ROW_HEIGHT * maxf(1.0, float(context_items.size())), ROW_HEIGHT * 3.0)
-	if context_kind == &"ground_loot":
+	if context_kind in [&"ground_loot", &"chest"]:
 		item_scroll.custom_minimum_size.y *= scale_factor
 	status_label.text = ""
 	status_label.visible = false
@@ -351,6 +353,7 @@ func _rebuild_special_context(context: Dictionary) -> void:
 	primary_button.visible = bool(presentation.get("primary_visible", false))
 	if context_kind == &"event" and primary_button.visible:
 		hint_label.text = EventRooms.near_summary(StringName(payload.get("event_type", &"")), hint_label.text)
+		hint_label.visible = not hint_label.text.is_empty()
 		_apply_event_action(payload)
 
 
@@ -363,6 +366,7 @@ func _build_replacement_view(context: Dictionary, backpack_remaining: int) -> vo
 	var incoming := _item_by_instance(context_items, replacement_ground_id)
 	var incoming_presentation := RunUIViewModel.item_presentation(incoming)
 	title_label.text = "选择要放下的物品"
+	hint_label.visible = true
 	hint_label.text = "换入：%s　%s　重量 %d。只有释放后容量足够的物品可选。" % [
 		String(incoming_presentation.get("display_name", "未命名物资")),
 		String(incoming_presentation.get("rarity_text", "[?] 未鉴定")),
@@ -389,7 +393,7 @@ func _fit_content_and_place() -> void:
 	if not is_inside_tree():
 		return
 	var fitted := get_combined_minimum_size()
-	fitted.x = maxf(fitted.x, POPUP_WIDTH)
+	fitted.x = maxf(fitted.x, custom_minimum_size.x)
 	size = fitted
 	_place_near_anchor()
 
@@ -446,6 +450,7 @@ func _build_item_rows(items: Array[Dictionary], backpack_remaining: int) -> void
 		empty.add_theme_color_override("font_color", Color(0.62, 0.68, 0.65, 1.0))
 		item_list.add_child(empty)
 		return
+	var key_available := true
 	for item in items:
 		var presentation := RunUIViewModel.item_presentation(item)
 		var rarity: Dictionary = presentation.get("rarity", {})
@@ -463,7 +468,7 @@ func _build_item_rows(items: Array[Dictionary], backpack_remaining: int) -> void
 		item_button.tooltip_text = String(presentation.get("detail_text", "尚未选择物品。"))
 		_apply_item_icon(item_button, item)
 		_style_button(item_button, &"secondary", 13)
-		if context_kind == &"ground_loot":
+		if context_kind in [&"ground_loot", &"chest"]:
 			item_button.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 			item_button.clip_text = false
 			item_button.text_overrun_behavior = TextServer.OVERRUN_NO_TRIMMING
@@ -476,10 +481,16 @@ func _build_item_rows(items: Array[Dictionary], backpack_remaining: int) -> void
 		var action := Button.new()
 		action.name = "ContextBlockedButton" if not action_allowed else ("ContextReplaceButton" if blocked else "ContextPickupButton")
 		action.text = "不可拾取" if not action_allowed else ("替换" if blocked else "拾取")
-		action.custom_minimum_size = Vector2(58, ROW_HEIGHT)
+		var key_target := key_available and action_allowed
+		if key_target:
+			key_available = false
+			action.text = SemanticActionHintScript.current_display_label(&"open_ground_loot") + " " + action.text
+		action.custom_minimum_size = Vector2(76, ROW_HEIGHT)
 		action.tooltip_text = _pickup_blocked_text(item) if not action_allowed else ("背包空间不足，选择一件背包物品进行替换。" if blocked else "拾取当前物品。")
 		action.disabled = not action_allowed
-		_style_button(action, &"warning" if blocked else &"primary", 13)
+		_style_button(action, &"warning" if blocked else &"primary", 14)
+		if action_allowed:
+			Desk.button_face(action, false, key_target)
 		if not action_allowed:
 			pass
 		elif blocked:
@@ -509,7 +520,7 @@ func _apply_item_icon(button: Button, item: Dictionary) -> void:
 
 
 func _style_button(button: Button, tone: StringName, font_size: int) -> void:
-	if context_kind == &"ground_loot":
+	if context_kind in [&"ground_loot", &"chest"]:
 		font_size = Art10UISkinKitScript.scaled_font_size(font_size, Art10UISkinKitScript.runtime_ui_scale_factor())
 	button.focus_mode = Control.FOCUS_ALL
 	var normal := StyleBoxFlat.new()
@@ -525,7 +536,7 @@ func _style_button(button: Button, tone: StringName, font_size: int) -> void:
 	normal.content_margin_top = 5
 	normal.content_margin_right = 8
 	normal.content_margin_bottom = 5
-	if context_kind == &"ground_loot":
+	if context_kind in [&"ground_loot", &"chest"]:
 		normal.content_margin_top = 8
 		normal.content_margin_bottom = 8
 	var hover := normal.duplicate() as StyleBoxFlat
@@ -703,6 +714,8 @@ func _place_near_anchor() -> void:
 			anchor_world.x - effective_size.x * 0.5,
 			anchor_world.y + object_half_extent.y * scale.y + context_gap
 		),
+		Vector2(anchor_world.x - effective_size.x * 0.5, safe_top),
+		Vector2(anchor_world.x - effective_size.x * 0.5, max_y),
 		Vector2(safe_left, near_y),
 		Vector2(max_x, near_y),
 		Vector2(safe_left, safe_top),
@@ -756,6 +769,8 @@ func _placement_score(
 	for exclusion_rect in exclusion_rects:
 		if candidate_rect.intersects(exclusion_rect):
 			score += 10000000.0 + candidate_rect.intersection(exclusion_rect).get_area() * 10000.0
+	if context_kind == &"chest" and replacement_ground_id.is_empty() and context_items.size() <= 1:
+		return score + absf(candidate_rect.get_center().x - anchor.x) * 3.0
 	if candidate_rect.intersects(gameplay_rect):
 		score += candidate_rect.intersection(gameplay_rect).get_area() * 0.02
 	if candidate_rect.intersects(focal_rect):
@@ -802,7 +817,7 @@ func _context_signature(context: Dictionary) -> String:
 	var last_result: Dictionary = payload.get("last_result", {})
 	var parts: Array[String] = [
 		String(context_kind),
-		str(Art10UISkinKitScript.runtime_ui_scale_factor()) if context_kind == &"ground_loot" else "1",
+		str(Art10UISkinKitScript.runtime_ui_scale_factor()),
 		str(context.get("opened_once", false)),
 		str(context.get("container_open", false)),
 		str(context.get("backpack_remaining", 0)),
@@ -824,6 +839,8 @@ func _context_signature(context: Dictionary) -> String:
 		str(payload.get("inventory_count", 0)),
 		str(payload.get("backpack_used", 0)),
 		str(payload.get("backpack_capacity", 0)),
+		str(payload.get("equipment_used", 0)),
+		str(payload.get("first_recovery_drill", false)),
 		str(payload.get("room_floor_item_count", 0)),
 		String(payload.get("objective_summary", "")),
 		String(last_result.get("rule_request_id", "")),
@@ -832,7 +849,6 @@ func _context_signature(context: Dictionary) -> String:
 		str(EventRooms.result_succeeded(last_result)),
 	]
 	if context_kind == &"event":
-		parts.append(str(Art10UISkinKitScript.runtime_ui_scale_factor()))
 		parts.append(SemanticActionHintScript.current_display_label(&"interact"))
 	return "|".join(parts)
 

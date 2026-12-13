@@ -43,7 +43,7 @@ func _run() -> void:
 	await _validate_production_run_scene_guards()
 	_cleanup()
 	if failures.is_empty():
-		print("I2_TERMINAL_COMMIT_RECOVERY=PASS nonce=128bit legacy_ids=compatible save_failure=rollback retry=same_snapshot result_body=frozen_across_retry duplicate=idempotent result_signals=unchanged exits=guarded discard=legacy_only durable_terminal=retry_required restart=settled")
+		print("I2_TERMINAL_COMMIT_RECOVERY=PASS nonce=128bit legacy_ids=compatible save_failure=rollback retry=same_snapshot item_body=frozen_across_retry receipt_labels=updated duplicate=idempotent result_signals=unchanged exits=guarded discard=legacy_only durable_terminal=retry_required restart=settled")
 		quit(0)
 		return
 	for failure in failures:
@@ -303,6 +303,7 @@ func _validate_production_run_scene_guards() -> void:
 	_require(not panel.normal_exit_allowed() and panel.retry_save_allowed(), "durable unsaved result did not expose only retry")
 	_require(not panel.discard_unsaved_allowed() and not panel.discard_unsaved_button.visible and panel.discard_unsaved_button.disabled, "durable result exposed discard")
 	var frozen_result_body := _capture_result_body(panel)
+	_require(frozen_result_body.title_text == "结果待保存" and frozen_result_body.metric_title_texts[2] == "待入账金币", "failed save presented an already credited balance")
 	_require_result_body_unchanged(panel, frozen_result_body, "initial durable save failure")
 
 	for method in ["_return_from_result_to_main", "_return_from_result_to_deploy", "_close_top_runtime_modal"]:
@@ -335,7 +336,13 @@ func _validate_production_run_scene_guards() -> void:
 	_require(runtime.context.result_snapshot == terminal_snapshot, "production retry replaced the immutable terminal snapshot")
 	_require(adapter.data.get("run_receipts", {}).has(run_id) and adapter.data.get("admission", {}).is_empty(), "successful retry did not settle admission exactly once")
 	_require(not FileAccess.file_exists(checkpoint_path) and not FileAccess.file_exists(checkpoint_path + ".bak"), "settlement left a resumable terminal checkpoint")
-	_require_result_body_unchanged(panel, frozen_result_body, "committed durable retry")
+	# This fixture abandons the supply contract. The receipt replaces pending
+	# labels, while item rows, controls, and all three amounts stay in place.
+	var expected_body := frozen_result_body.duplicate(true)
+	expected_body.title_text = "已放弃探索"
+	expected_body.summary_text = "你主动结束了本次探索。　回收委托未交付。"
+	expected_body.metric_title_texts[2] = "保留金币"
+	_require_result_body_unchanged(panel, expected_body, "committed durable retry")
 	var committed_data: Dictionary = adapter.data.duplicate(true)
 	var committed_disk := FileAccess.get_file_as_string(adapter.active_meta_progress_path)
 	var duplicate: Dictionary = bus.dispatch(&"retry_terminal_commit")

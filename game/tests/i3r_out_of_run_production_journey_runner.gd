@@ -95,6 +95,7 @@ func _settings_journey() -> void:
 	var reduce_motion := panel.get("reduce_motion_check") as CheckButton
 	var apply_button := panel.get("apply_button") as Button
 	var initial_reduce_motion := bool(settings_manager.call("get_applied_settings").get("reduce_motion", false))
+	await _open_settings_section(panel, "声音与反馈")
 	await _click_control(reduce_motion, "settings.toggle_reduce_motion")
 	await _click_control(apply_button, "settings.apply_safe_change")
 	var safe_applied := settings_manager.call("get_applied_settings") as Dictionary
@@ -108,6 +109,7 @@ func _settings_journey() -> void:
 	var window_mode := panel.get("window_mode_option") as OptionButton
 	var original_window_mode := str(safe_applied.get("window_mode", "windowed"))
 	var original_window_index := window_mode.selected
+	await _open_settings_section(panel, "画面")
 	await _choose_adjacent_option(window_mode, "settings.change_display_mode")
 	_require(window_mode.selected != original_window_index, "pointer option input did not change the display-mode control")
 	await _click_control(apply_button, "settings.apply_dangerous_display")
@@ -126,6 +128,7 @@ func _settings_journey() -> void:
 	_require(StringName(settings_manager.call("get_transaction_state")) == &"editing", "display revert did not return to editing")
 	await _checkpoint("05_settings_display_reverted", "dangerous display preview rolled back")
 
+	await _open_settings_section(panel, "声音与反馈")
 	var master_slider := panel.get("master_volume_slider") as HSlider
 	var applied_master := int((settings_manager.call("get_applied_settings") as Dictionary).get("master_volume", 80))
 	var target_ratio := 0.20 if applied_master >= 50 else 0.80
@@ -154,18 +157,27 @@ func _settings_journey() -> void:
 	await _checkpoint("07_settings_cancelled_main", "cancelled draft stayed out of applied settings")
 
 
+func _open_settings_section(panel: Control, caption: String) -> void:
+	var section_bar := panel.find_child("SettingsSections", true, false)
+	for node in section_bar.get_children():
+		if node is Button and node.text == caption:
+			await _click_control(node, "settings.section." + caption)
+			return
+	_require(false, "missing settings section: " + caption)
+
+
 func _deploy_journey() -> void:
-	var deploy_entry := _main_entry(&"deploy")
+	var deploy_entry := _main_entry(&"briefing")
 	_require(deploy_entry != null, "main menu deploy entry is missing")
 	if deploy_entry == null:
 		return
-	await _click_control(deploy_entry, "main.open_deploy")
+	await _click_control(deploy_entry, "main.open_preparation")
 	_require(await _wait_screen(&"deploy_shell", 6.0), "real main-menu input did not complete the Deploy route")
 	var deploy := ui_shell.call("get_deploy_page") as Control
 	_require(deploy != null and deploy.visible, "production Deploy page is missing")
 	if deploy == null:
 		return
-	await _checkpoint("08_deploy_open", "main-menu transition committed to production Deploy")
+	await _checkpoint("08_deploy_open", "lobby preparation entry opened dispatch")
 
 	var map_view := deploy.get("map_split_view") as Control
 	_require(map_view != null and map_view.visible, "Deploy map split view is missing")
@@ -223,18 +235,17 @@ func _deploy_journey() -> void:
 
 	await _click_control(_deploy_tab(deploy, &"objective"), "deploy.open_objective")
 	_require(_deploy_tab_id(deploy) == &"objective", "current-run commission tab did not become active")
-	await _click_control(_summary_button(deploy, &"objective"), "deploy.summary_objective")
-	_require(StringName(deploy.get("active_summary_page")) == &"objective", "objective summary did not become active")
-	await _checkpoint("14_deploy_objective", "current-run commission and objective summary available")
+	var ticket_text := _visible_summary_text(deploy)
+	var ticket_projection: Array = deploy.get("current_model").summary_projection.ticket
+	_require(ticket_text == "\n".join(ticket_projection), "Ticket differs from the saved departure configuration")
+	_require(ticket_text.contains("教学演练") and ticket_text.contains("撤离信标"), "Tutorial dispatch lost the training goal and extraction condition")
+	await _checkpoint("14_deploy_objective", "current-run commission and departure ticket available")
 
 	await _click_control(_deploy_tab(deploy, &"loadout"), "deploy.open_loadout")
 	_require(_deploy_tab_id(deploy) == &"loadout", "loadout tab did not become active")
-	await _click_control(_summary_button(deploy, &"config"), "deploy.summary_loadout")
-	_require(StringName(deploy.get("active_summary_page")) == &"config", "loadout summary did not become active")
-	_require(_visible_summary_text(deploy) != "", "loadout summary contains no concrete player-facing content")
-	await _click_control(_summary_button(deploy, &"effect"), "deploy.summary_run_effect")
-	_require(StringName(deploy.get("active_summary_page")) == &"effect", "current-run effect summary did not become active")
-	await _checkpoint("15_deploy_loadout_summary", "loadout and current-run summary pages available")
+	_require(_visible_summary_text(deploy).contains("协议"), "Loadout has no contextual effects")
+	_require((deploy.find_child("DeploySummaryTitle", true, false) as Label).text == "本次加成", "Loadout effects are not labelled")
+	await _checkpoint("15_deploy_loadout_summary", "loadout and current-run effects available together")
 
 	var back_main := deploy.get_node_or_null("PrimaryActionRoot/DeployNavMain") as Button
 	await _click_control(back_main, "deploy.return_main")
@@ -398,10 +409,6 @@ func _main_entry(entry_id: StringName) -> Button:
 
 func _deploy_tab(deploy: Control, tab_id: StringName) -> Button:
 	return (deploy.get("tab_buttons") as Dictionary).get(tab_id) as Button if deploy != null else null
-
-
-func _summary_button(deploy: Control, page_id: StringName) -> Button:
-	return (deploy.get("summary_buttons") as Dictionary).get(page_id) as Button if deploy != null else null
 
 
 func _long_term_tab(long_term: Control, module_id: StringName) -> Button:
@@ -585,7 +592,7 @@ func _evidence_snapshot(action: String, kind: String) -> Dictionary:
 		"focus": String(focus.name) if focus != null else "",
 		"settings_state": String(settings_manager.call("get_transaction_state")) if settings_manager != null else "",
 		"deploy_tab": String(_deploy_tab_id(deploy)),
-		"deploy_summary": StringName(deploy.get("active_summary_page")) if deploy != null else &"",
+		"deploy_summary": _visible_summary_text(deploy) if deploy != null else "",
 		"map": map_view.call("projection_snapshot") if map_view != null else {},
 		"warehouse_batch": deploy.call("get_warehouse_batch_snapshot") if deploy != null else {},
 		"long_term_module": StringName(long_term.get("displayed_module_id")) if long_term != null else &"",

@@ -5,7 +5,7 @@ const InventoryPanelScript := preload("res://scripts/ui/inventory/inventory_pane
 const RunUIViewModelScript := preload("res://scripts/ui/shell/run_ui_view_model.gd")
 const DeployPrepModelScript := preload("res://scripts/ui/deploy_prep/deploy_prep_model.gd")
 
-const DISPLAY_FONT_PATH := "res://assets/fonts/FusionPixel.otf"
+const DISPLAY_FONT_PATH := "res://assets/fonts/FZXS12.ttf"
 const READABLE_FONT_PATH := "res://assets/fonts/NotoSansCJKsc-Regular.otf"
 const PASS_MARKER := "I4_FONT_ROLE_RASTER=PASS"
 const FAIL_MARKER := "I4_FONT_ROLE_RASTER=FAIL"
@@ -20,27 +20,27 @@ func _initialize() -> void:
 func _run() -> void:
 	var display := SkinKit.pixel_font() as FontVariation
 	var readable := SkinKit.readable_font() as FontVariation
-	_expect(display != null and readable != null and display != readable, "display and readable roles still share one font object")
+	_expect(display != null and readable != null and display == readable, "display and readable roles must resolve the shared UI font")
 	if display != null:
-		_expect(_base_path(display) == DISPLAY_FONT_PATH, "display role is not FusionPixel")
+		_expect(_base_path(display) == DISPLAY_FONT_PATH, "display role is not FZXS12")
 		_expect(_fallback_paths(display).has(READABLE_FONT_PATH), "display role lost explicit CJK fallback")
 		var display_file := display.base_font as FontFile
-		_expect(display_file != null and display_file.antialiasing == TextServer.FONT_ANTIALIASING_NONE, "pixel display font is antialiased")
+		_expect(display_file != null and display_file.antialiasing == TextServer.FONT_ANTIALIASING_GRAY, "pixel display font must use grayscale antialiasing")
 		_expect(display_file != null and display_file.subpixel_positioning == TextServer.SUBPIXEL_POSITIONING_DISABLED, "pixel display font uses subpixel positioning")
 	if readable != null:
-		_expect(_base_path(readable) == DISPLAY_FONT_PATH, "readable role is not FusionPixel")
+		_expect(_base_path(readable) == DISPLAY_FONT_PATH, "readable role is not FZXS12")
 		_expect(_fallback_paths(readable).has(READABLE_FONT_PATH), "readable role lost explicit Noto glyph fallback")
 		var readable_file := readable.base_font as FontFile
-		_expect(readable_file != null and readable_file.antialiasing == TextServer.FONT_ANTIALIASING_NONE, "readable FusionPixel font is antialiased")
-		_expect(readable_file != null and readable_file.subpixel_positioning == TextServer.SUBPIXEL_POSITIONING_DISABLED, "readable FusionPixel font uses subpixel positioning")
+		_expect(readable_file != null and readable_file.antialiasing == TextServer.FONT_ANTIALIASING_GRAY, "readable FZXS12 font must use grayscale antialiasing")
+		_expect(readable_file != null and readable_file.subpixel_positioning == TextServer.SUBPIXEL_POSITIONING_DISABLED, "readable FZXS12 font uses subpixel positioning")
 
 	var theme := SkinKit.player_ui_theme()
-	_expect(_base_path(theme.default_font as FontVariation) == DISPLAY_FONT_PATH, "theme default is not FusionPixel")
+	_expect(_base_path(theme.default_font as FontVariation) == DISPLAY_FONT_PATH, "theme default is not FZXS12")
 	for theme_type in [&"Label", &"TooltipLabel", &"PopupMenu", &"LineEdit"]:
-		_expect(_base_path(theme.get_font(&"font", theme_type) as FontVariation) == DISPLAY_FONT_PATH, "%s is not FusionPixel" % theme_type)
+		_expect(_base_path(theme.get_font(&"font", theme_type) as FontVariation) == DISPLAY_FONT_PATH, "%s is not FZXS12" % theme_type)
 	for theme_type in [&"Button", &"MenuButton", &"TabBar"]:
-		_expect(_base_path(theme.get_font(&"font", theme_type) as FontVariation) == DISPLAY_FONT_PATH, "%s is not FusionPixel" % theme_type)
-	_expect(_base_path(theme.get_font(&"normal_font", &"RichTextLabel") as FontVariation) == DISPLAY_FONT_PATH, "rich body text is not FusionPixel")
+		_expect(_base_path(theme.get_font(&"font", theme_type) as FontVariation) == DISPLAY_FONT_PATH, "%s is not FZXS12" % theme_type)
+	_expect(_base_path(theme.get_font(&"normal_font", &"RichTextLabel") as FontVariation) == DISPLAY_FONT_PATH, "rich body text is not FZXS12")
 
 	var title := Label.new()
 	var body := Label.new()
@@ -50,9 +50,9 @@ func _run() -> void:
 	SkinKit.apply_composition_label(body, &"body")
 	SkinKit.apply_label_token(numeric, &"numeric")
 	SkinKit.apply_button_token(short_button, &"secondary", &"button")
-	_expect(_base_path(title.get_theme_font("font") as FontVariation) == DISPLAY_FONT_PATH, "localized title is not FusionPixel")
-	_expect(_base_path(body.get_theme_font("font") as FontVariation) == DISPLAY_FONT_PATH, "body composition is not FusionPixel")
-	_expect(_base_path(short_button.get_theme_font("font") as FontVariation) == DISPLAY_FONT_PATH, "localized button is not FusionPixel")
+	_expect(_base_path(title.get_theme_font("font") as FontVariation) == DISPLAY_FONT_PATH, "localized title is not FZXS12")
+	_expect(_base_path(body.get_theme_font("font") as FontVariation) == DISPLAY_FONT_PATH, "body composition is not FZXS12")
+	_expect(_base_path(short_button.get_theme_font("font") as FontVariation) == DISPLAY_FONT_PATH, "localized button is not FZXS12")
 	_expect(_base_path(numeric.get_theme_font("font") as FontVariation) == DISPLAY_FONT_PATH, "numeric token lost the intentional pixel role")
 	_expect(title.get_meta("ui_font_token", &"") == &"page_title", "title has no semantic font token")
 	_expect(body.get_meta("ui_font_token", &"") == &"body", "body has no semantic font token")
@@ -82,8 +82,8 @@ func _run() -> void:
 	)
 	var inventory_title := inventory.get("title_label") as Label
 	var inventory_summary := inventory.get("summary_label") as Label
-	_expect(_base_path(inventory_title.get_theme_font("font") as FontVariation) == DISPLAY_FONT_PATH, "inventory title is not FusionPixel")
-	_expect(_base_path(inventory_summary.get_theme_font("font") as FontVariation) == DISPLAY_FONT_PATH, "inventory summary is not FusionPixel")
+	_expect(_base_path(inventory_title.get_theme_font("font") as FontVariation) == DISPLAY_FONT_PATH, "inventory title is not FZXS12")
+	_expect(_base_path(inventory_summary.get_theme_font("font") as FontVariation) == DISPLAY_FONT_PATH, "inventory summary is not FZXS12")
 	var use_button := inventory.find_child("InventoryUseButton", true, false) as Button
 	_expect(use_button != null and use_button.get_meta("ui_control_size_class", &"") == &"compact", "compact item action did not use the compact nine-slice contract")
 	if use_button != null:
@@ -165,7 +165,7 @@ func _expect(condition: bool, message: String) -> void:
 
 func _finish() -> void:
 	if failures.is_empty():
-		print("%s primary=FusionPixel fallback=Noto aa=pixel sizes=integer frame_safe=compact,large rarity=natural" % PASS_MARKER)
+		print("%s primary=FZXS12 fallback=Noto aa=gray sizes=integer frame_safe=compact,large rarity=natural" % PASS_MARKER)
 		quit(0)
 		return
 	for failure in failures:

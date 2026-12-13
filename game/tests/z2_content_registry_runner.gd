@@ -139,7 +139,11 @@ func _test_stability(registry) -> void:
 	var source := FileAccess.get_file_as_string("res://scripts/core/content/content_def_registry.gd").replace("\r\n", "\n")
 	var start := source.find("func setup_defaults() -> void:")
 	var end := source.find("\n\nfunc ", start + 1)
-	_check(source.substr(start, end - start).strip_edges().sha256_text() == LEGACY_BODY_SHA, "legacy setup_defaults body unchanged")
+	# The pixel-font build added a single revision tick. Pin both the delivered
+	# method and its pre-tick definitions so no catalog changes can hide here.
+	var delivered := source.substr(start, end - start).strip_edges()
+	_check(delivered.sha256_text() == "01cbb674eb4bec400ad96cff3bac2c1255116e2cee075e84e6b716c779b97571", "delivered setup_defaults body unchanged")
+	_check(delivered.replace("\t_revision += 1\n", "").sha256_text() == LEGACY_BODY_SHA, "legacy setup_defaults body unchanged")
 	var isolated: Dictionary = registry.snapshot()
 	isolated["item.eq_folding_shovel"].definition.purchase_price = 1
 	var returned: Dictionary = registry.get_content_def("item.eq_folding_shovel")

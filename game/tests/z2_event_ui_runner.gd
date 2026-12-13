@@ -203,7 +203,12 @@ func _press(id: String) -> void:
 	_check(false, "missing option " + id)
 
 func _receipts() -> void:
+	# Room entry prepares the service even before a principal has been typed.
 	_open("savings")
+	var initial := Events.choose(runtime.context, Vector2i(2, 2), "savings", "prepare")
+	_check(initial.get("ok", false), "savings service prepared on arrival")
+	var current := _open("savings", false)
+	_check(not current.requires_prepare and current.prepared, "automatic quote ready")
 	var adapter: Control = scene.z2_event_adapter
 	var amount := adapter.find_child("EventAmount", true, false) as SpinBox
 	_check(amount != null, "real amount input mounted")
@@ -218,6 +223,18 @@ func _receipts() -> void:
 		_check(found, "typed amount reaches core quote")
 		if not found:
 			print("AMOUNT_DIAGNOSTIC ", scene.last_command_result, " / ", quote)
+		var revised := adapter.find_child("EventAmount", true, false) as SpinBox
+		_check(revised != null and int(revised.value) == 24, "principal remains editable after quote")
+		if revised != null:
+			var balance: int = runtime.context.asset_ledger.get_currency(&"black_coin")
+			revised.get_line_edit().text = "11"
+			await _press("deposit")
+			_check(runtime.context.asset_ledger.get_currency(&"black_coin") == balance, "editing amount cannot debit the previous quote")
+			_check("报价" in str(adapter.dialogue._feedback.text), "amount change requests new quote")
+			await _press("prepare")
+			await _press("deposit")
+			_check(runtime.context.asset_ledger.get_currency(&"black_coin") == balance - 11, "one debit at the revised principal")
+			_check(adapter.find_child("EventAmount", true, false) == null, "no input after committed deposit")
 	_open("expand")
 	await _press("prepare")
 	var before: int = runtime.context.asset_ledger.get_currency(&"black_coin")

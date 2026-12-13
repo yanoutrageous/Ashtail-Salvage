@@ -115,7 +115,7 @@ static func map_runtime_config(map_id: String, seed_value: int, run_start_config
 
 static func commission_definitions() -> Array[Dictionary]:
 	return [
-		_commission("commission_recover_supply", "回收补给箱", "成功撤离时带回至少 2 件非消耗品。", &"recover_non_consumables", 2, 25),
+		_commission("commission_recover_supply", "回收补给箱", "带回本局新获得的 2 件非消耗品。自带装备不计。", &"recover_non_consumables", 2, 25),
 		_commission("commission_route_survey", "路线勘察", "本局探索 12 个不同房间。", &"unique_rooms", 12, 20),
 		_commission("commission_anomaly_cleanup", "异常清理", "击败 2 个怪物遭遇。", &"monsters_defeated", 2, 30),
 		_commission("commission_open_crates", "开箱记录", "打开 2 个宝箱。", &"chests_opened", 2, 25),
@@ -364,7 +364,7 @@ static func codex_subject(entry_id: String) -> Dictionary:
 
 static func is_shop_unlocked(definition: Dictionary, meta: Dictionary) -> bool:
 	if Z2Rules.applies_to(meta):
-		return Z2ContentEligibility.is_eligible(str(definition.get("item_id", "")), "camp_shop", Z2ContentEligibility.freeze_profile(meta))
+		return int(meta.get("profile_level", 0)) >= 2 and Z2ContentEligibility.is_eligible(str(definition.get("item_id", "")), "camp_shop", Z2ContentEligibility.freeze_profile(meta))
 	match str(definition.get("unlock_kind", "default")):
 		"research":
 			return _array(meta.get("research_completed_ids", [])).has(str(definition.get("unlock_value", "")))
@@ -428,3 +428,25 @@ static func _collectible_ids(start_index: int, end_index: int) -> Array[String]:
 
 static func _array(value: Variant) -> Array:
 	return value.duplicate(true) if value is Array else []
+
+
+static func count_non_consumables(items: Array, run_start: Dictionary = {}) -> int:
+	# A returning item keeps its instance ID through drops, re-equips and saves.
+	# Another copy of the same template found underground is a new recovery.
+	var seen := {}
+	for key in ["selected_equipment_ids", "selected_consumable_ids", "selected_equipment_items", "selected_consumable_items"]:
+		for entry in run_start.get(key, []):
+			var carried_id := str(entry.get("instance_id", "")) if entry is Dictionary else str(entry)
+			if not carried_id.is_empty():
+				seen[carried_id] = true
+	var count := 0
+	for item in items:
+		if not item is Dictionary or str(item.get("item_type", "")) == "consumable":
+			continue
+		var id := str(item.get("instance_id", ""))
+		if seen.has(id):
+			continue
+		if not id.is_empty():
+			seen[id] = true
+		count += 1
+	return count
