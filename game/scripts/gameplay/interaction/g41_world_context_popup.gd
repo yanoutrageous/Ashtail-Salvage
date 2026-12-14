@@ -5,6 +5,7 @@ const Desk := preload("res://scripts/ui/deploy_prep/dispatch_desk_art.gd")
 const FieldSkin := preload("res://scripts/ui/run_surface/run_vector_skin.gd")
 
 signal pickup_requested(instance_id: String)
+signal replacement_opened
 signal replace_requested(ground_instance_id: String, drop_instance_id: String)
 signal chest_open_requested
 signal event_open_requested(payload: Dictionary)
@@ -40,6 +41,10 @@ var room_bounds := Rect2(Vector2.ZERO, Vector2(1280, 720))
 var gameplay_focus_rect := Rect2()
 var reserved_rects: Array[Rect2] = []
 var last_signature := ""
+var _content_scale := 0.0
+var _content_interact_hint := ""
+var _placed_inputs: Array = []
+var _placed_origin := Vector2.ZERO
 var current_context: Dictionary = {}
 var replacement_ground_id := ""
 var event_feedback: Dictionary = {}
@@ -76,9 +81,33 @@ func apply_context(context: Dictionary) -> void:
 	room_bounds = Rect2(context.get("room_bounds", room_bounds))
 	gameplay_focus_rect = Rect2(context.get("gameplay_focus_rect", Rect2()))
 	reserved_rects = _rect_array(context.get("reserved_rects", []))
-	context_items = _dictionary_array(context.get("items", []))
-	inventory_items = _dictionary_array(context.get("inventory_items", []))
+	# Movement changes placement every frame, not the item descriptions. Compare
+	# against the previous deep snapshot so in-place ledger edits still invalidate.
+	# Follow-camera pans move the room's focus rectangle as well as the
+	# two points. Treat them all as layout; keep a private copy of HUD blockers.
+	for field in ["player_world_pos", "world_pos", "gameplay_focus_rect"]:
+		if current_context.has(field) and context.has(field):
+			current_context[field] = context[field]
+	if current_context.has("reserved_rects") and context.has("reserved_rects"):
+		current_context["reserved_rects"] = reserved_rects
+	var ui_scale := Art10UISkinKitScript.runtime_ui_scale_factor()
+	var interact_hint := SemanticActionHintScript.current_display_label(&"interact") if context_kind == &"event" else ""
+	if (
+		not last_signature.is_empty()
+		and _content_scale == ui_scale
+		and _content_interact_hint == interact_hint
+		and current_context == context
+	):
+		if not event_feedback.is_empty() and not _event_feedback_matches_context():
+			event_feedback.clear()
+		visible = true
+		_place_near_anchor()
+		return
+	_content_scale = ui_scale
+	_content_interact_hint = interact_hint
 	current_context = context.duplicate(true)
+	context_items = _dictionary_array(current_context.get("items", []))
+	inventory_items = _dictionary_array(current_context.get("inventory_items", []))
 	if not _event_feedback_matches_context():
 		event_feedback.clear()
 	if replacement_ground_id != "" and not _contains_instance(context_items, replacement_ground_id):
@@ -93,6 +122,7 @@ func apply_context(context: Dictionary) -> void:
 
 func clear_context() -> void:
 	visible = false
+	_placed_inputs.clear()
 	context_kind = &"none"
 	context_items.clear()
 	inventory_items.clear()
@@ -332,7 +362,7 @@ func _rebuild(context: Dictionary) -> void:
 	item_scroll.visible = (context_kind == &"ground_loot") or (context_kind == &"chest" and not unopened and not empty_chest)
 	item_scroll.custom_minimum_size.y = minf(ROW_HEIGHT * maxf(1.0, float(context_items.size())), ROW_HEIGHT * 3.0)
 	if context_kind in [&"ground_loot", &"chest"]:
-		item_scroll.custom_minimum_size.y *= scale_factor
+		item_scroll.custom_minimum_size.y = (item_scroll.custom_minimum_size.y + minf(3, context_items.size()) * 10) * scale_factor
 	status_label.text = ""
 	status_label.visible = false
 	_apply_event_feedback()
@@ -431,10 +461,13 @@ func _build_replacement_rows(incoming: Dictionary, backpack_remaining: int) -> v
 		var eligible := backpack_remaining + candidate_weight >= incoming_weight
 		var choose := Button.new()
 		choose.name = "ReplacementCandidateButton"
-		choose.text = "放下" if eligible else "容量不足"
+		var loses_progress := bool(current_context.get("supply_tracking", false)) and not incoming.has("_order_remaining") and M7ContentCatalog.count_non_consumables([item], current_context.get("supply_origin", {})) > 0
+		choose.text = ("委托 -1" if loses_progress else "放下") if eligible else "容量不足"
 		choose.custom_minimum_size = Vector2(56, ROW_HEIGHT)
 		choose.disabled = not eligible
 		choose.tooltip_text = "放下该物品并拾取地面物。" if eligible else "即使放下该物品，背包容量仍不足。"
+		if eligible and loses_progress:
+			choose.tooltip_text = "放下这件会减少委托进度。仍要换入？"
 		_style_button(choose, &"warning" if eligible else &"secondary", 12)
 		choose.pressed.connect(func() -> void: replace_requested.emit(replacement_ground_id, candidate_id))
 		row.add_child(choose)
@@ -464,8 +497,11 @@ func _build_item_rows(items: Array[Dictionary], backpack_remaining: int) -> void
 		item_button.custom_minimum_size = Vector2(156, ROW_HEIGHT)
 		item_button.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		item_button.clip_text = true
-		item_button.text = _context_item_text(presentation)
+		var needed := int(item.get("_order_remaining", 0))
+		item_button.text = ("[委托] " if needed > 0 else "") + _context_item_text(presentation)
 		item_button.tooltip_text = String(presentation.get("detail_text", "尚未选择物品。"))
+		if needed > 0:
+			item_button.tooltip_text = "委托还差 %d 件，带出后交付。\n" % needed + item_button.tooltip_text
 		_apply_item_icon(item_button, item)
 		_style_button(item_button, &"secondary", 13)
 		if context_kind in [&"ground_loot", &"chest"]:
@@ -652,10 +688,10 @@ func _replacement_candidate_meta_text(presentation: Dictionary) -> String:
 
 func _context_item_text(presentation: Dictionary) -> String:
 	var item_meta: Array[String] = [String(presentation.get("rarity_text", "[?] 未鉴定"))]
-	var collectible_level_text := String(presentation.get("collectible_level_text", ""))
-	if collectible_level_text != "":
-		item_meta.append(collectible_level_text)
 	item_meta.append("重%s" % presentation.get("weight", 0))
+	var value := int(presentation.get("base_value", 0))
+	if value > 0:
+		item_meta.append("值%d" % value)
 	return "%s ×%d\n%s" % [
 		String(presentation.get("display_name", "未命名物资")),
 		int(presentation.get("quantity", 1)),
@@ -671,7 +707,15 @@ func _place_near_anchor() -> void:
 	var parent_canvas := get_parent() as CanvasItem
 	if parent_canvas != null:
 		parent_scale = parent_canvas.get_global_transform().get_scale().abs()
-	scale = Vector2(1.0 / maxf(parent_scale.x, 0.001), 1.0 / maxf(parent_scale.y, 0.001))
+	var target_scale := Vector2(1.0 / maxf(parent_scale.x, 0.001), 1.0 / maxf(parent_scale.y, 0.001))
+	# apply_context, deferred content fitting and _process can all land in one
+	# frame. A resized panel or an externally moved card still needs placement.
+	var inputs := [context_kind, anchor_world, player_world, has_player_world, room_bounds,
+		gameplay_focus_rect, reserved_rects, target_scale, popup_size]
+	if inputs == _placed_inputs and position == _placed_origin and size == popup_size and scale == target_scale:
+		return
+	_placed_inputs = inputs
+	scale = target_scale
 	var effective_size := popup_size * scale
 	var safe_left := room_bounds.position.x + 8.0
 	var safe_right := room_bounds.end.x - 8.0
@@ -745,6 +789,7 @@ func _place_near_anchor() -> void:
 		clampf(best_position.y, safe_top, max_y)
 	)
 	size = popup_size
+	_placed_origin = position
 	set_meta("placement_mode", &"contextual_anchor")
 	set_meta("placement_rect", Rect2(position, effective_size))
 	set_meta("placement_safe_rect", room_bounds)
@@ -792,7 +837,9 @@ func _context_signature(context: Dictionary) -> String:
 	var ids: Array[String] = []
 	for item in context_items:
 		var presentation := RunUIViewModel.item_presentation(item)
-		ids.append("%s:%s:%s:%s:%s:%s:%s:%s" % [
+		ids.append("%s:%s:%s:%s:%s:%s:%s:%s:%s:%s" % [
+			item.get("_order_remaining", -1),
+			presentation.get("base_value", 0),
 			String(item.get("instance_id", "")),
 			String(presentation.get("display_name", "未命名物资")),
 			int(presentation.get("weight", 0)),
@@ -816,6 +863,7 @@ func _context_signature(context: Dictionary) -> String:
 	var payload: Dictionary = context.get("payload", {})
 	var last_result: Dictionary = payload.get("last_result", {})
 	var parts: Array[String] = [
+		str(context.get("supply_tracking", false)),
 		String(context_kind),
 		str(Art10UISkinKitScript.runtime_ui_scale_factor()),
 		str(context.get("opened_once", false)),
@@ -871,6 +919,7 @@ func _begin_replacement(instance_id: String) -> void:
 	if instance_id == "":
 		return
 	replacement_ground_id = instance_id
+	replacement_opened.emit()
 	last_signature = ""
 	_rebuild(current_context)
 	_place_near_anchor()
@@ -899,5 +948,6 @@ func _dictionary_array(value: Variant) -> Array[Dictionary]:
 	if value is Array:
 		for raw_item in value as Array:
 			if raw_item is Dictionary:
-				result.append((raw_item as Dictionary).duplicate(true))
+				# Already isolated by apply_context's deep snapshot.
+				result.append(raw_item as Dictionary)
 	return result

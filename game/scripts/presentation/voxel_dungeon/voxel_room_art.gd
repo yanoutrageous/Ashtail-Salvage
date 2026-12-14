@@ -7,7 +7,7 @@ const FLOOR_Y := 0.06
 const STONE := Color("#666c68")
 const MORTAR := Color("#292e30")
 const BRICK := Color("#69706c")
-const WALL_CAP := Color("#102a2c")
+const WALL_CAP := Color("#214047")
 const BLOCK_EDGE := Color("#8b8c7e")
 const METAL := Color("#465354")
 const BRASS := Color("#ad8a5b")
@@ -24,6 +24,17 @@ enum Finish { STONE, IRON, WOOD, BRONZE, GLOW, PAVING }
 const DUNGEON_SHELL := preload("res://assets/B_event_rooms/B_room_shell.glb")
 static var floor_meshes: Array[Mesh] = []
 static var gate_mesh: ArrayMesh
+static var _breakable_meshes: Dictionary = {}
+static var _main_boxes: Array = []
+
+
+# Main-thread builds only. Reading from a new primitive with a busy renderer
+# can force a sync. The room worker receives its own arrays as before.
+static func _main_box_arrays() -> Array:
+	if _main_boxes.is_empty():
+		_main_boxes = BoxMesh.new().get_mesh_arrays()
+	return _main_boxes
+
 
 const WALL_HEIGHT := 1.55
 const GATE_TRACK := 0.15
@@ -45,7 +56,7 @@ var default_group := ""
 
 
 func build(entry: Dictionary) -> Node3D:
-	var faces := prepare_room_faces(entry, BoxMesh.new().get_mesh_arrays())
+	var faces := prepare_room_faces(entry, _main_box_arrays())
 	return mount_room_faces(faces)
 
 
@@ -117,7 +128,7 @@ func mount_room_faces(faces: Dictionary) -> Node3D:
 func build_event_shell(walls: Array, room_key := "event masonry") -> Node3D:
 	growth_key = room_key
 	rng.seed = hash("event masonry")
-	boxes = BoxMesh.new().get_mesh_arrays()
+	boxes = _main_box_arrays()
 	stone = Color("#626b66")
 	var shell := Node3D.new()
 	shell.name = "VoxelArchitecture"
@@ -150,7 +161,7 @@ func _build_shell_faces(walls: Array) -> void:
 
 
 func build_offering_altar(rect: Rect2, units: Array) -> Node3D:
-	boxes = BoxMesh.new().get_mesh_arrays()
+	boxes = _main_box_arrays()
 	rng.seed = 26
 	var altar := Node3D.new()
 	altar.name = "OfferingAltarStonework"
@@ -262,7 +273,7 @@ func build_offering_altar(rect: Rect2, units: Array) -> Node3D:
 
 
 func build_cage_hardware() -> Node3D:
-	boxes = BoxMesh.new().get_mesh_arrays()
+	boxes = _main_box_arrays()
 	rng.seed = 41
 	var cage := Node3D.new()
 	cage.name = "CageHardware"
@@ -292,9 +303,24 @@ func build_cage_hardware() -> Node3D:
 
 
 func build_breakables(props: Array) -> Node3D:
-	boxes = BoxMesh.new().get_mesh_arrays()
 	var furniture := Node3D.new()
 	furniture.name = "BreakableFurniture"
+	# All slots are authored. Use the actual rectangle too, since a barrel
+	# with the same name sits farther south in a combat room. Never share
+	# nodes, health, visibility, layer masks, materials overridden on a node,
+	# or fragment transforms between rooms.
+	var layout: Array = []
+	for prop: Dictionary in props:
+		layout.append([String(prop.id), String(prop.kind), Rect2(prop.rect)])
+	if _breakable_meshes.has(layout):
+		for record: Dictionary in _breakable_meshes[layout]:
+			var child := MeshInstance3D.new()
+			child.name = record.name
+			child.mesh = record.mesh
+			child.set_meta("B_assembly", record.assembly)
+			furniture.add_child(child)
+		return furniture
+	boxes = _main_box_arrays()
 	for prop: Dictionary in props:
 		rng.seed = hash(prop.id)
 		var rect: Rect2 = prop.rect
@@ -307,6 +333,12 @@ func build_breakables(props: Array) -> Node3D:
 				_breakable_urn(rect, prop.id)
 		_breakable_fragments(rect, prop.id, StringName(prop.kind))
 	_finish(furniture)
+	var entries: Array = []
+	for piece: MeshInstance3D in furniture.get_children():
+		entries.append({"name": piece.name, "mesh": piece.mesh, "assembly": piece.get_meta("B_assembly")})
+	if _breakable_meshes.size() >= 12:
+		_breakable_meshes.erase(_breakable_meshes.keys().front())
+	_breakable_meshes[layout] = entries
 	return furniture
 
 
@@ -377,7 +409,7 @@ func build_gate() -> Node3D:
 		instance.mesh = gate_mesh
 		gate.add_child(instance)
 		return gate
-	boxes = BoxMesh.new().get_mesh_arrays()
+	boxes = _main_box_arrays()
 	for i in 9:
 		var x := -0.96 + i * 0.24
 		var weight := 0.14 if i in [0, 4, 8] else 0.09
@@ -521,7 +553,7 @@ func _threshold(direction: Vector2i) -> void:
 
 
 func _wall_face_tint() -> Color:
-	return Color("#293841").lerp(stone, 0.04)
+	return Color("#33454f").lerp(stone, 0.08)
 
 
 func _wall_cap_tint(face_mix: float) -> Color:
@@ -921,6 +953,13 @@ func _pipe_run(p: Vector3, length: float, turn: float) -> void:
 	var material := "ArchitectureWallsPipe"
 	var basis := Basis(Vector3.UP, turn)
 	var coupling := Color("#be8b55")
+	# Weathered compression fitting. Reuses the pipe and collar batches.
+	var joint := p + basis * Vector3(-length * 0.045, 0, 0)
+	_box(joint, Vector3(0.39, 0.29, 0.28), Color("#45655e"), material, turn, Finish.BRONZE)
+	for sign_x in [-1.0, 1.0]:
+		var ring := joint + basis * Vector3(sign_x * 0.165, 0, 0)
+		_box(ring, Vector3(0.067, 0.348, 0.338), coupling, material, turn, Finish.BRONZE)
+		_box(ring + Vector3.UP * 0.18, Vector3(0.08, 0.048, 0.088), METAL, material, turn, Finish.IRON)
 	_box(p, Vector3(length, 0.21, 0.21), tint, material, turn, Finish.BRONZE)
 	_box(p + Vector3.UP * 0.108, Vector3(length, 0.018, 0.092), tint.lightened(0.13), material, turn, Finish.BRONZE)
 	for end in [-1.0, 1.0]:
@@ -1118,7 +1157,48 @@ func _altar(rect: Rect2, id: String) -> void:
 	for direction in [Vector3.LEFT, Vector3.RIGHT, Vector3.FORWARD, Vector3.BACK]:
 		_box(p + Vector3.UP * 1.41 + direction * 0.45, Vector3(0.20, 0.13, 0.20), BRASS, id, PI * 0.25, Finish.BRONZE)
 	_stone_block(p + Vector3.UP * 1.52, Vector3(0.57, 0.27, 0.57), DARK_OAK, 0.095, id, PI * 0.25, Finish.IRON)
-	_stone_block(p + Vector3.UP * 1.744, Vector3(0.38, 0.34, 0.38), RED, 0.10, id, PI * 0.25, Finish.GLOW)
+	_stone_block(p + Vector3.UP * 1.65, Vector3(0.64, 0.10, 0.64), BRASS, 0.044, id, PI * 0.25, Finish.BRONZE)
+	_stone_block(p + Vector3.UP * 1.77, Vector3(0.49, 0.22, 0.49), RED, 0.08, id, PI * 0.25, Finish.GLOW)
+	_stone_block(p + Vector3.UP * 1.908, Vector3(0.32, 0.10, 0.32), Color("#ffad52"), 0.043, id, PI * 0.25, Finish.GLOW)
+	_box(p + Vector3.UP * 1.967, Vector3(0.135, 0.025, 0.135), Color("#ffedb8"), id, PI * 0.25, Finish.GLOW)
+	# The same company ratchet as the gate. Parts are merged into the
+	# original prop batch, with no extra SceneTree nodes or collision.
+	_bonded_dial(p, size, id)
+
+
+func _bonded_dial(p: Vector3, size: Vector2, id: String) -> void:
+	if size.x < 3.45 or size.y < 2.0:
+		return
+	var width := minf(1.0,size.x/5.0)
+	var iron := METAL.darkened(.28)
+	var edge := BRASS.lightened(.14)
+	var enamel := Color("#477c70")
+	for fl in [-1.,1.]:
+		var side := float(fl)
+		# Recess the number plates on the two wings of the raised table.
+		var center := p+Vector3(side*size.x*.285,.855,.0)
+		_box(center,Vector3(.74*width,.143,.96),iron,id,0.,Finish.IRON)
+		_box(center+Vector3.UP*.075,Vector3(.64*width,.034,.872),enamel.darkened(.43),id,0.,Finish.BRONZE)
+		_box(center+Vector3.UP*.102,Vector3(.39*width,.026,.39*width),BRASS.darkened(.16),id,PI*.25,Finish.BRONZE)
+		_box(center+Vector3.UP*.119,Vector3(.215*width,.019,.215*width),iron,id,PI*.25,Finish.IRON)
+		for end in [-1.,1.]:
+			var bar := center + Vector3(0,.11,.379*float(end))
+			_box(bar, Vector3(.55*width,.07,.08),edge,id,0.,Finish.BRONZE)
+			var elbow := p + Vector3(side*size.x*.203,.866,float(end)*size.y*.186)
+			_box(elbow,Vector3(.42*width,.065,.078),BRASS.darkened(.19),id,-PI*.25*side*float(end),Finish.BRONZE)
+	# The old red signal stays at the top and remains the only emissive part.
+	# A dark ring of articulated teeth catches the lanterns when viewed from above.
+	for i in 8:
+		var yaw := PI*.25*i
+		var radial := Vector3(sin(yaw),0,cos(yaw))
+		var cog := p+Vector3.UP*1.362+radial*.668
+		_box(cog,Vector3(.218,.137,.215),iron,id,yaw,Finish.IRON)
+		_box(cog+Vector3.UP*.080,Vector3(.175,.033,.13),BRASS if i%2==0 else BRASS.darkened(.29),id,yaw,Finish.BRONZE)
+	# A low horizontal binding across the stair riser picks up the apron shadow.
+	var apron := p+Vector3(0,.58,size.y*.405)
+	_box(apron, Vector3(size.x*.59,.169,.065),iron,id,0.,Finish.IRON)
+	_box(apron+Vector3(0,.031,.036), Vector3(size.x*.51,.043,.034),BRASS.darkened(.14),id,0.,Finish.BRONZE)
+
 
 func _station(rect: Rect2, id: String, event: String) -> void:
 	if event == "trap":

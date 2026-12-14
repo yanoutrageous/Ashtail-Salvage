@@ -4,13 +4,13 @@ class_name TutorialService
 const SemanticActionHintScript := preload("res://scripts/core/input/semantic_action_hint.gd")
 
 const FIRST_RECOVERY_COPY := {
-	&"spawn_intro": ["1/4 首次回收", "先拾取一件练习物资，再从信标撤离。旗子标出危险的房间。"],
-	&"number_rule": ["2/4 读懂雷数", "右上角的 1 表示周围有一间雷房，斜角也算。\n左下是雷房，绕开它。"],
+	&"spawn_intro": ["1/4 首次回收", "带一件物资到撤离信标。\n黄旗标记危险房间。"],
+	&"number_rule": ["2/4 读懂雷数", "黄旗标出了左下雷房。\n走右门或下门。"],
 	&"mine_rule": ["踩中雷险", "受到伤害，封锁压力升高。可以出门绕行。"],
 	&"chest_rule": ["3/4 打开物资箱", "雷数为 0，周围没有雷。\n靠近红箱，按 {interact} 打开。"],
-	&"monster_rule": ["3/4 清理敌人", "避开红圈，绕到右侧。\n对准震胶，按 {attack}。"],
+	&"monster_rule": ["3/4 清理敌人", "绕到石台右边，避开亮区。\n对准震胶，按 {attack}。"],
 	&"drill_loot_exit": ["清理完成", "走到发光的掉落物旁按 {open_ground_loot} 拾取，\n再从右门去撤离点。"],
-	&"exit_goal": ["4/4 从信标撤离", "靠近信标，按 {request_extract} 确认撤离。"],
+	&"exit_goal": ["4/4 从信标撤离", "按 {request_extract} 查看清单，\n再确认撤离。"],
 }
 ## The first-recovery drill mine that the scanner flags for the player when the
 ## flag lesson is claimed. Keep in sync with TutorialMapCatalog's 3x2 layout.
@@ -47,7 +47,7 @@ const POPUP_DEFS := {
 	},
 	&"event_rule": {
 		"title": "狐狸旅商",
-		"message_template": "旅商可以将异常回收物折价出售为已锁定收益。已锁定收益即使作业失败也会保留。\n\n使用 {interact} 查看当前事件选项。\n\n调度台 A-7：公司不会知道，大概。",
+		"message_template": "靠近旅商，可用练习黑币治疗、买情报，或出售背包中的物品。\n\n使用 {interact} 查看当前事件选项。\n\n调度台 A-7：公司不会知道，大概。",
 		"blocking": false,
 		"once": false,
 		"room_scoped": true,
@@ -55,7 +55,7 @@ const POPUP_DEFS := {
 	},
 	&"dice_rule": {
 		"title": "赌徒",
-		"message_template": "赌徒会用一局骰子赌你的待结算收益。押注赢了能翻倍入账，输了则折损一部分。\n\n使用 {interact} 查看当前事件选项。\n\n调度台 A-7：公司不参与赌博。公司只统计结果。",
+		"message_template": "一次押 20 黑币，输掉会扣掉全部押注。练习黑币不带出教学。也可以直接离开。\n\n使用 {interact} 查看当前事件选项。\n\n调度台 A-7：公司不参与赌博。公司只统计结果。",
 		"blocking": false,
 		"once": false,
 		"room_scoped": true,
@@ -63,7 +63,7 @@ const POPUP_DEFS := {
 	},
 	&"altar_rule": {
 		"title": "异常祭坛",
-		"message_template": "祭坛可以献祭生命值，换取已锁定收益。献祭不会让你当场倒下，但每献一次都更贵。\n\n使用 {interact} 查看当前事件选项。\n\n调度台 A-7：虔诚也是一种成本。",
+		"message_template": "用生命换黑币和物资。每次献祭后都可以离开，下次需要更多生命。\n\n使用 {interact} 查看当前事件选项。\n\n调度台 A-7：虔诚也是一种成本。",
 		"blocking": false,
 		"once": false,
 		"room_scoped": true,
@@ -71,7 +71,7 @@ const POPUP_DEFS := {
 	},
 	&"trap_rule": {
 		"title": "机关装置",
-		"message_template": "机关需要你动手拆解。战斗力足够时拆解成功，能拿到奖励；失败会受伤并升压。\n\n使用 {interact} 查看当前事件选项。\n\n调度台 A-7：拆解手册第一页写着：先确认值不值。",
+		"message_template": "靠近机关查看所需战力。不够时可以直接离开，强行拆解会受伤并升压。\n\n使用 {interact} 查看当前事件选项。\n\n调度台 A-7：拆解手册第一页写着：先确认值不值。",
 		"blocking": false,
 		"once": false,
 		"room_scoped": true,
@@ -195,7 +195,7 @@ static func trigger_for(context: RunContext, pos: Vector2i) -> StringName:
 			context.tutorial_popup["title"] = copy[0]
 			context.tutorial_popup["message"] = SemanticActionHintScript.replace_tokens_compact(copy[1], action_ids)
 			if teaching_purchase:
-				context.tutorial_popup["message"] = "拾取一件物资，再撤离。\n用 %d 点教学天赋点学插旗，标出危险房间。" % cost
+				context.tutorial_popup["message"] = "消耗 %d 教学天赋点。\n黄旗标记危险房间。" % cost
 				context.tutorial_popup["confirm_text"] = "学习插旗"
 			if trigger_id == &"number_rule":
 				# Stop the player here once: holding a direction key used to carry

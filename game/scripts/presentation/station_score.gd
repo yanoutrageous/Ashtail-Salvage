@@ -1,6 +1,7 @@
 extends Node
-## The station and the mine keep their place while inaudible. The drum
-## stem follows live encounters without restarting the exploration theme.
+## These cues have different tempi. Fade between full arrangements and
+## hold the exploration playhead during combat. Keep UI/foley on Effects.
+const COMBAT_SECTION := 8.0 * 4.0 * 60.0 / 148.0
 
 const DIR := "res://assets/audio/ropeway/"
 const FOOTSTEPS := [
@@ -29,6 +30,10 @@ var airborne := false
 var combat := false
 var quiet := false
 var pending_reload := false
+var next_section := 0
+var new_encounter := false
+var speaker: AudioStreamPlayer
+var voice_gain := 1.0
 
 
 func _ready() -> void:
@@ -59,6 +64,10 @@ func _exit_tree() -> void:
 
 
 func follow(place: StringName, fighting: bool, reading: bool) -> void:
+	if fighting and not combat:
+		new_encounter = true
+	elif not fighting:
+		new_encounter = false
 	combat = fighting
 	quiet = reading
 	if place == location:
@@ -76,22 +85,40 @@ func follow(place: StringName, fighting: bool, reading: bool) -> void:
 	stride = 0.0
 
 
+func lower_for_voice(source: AudioStreamPlayer) -> void:
+	speaker = source
+
+
 func _process(delta: float) -> void:
 	elapsed += delta
 	var hush := get_tree().paused or quiet
 	var yard := location == &"station" or (location == &"arrival" and elapsed > 2.9)
 	var cavern := location == &"mine" or (location == &"loss" and elapsed > 2.2)
-	var intensity := 0.46 if hush else 1.0
-	var song := 0.36 if yard else 0.0
+	var battle := combat and location == &"mine"
+	var speaking := is_instance_valid(speaker) and speaker.playing and not speaker.stream_paused
+	voice_gain = move_toward(voice_gain, 0.60 if speaking else 1.0, delta * (7.5 if speaking else 1.12))
+	var intensity := (0.32 if hush else 1.0) * voice_gain
+	var song := 0.34 if yard else 0.0
 	if flourish.playing:
 		song *= 0.32
-	_fade(station, song * intensity, delta * 0.49)
-	_fade(below, (0.28 if cavern else 0.0) * intensity, delta * 0.36)
-	_fade(pulse, 0.34 if combat and cavern and not hush else 0.0, delta * 0.97, below.playing and not below.stream_paused)
+	if new_encounter and battle and not hush:
+		# Rotate phrase starts between encounters. A momentary state flicker
+		# during the release must never retrigger the first beat.
+		if not pulse.playing or pulse.stream_paused:
+			pulse.stream_paused = false
+			pulse.volume_linear = 0.00001
+			pulse.play(next_section * COMBAT_SECTION)
+			next_section = (next_section + 1) % 4
+		new_encounter = false
+	_fade(station, song * intensity, delta * (0.65 if yard else 1.25))
+	var mine_gain := 0.27 * intensity if cavern and not battle else 0.0
+	_fade(below, mine_gain, delta * (3.8 if battle else 0.81))
+	var fight_gain := 0.325 * intensity if battle and not new_encounter else 0.0
+	_fade(pulse, fight_gain, delta * (4.1 if battle and pulse.volume_linear < 0.08 else 1.7))
 
 
-func _fade(player: AudioStreamPlayer, target: float, amount: float, keep_time := false) -> void:
-	if target > 0.0 or keep_time:
+func _fade(player: AudioStreamPlayer, target: float, amount: float) -> void:
+	if target > 0.0:
 		if player.stream_paused:
 			player.stream_paused = false
 		if not player.playing:
@@ -100,7 +127,7 @@ func _fade(player: AudioStreamPlayer, target: float, amount: float, keep_time :=
 		return
 	var gain := move_toward(player.volume_linear, target, amount)
 	player.volume_linear = gain
-	if not keep_time and target == 0.0 and gain < 0.0001:
+	if target == 0.0 and gain < 0.0001:
 		player.stream_paused = true
 
 

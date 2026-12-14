@@ -174,6 +174,11 @@ var follow_enabled := false
 var player_controller: PlayerController
 var room_runtime_view
 var combat_art: CombatArt
+const RoomAmbience := preload("res://scripts/presentation/voxel_a1/dungeon_ambience.gd")
+var room_ambience: RoomAmbience
+var _salvage_run := ""
+var _handled_salvage := {}
+var _gray_event := {}
 var boss_arrival: BossArrival
 var _breakable_room := ""
 var _displayed_prop_health := {}
@@ -239,6 +244,8 @@ func _ready() -> void:
 	runtime_controller.background_axe_checkpoints = graphical_run
 	runtime_controller.background_damage_checkpoints = graphical_run
 	runtime_controller.background_room_checkpoints = graphical_run
+	if graphical_run:
+		runtime_controller.build_arrival_display = RunSceneUIBridgeScript.minimap_from_snapshot_or_intel
 	runtime_controller.bind_meta_progress_adapter(meta_progress_adapter)
 	runtime_controller.initialize_z2_session(save_manager)
 	run_context = runtime_controller.context
@@ -381,7 +388,18 @@ func _process(delta: float) -> void:
 	_update_room_camera(delta)
 	runtime_controller.finish_walking_checkpoint()
 	if runtime_controller.has_pending_combat_save():
-		var committed: Dictionary = runtime_controller.finish_pending_combat_save()
+		# If the first offscreen pass is due this very frame, don't also
+		# rebuild the HUD and swap cameras in it. Never wait for a missing
+		# viewport or for the optional foreground caches to finish.
+		var split_draw := false
+		if not pending_walk_crossing.is_empty() and not pending_walk_crossing.get("split_draw", false) and room_runtime_view != null:
+			var target_cell := Vector2i(pending_walk_crossing.from) + Vector2i(pending_walk_crossing.direction)
+			if run_context.get_current_pos() == pending_walk_crossing.from:
+				room_runtime_view.warm_neighbor_geometry(run_context, pending_walk_crossing.direction, player_controller.get_local_position())
+			if room_runtime_view.pending_first_room_draw(target_cell):
+				split_draw = true
+				pending_walk_crossing["split_draw"] = true
+		var committed: Dictionary = {} if split_draw else runtime_controller.finish_pending_combat_save()
 		if runtime_controller.has_pending_combat_save():
 			if not pending_walk_crossing.is_empty():
 				# Continue the approach a few pixels up to the threshold while
@@ -412,6 +430,8 @@ func _process(delta: float) -> void:
 	# A restored encounter starts advancing only after the player returns to it.
 	# In particular, a boss saved on its first tick must still be able to announce.
 	if persistence_controller.present_error() or not run_context.run_active or screen_state != SCREEN_RUN:
+		if room_ambience != null:
+			room_ambience.silence()
 		return
 	var input_blocked := _gameplay_input_blocked()
 	if room_runtime_view != null:
@@ -430,6 +450,8 @@ func _process(delta: float) -> void:
 			side = Vector2i(signf(move_vector.x), 0) if absf(move_vector.x) >= absf(move_vector.y) else Vector2i(0, signf(move_vector.y))
 		if side != Vector2i.ZERO:
 			room_runtime_view.warm_neighbor_geometry(run_context, side, player_controller.get_local_position())
+		elif crossing_left <= 0.0:
+			room_runtime_view.prefetch_neighbor_faces(run_context)
 	var previous_pos := player_controller.get_local_position()
 	player_controller.advance_locomotion(delta, move_vector)
 	_advance_transition_rejection_debounce(delta, move_vector)
@@ -512,8 +534,19 @@ func _advance_boss_arrival(delta: float, input_blocked: bool) -> bool:
 
 
 func _update_combat_art(delta: float, snapshot: Dictionary) -> void:
+	if room_ambience != null and screen_state == SCREEN_RUN and run_context.run_active and departure == null and not owns_menu_pause and is_visible_in_tree():
+		var speaking := combat_art != null and combat_art.fx != null and (combat_art.fx.reaction.playing or combat_art.fx.reply_kind != &"")
+		var room := String(snapshot.get("room_key", ""))
+		if room.is_empty():
+			room = run_context.cell_key(run_context.get_current_pos())
+		room_ambience.update_room(room, String(run_context.current_room_type), bool(snapshot.get("active", false)), speaking, delta)
 	if combat_art == null:
 		return
+	if combat_art.fx != null:
+		var in_focus := run_context.run_active and run_context.mode != &"tutorial" and not _gameplay_input_blocked()
+		combat_art.fx.talk_allowed = in_focus and pending_walk_crossing.is_empty() and not runtime_controller.has_pending_combat_save()
+		if not in_focus:
+			combat_art.fx.yield_to_panel()
 	var motion := player_controller.locomotion_snapshot()
 	if not pending_walk_crossing.is_empty():
 		motion["approach_velocity"] = Vector2(pending_walk_crossing.direction) * 0.37
@@ -521,6 +554,13 @@ func _update_combat_art(delta: float, snapshot: Dictionary) -> void:
 		delta, player_controller.get_local_position(), player_controller.get_facing_vector(),
 		snapshot, motion
 	)
+	_deliver_gray_line(delta,bool(snapshot.get("active", false)))
+	if run_surface != null and run_surface.has_method("apply_portrait"):
+		run_surface.apply_portrait(combat_art.portrait_cell if combat_art.portrait_cell >= 3 and run_context.mode != &"tutorial" else -1)
+		if combat_art.fx != null:
+			var sound := combat_art.fx
+			var audible := sound.voice_key if sound.talk_allowed else &""
+			run_surface.apply_aside(audible,sound.voice_age,sound.reaction.stream.get_length() if audible != &"" else 0.0)
 	var field_contact: Dictionary = combat_art.take_field_swing_contact()
 	if not field_contact.is_empty():
 		var contact_result: Dictionary = runtime_controller.commit_field_attack(field_contact)
@@ -919,9 +959,16 @@ func _build_playfield_visuals() -> void:
 	room_runtime_view.name = "G41RoomRuntimeView"
 	room_runtime_view.context_action_requested.connect(_on_world_context_action_requested)
 	room_layer.add_child(room_runtime_view)
+	# Both pressing G and clicking an overweight item open a swap chooser
+	# without dispatching a failed pickup. Report the actual reason, once.
+	if room_runtime_view.context_popup != null:
+		room_runtime_view.context_popup.replacement_opened.connect(_request_gray_line.bind(&"full"))
 	player_controller = PlayerScene.instantiate() as PlayerController
 	player_controller.name = "PlayerController"
 	player_layer.add_child(player_controller)
+	room_ambience = RoomAmbience.new()
+	room_ambience.name = "RoomAmbience"
+	add_child(room_ambience)
 	if not OS.get_cmdline_user_args().has("--classic-2d"):
 		combat_art = CombatArt.new()
 		combat_art.name = "VoxelCombatArt"
@@ -1491,6 +1538,14 @@ func _record_combat_texture_prewarm_failure(prewarm_report: Dictionary) -> void:
 func _set_gameplay_visible(visible: bool) -> void:
 	if not visible and departure != null:
 		departure.finish()
+	if not visible:
+		if room_ambience != null:
+			room_ambience.silence()
+		_gray_event.clear()
+		if combat_art != null and combat_art.fx != null:
+			combat_art.fx.clear()
+		if run_surface != null and run_surface.has_method("apply_aside"):
+			run_surface.apply_aside(&"",0.,0.)
 	var room_layer := get_node_or_null("RoomLayer") as Node2D
 	var player_layer := get_node_or_null("PlayerLayer") as Node2D
 	if room_layer != null:
@@ -1941,11 +1996,99 @@ func _fight_and_show_result(requested_facing: Vector2 = Vector2.ZERO) -> void:
 		_show_world_reward_feedback(result, reward, &"combat")
 
 
+# A room change and a modal can both happen in the frame of a committed event.
+# Hold only the most recent line, for the same room and a short time. Never save it.
+func _request_gray_line(kind: StringName) -> void:
+	if run_context == null or not run_context.run_active or run_context.mode == &"tutorial" or combat_art == null:
+		return
+	_gray_event = {"key":kind, "run":String(run_context.run_id), "room":run_context.get_current_pos(), "wait":0.0}
+
+
+func _deliver_gray_line(delta: float, busy: bool) -> void:
+	if _gray_event.is_empty() or delta <= 0.0:
+		return
+	if not run_context.run_active or run_context.mode == &"tutorial" or String(run_context.run_id) != _gray_event.run or _gray_event.room != run_context.get_current_pos() or busy:
+		_gray_event.clear()
+		return
+	# Give players time to read the response before the punchline.
+	if _gray_event.key == &"rest" and _runtime_modal_is_top(&"event"):
+		return
+	_gray_event.wait += delta
+	if _gray_event.wait > 5.0:
+		_gray_event.clear()
+		return
+	if _gray_event.wait < .23 or combat_art.fx == null or combat_art.actor == null or not combat_art.fx.talk_allowed or not pending_walk_crossing.is_empty():
+		return
+	var tag := StringName(_gray_event.key)
+	_gray_event.clear()
+	combat_art.fx.quip(tag)
+	if combat_art.fx.reply_kind == tag:
+		combat_art.actor.react_to(tag)
+
+
+func _play_salvage_reaction(result: Dictionary) -> void:
+	if not bool(result.get("ok", false)):
+		var denied: Dictionary = result.get("action_result", result)
+		if String(denied.get("status","")) == "blocked_capacity" or String(denied.get("reason","")) in ["blocked_capacity","replacement_still_over_capacity","equipment_capacity_exceeded"] or String(result.get("status","")) == "blocked_capacity":
+			_request_gray_line(&"full")
+		return
+	# Presentation only. Neither a capacity denial nor re-picking a dropped
+	# object should make him pretend he just found a new treasure.
+	if run_context.mode == &"tutorial" or combat_art == null or combat_art.actor == null:
+		return
+	var item: Dictionary = result.get("action_result", {}).get("item", {})
+	var id := String(item.get("instance_id", ""))
+	if id.is_empty():
+		return
+	if _salvage_run != String(run_context.run_id):
+		_salvage_run = String(run_context.run_id)
+		_handled_salvage.clear()
+	if _handled_salvage.has(id):
+		return
+	_handled_salvage[id] = true
+	var prize := StringName(item.get("rarity", &"tier_1")) in [&"tier_3", &"tier_4", &"tier_5", &"tier_6", &"unique"]
+	var reaction_id: StringName = &"prize" if prize else &"found"
+	combat_art.actor.react_to(reaction_id)
+	if combat_art.fx != null and not in_run_runtime.has_active_combat() and combat_art.actor._act == reaction_id:
+		combat_art.fx.quip(reaction_id)
+
+
+func _supply_count() -> int:
+	if run_context == null or run_context.asset_ledger == null or run_context.mode == &"tutorial":
+		return -1
+	var start: Dictionary = run_context.run_start_config
+	if start.get("selected_objective_id", "") != "commission_recover_supply" or start.get("run_origin", &"") == TutorialMapCatalog.FIRST_RECOVERY_ORIGIN:
+		return -1
+	return M7ContentCatalog.count_non_consumables(run_context.asset_ledger.get_inventory_and_equipped_items(true), start)
+
+
+func _pack_receipt(result: Dictionary, previous: int) -> void:
+	if run_surface == null or not result.get("ok", false):
+		return
+	var action: Dictionary = result.get("action_result", result)
+	var item: Dictionary = action.get("item", {})
+	if item.is_empty():
+		return
+	var title := "%s ×%d" % [RunUIViewModel.item_display_name(item), RunUIViewModel.item_quantity(item)]
+	var after := _supply_count()
+	if previous >= 0 and after >= 0 and mini(after, 2) != mini(previous, 2):
+		if after >= 2:
+			run_surface.show_field_notice(title + " · 委托备齐 2/2，带出交付")
+		elif after > previous:
+			run_surface.show_field_notice(title + " · 委托 +1  (%d/2)" % after)
+		else:
+			run_surface.show_field_notice("已换入 " + title + " · 委托剩 %d/2" % after, true)
+		return
+	var verb := "已换入" if action.has("dropped_item") else "已拾取"
+	run_surface.show_field_notice("%s  %s  ·  重 %d" % [verb, title, int(item.get("weight", 0))])
+
+
 func _pickup_floor_from_ui(instance_id: String = "") -> void:
 	var payload: Dictionary = {"source": "ui"}
 	if instance_id != "":
 		payload["instance_id"] = instance_id
 	var refresh_count_before := _full_refresh_count()
+	var supply_before := _supply_count()
 	var result := _dispatch_command(&"pickup_ground_item", payload, false, false)
 	_refresh_if_dispatch_was_unsignaled(refresh_count_before)
 	_emit_feedback_for_result(
@@ -1953,13 +2096,8 @@ func _pickup_floor_from_ui(instance_id: String = "") -> void:
 		PlayerFeedbackServiceScript.CUE_PICKUP if bool(result.get("ok", false)) else PlayerFeedbackServiceScript.CUE_UI_REJECT,
 		_feedback_event_id("pickup", result)
 	)
-	if run_surface != null and bool(result.get("ok", false)):
-		var item: Dictionary = result.get("action_result", {}).get("item", {})
-		if not item.is_empty():
-			var weight := int(item.get("weight", 0))
-			var name_text := RunUIViewModel.item_display_name(item)
-			var count := RunUIViewModel.item_quantity(item)
-			run_surface.show_field_notice("已拾取  %s ×%d   ·   重 %d" % [name_text, count, weight])
+	_pack_receipt(result, supply_before)
+	_play_salvage_reaction(result)
 	if room_runtime_view != null:
 		var picked_up := bool(result.get("ok", false))
 		room_runtime_view.show_pickup_result(instance_id, picked_up)
@@ -1978,6 +2116,7 @@ func _replace_floor_from_ui(instance_id: String = "", drop_instance_id: String =
 	if drop_instance_id != "":
 		payload["drop_instance_id"] = drop_instance_id
 	var refresh_count_before := _full_refresh_count()
+	var supply_before := _supply_count()
 	var result := _dispatch_command(&"replace_ground_item", payload, false, false)
 	_refresh_if_dispatch_was_unsignaled(refresh_count_before)
 	_emit_feedback_for_result(
@@ -1985,6 +2124,8 @@ func _replace_floor_from_ui(instance_id: String = "", drop_instance_id: String =
 		PlayerFeedbackServiceScript.CUE_PICKUP if bool(result.get("ok", false)) else PlayerFeedbackServiceScript.CUE_UI_REJECT,
 		_feedback_event_id("replace_pickup", result)
 	)
+	_pack_receipt(result, supply_before)
+	_play_salvage_reaction(result)
 	if room_runtime_view != null and not bool(result.get("ok", false)):
 		room_runtime_view.show_context_result(result)
 	if ground_loot_panel != null:
@@ -2629,7 +2770,13 @@ func _show_world_reward_feedback(result: Dictionary, reward: Dictionary, source:
 		_emit_feedback_for_result(feedback, cue, _feedback_event_id(String(source), result))
 		if run_surface != null:
 			if ground_count > 0:
-				run_surface.show_field_notice("发现 %d 件物资  ·  靠近拾取" % ground_count)
+				var hint := "靠近拾取"
+				if room_runtime_view != null:
+					for drop in room_runtime_view.ground_loot_entities.values():
+						if drop.advances_order and not drop.retiring:
+							hint = "金签标出委托物资"
+							break
+				run_surface.show_field_notice("发现 %d 件物资  ·  %s" % [ground_count, hint])
 			elif backpack_count > 0:
 				run_surface.show_field_notice("已收进背包  ×%d" % backpack_count)
 			else:
@@ -2670,7 +2817,8 @@ func _run_room_label(room_type: StringName) -> String:
 func _is_runtime_modal_open() -> bool:
 	return (
 		(modal_controller != null and modal_controller.blocks_gameplay_input())
-		or (event_panel != null and event_panel.visible)
+		# The modal stack hides the parent. Its child can still have visible=true.
+		or (event_modal_root != null and event_modal_root.is_visible_in_tree())
 		or (loot_panel != null and loot_panel.visible)
 		or (extract_panel != null and extract_panel.visible)
 		or (ground_loot_panel != null and ground_loot_panel.visible)
@@ -2700,6 +2848,8 @@ func _sync_runtime_modal_state() -> void:
 	var needs_pause: bool = modal_controller.contains(&"pause")
 	if needs_pause and not get_tree().paused:
 		owns_menu_pause = true
+		if room_ambience != null:
+			room_ambience.silence()
 		get_tree().paused = true
 	elif not needs_pause and owns_menu_pause:
 		_release_menu_pause()
@@ -2776,6 +2926,14 @@ func _on_state_changed(snapshot: Dictionary) -> void:
 
 
 func _on_result_available(snapshot: Dictionary) -> void:
+	# The room stays on screen behind the receipt. Its banter must not.
+	_gray_event.clear()
+	if combat_art != null and combat_art.fx != null:
+		combat_art.fx.talk_allowed = false
+		combat_art.fx.finish_aside()
+	if run_surface != null and run_surface.has_method("apply_aside"):
+		run_surface.apply_aside(&"", 0.0, 0.0)
+		run_surface.apply_portrait(-1)
 	screen_state = SCREEN_RUN
 	_set_gameplay_visible(true)
 	run_overlay_root.show()
@@ -2899,18 +3057,30 @@ func _refresh_view_models() -> void:
 	refresh_controller.run_full_refresh(Callable(self, "_apply_full_view_models"))
 
 
+var _last_field_layout := {}
 func _apply_full_view_models(status_snapshot: Dictionary = {}) -> void:
 	var shell_visible := ui_shell != null and ui_shell.is_visible_in_tree()
 	var diagnostics_visible := dev_diagnostics_panel != null and dev_diagnostics_panel.visible
+	if in_run_runtime != null and player_controller != null:
+		in_run_runtime.sync_room(player_controller.get_local_position())
 	var snapshot := _shell_snapshot(status_snapshot, shell_visible or diagnostics_visible)
 	var layout_profile: Dictionary = _current_layout_profile()
-	_apply_runtime_modal_layout(layout_profile)
-	_apply_game_stage_layout(layout_profile)
+	# A successful walking commit changes content, not the window geometry.
+	# Retain the normal layout path for opening dialogs, setup, resize and UI scale.
+	var same_stage: bool = not pending_walk_crossing.is_empty() and layout_profile == _last_field_layout and follow_enabled and room_runtime_view != null and is_instance_valid(room_runtime_view.b_room_view) and room_runtime_view.b_room_view.visible
+	if not same_stage:
+		_last_field_layout = layout_profile.duplicate(true)
+		_apply_runtime_modal_layout(layout_profile)
+		_apply_game_stage_layout(layout_profile)
 	var pos: Vector2i = snapshot.get("position", Vector2i.ZERO)
 	var tutorial_hint := TutorialService.first_recovery_guide(snapshot)
 	if gameplay_backdrop != null:
 		gameplay_backdrop.apply_room_type(StringName(snapshot.get("current_room", &"Normal")))
-	var minimap_vm := RunSceneUIBridgeScript.minimap_from_snapshot_or_intel(snapshot, run_context)
+	var minimap_vm: MiniMapViewModel
+	if not status_snapshot.is_empty() and is_same(runtime_controller.publishing_arrival, status_snapshot):
+		minimap_vm = runtime_controller.arrival_display as MiniMapViewModel
+	if minimap_vm == null:
+		minimap_vm = RunSceneUIBridgeScript.minimap_from_snapshot_or_intel(snapshot, run_context)
 	if run_surface != null:
 		var surface_model := RunSceneUIBridgeScript.build_surface_model(snapshot, minimap_vm, layout_profile, last_command_result)
 		run_surface.apply_layout_profile(layout_profile)
@@ -2939,10 +3109,8 @@ func _apply_full_view_models(status_snapshot: Dictionary = {}) -> void:
 	_apply_player_presentation()
 	if player_controller != null:
 		player_controller.set_talent_runtime_profile(Z2TalentRuntime.from_context(run_context))
-	if in_run_runtime != null and player_controller != null:
-		in_run_runtime.sync_room(player_controller.get_local_position())
 	if room_runtime_view != null:
-		room_runtime_view.configure_room(snapshot, in_run_runtime.build_read_only_snapshot() if in_run_runtime != null else {})
+		room_runtime_view.configure_room(snapshot, snapshot.get("combat_runtime", {}))
 		var voxel_room: CanvasItem = room_runtime_view.b_room_view
 		var room_background := room_controller.get_node_or_null("Background") as CanvasItem if room_controller != null else null
 		if room_background != null:
@@ -2952,10 +3120,12 @@ func _apply_full_view_models(status_snapshot: Dictionary = {}) -> void:
 			player_controller.set_door_projections(room_runtime_view.get_door_projections())
 	_suppress_runtime_scene_labels()
 	if hud != null:
-		hud.apply_layout_profile(layout_profile)
+		if not same_stage:
+			hud.apply_layout_profile(layout_profile)
 		hud.apply_view_model(HUDViewModel.build_from_snapshot(snapshot))
 	if minimap_panel != null:
-		minimap_panel.apply_layout_profile(layout_profile)
+		if run_surface == null or minimap_panel != run_surface.get_minimap_panel():
+			minimap_panel.apply_layout_profile(layout_profile)
 		minimap_panel.apply_view_model(minimap_vm)
 		var scan_demo: bool = bool(tutorial_hint.get("compact", false)) and tutorial_hint.get("id", &"") in [&"number_rule", &"chest_rule"]
 		minimap_panel.show_scan_neighbors(pos if scan_demo else Vector2i(-1, -1))
@@ -2965,20 +3135,31 @@ func _apply_full_view_models(status_snapshot: Dictionary = {}) -> void:
 		layout_profile_label.text = "Layout: %s" % current_layout_profile_id
 	if tutorial_popup_panel != null:
 		tutorial_popup_panel.set_presentation_occluded(map_overlay_panel != null and map_overlay_panel.visible)
-		tutorial_popup_panel.apply_layout_profile(layout_profile)
+		if not same_stage:
+			tutorial_popup_panel.apply_layout_profile(layout_profile)
 		var popup_data := tutorial_hint
 		if bool(popup_data.get("compact", false)) and not bool(snapshot.get("run_active", false)):
 			popup_data = {}
 		tutorial_popup_panel.apply_popup(popup_data)
+		var coach := tutorial_popup_panel.get_node_or_null("RecoveryCoach")
+		if coach == null and bool(popup_data.get("compact", false)):
+			coach = preload("res://scripts/ui/tutorial/drill_coach.gd").new()
+			coach.name = "RecoveryCoach"
+			coach.z_index = 6
+			tutorial_popup_panel.add_child(coach)
+		if coach != null:
+			coach.present(self, popup_data)
 	if inventory_panel != null:
-		inventory_panel.call("apply_layout_profile", layout_profile)
+		if not same_stage:
+			inventory_panel.call("apply_layout_profile", layout_profile)
 		if inventory_panel.is_visible_in_tree():
 			inventory_panel.call("apply_snapshot", snapshot)
 			_refresh_opening_inventory_controls()
 	if ground_loot_panel != null:
-		ground_loot_panel.call("apply_layout_profile", layout_profile)
+		if not same_stage:
+			ground_loot_panel.call("apply_layout_profile", layout_profile)
 		ground_loot_panel.call("apply_snapshot", snapshot)
-	if result_panel != null:
+	if result_panel != null and not same_stage:
 		result_panel.apply_layout_profile(layout_profile)
 	if dev_diagnostics_panel != null and dev_diagnostics_panel.visible:
 		_apply_dev_diagnostics(snapshot)
@@ -3309,6 +3490,14 @@ func _route_combat_domain_feedback(combat_snapshot: Dictionary, history_only := 
 					_emit_feedback_cue(PlayerFeedbackServiceScript.CUE_PLAYER_HURT, event_id, event)
 			&"enemy_defeated":
 				_emit_feedback_cue(PlayerFeedbackServiceScript.CUE_ENEMY_DEATH, event_id, event)
+			&"combat_cleared":
+				# The authoritative handoff is published by M3 only after the checkpoint commits.
+				if (run_context.run_active and in_run_runtime != null and not in_run_runtime.has_active_combat()
+						and not runtime_controller.has_pending_combat_save() and runtime_controller.persistence_error.is_empty()
+						and pending_walk_crossing.is_empty()):
+					player_controller.set_local_position(runtime_controller.get_restored_local_position(player_controller.get_local_position()))
+					if run_context.current_room_type == &"Event":
+						_request_gray_line(&"shift")
 
 
 func _flash_blocked_reason() -> void:
@@ -3531,6 +3720,8 @@ func _apply_room_entry_result(command_result: Dictionary) -> void:
 		StringName(entry_result.get("cause", &"")) == &"mine_triggered"
 		and bool(entry_result.get("first_trigger", false))
 	):
+		if not bool(entry_result.get("fatal", false)):
+			_request_gray_line(&"mine")
 		var mine_position: Vector2i = entry_result.get("position", Vector2i.ZERO)
 		_emit_feedback_cue(
 			PlayerFeedbackServiceScript.CUE_MINE_EXPLOSION,
@@ -3542,6 +3733,7 @@ func _apply_room_entry_result(command_result: Dictionary) -> void:
 			}
 		)
 	if StringName(entry_result.get("room_type", &"Unknown")) == &"Exit" and bool(entry_result.get("first_explore", false)):
+		_request_gray_line(&"home")
 		# The resolver owns first-discovery authority. Presentation only replaces
 		# the generic move acknowledgement with a non-blocking player notice.
 		command_result["status"] = &"exit_discovered"

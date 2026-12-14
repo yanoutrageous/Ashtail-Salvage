@@ -62,6 +62,8 @@ func _finish_opening_inventory_action(result: Dictionary) -> void:
 
 
 func _show_event_panel(event_state: Dictionary, presentation: Dictionary = {}) -> void:
+	if event_state.is_empty() or not bool(event_state.get("ok", true)):
+		return
 	if _scene.event_panel == null or _scene._is_runtime_modal_open():
 		return
 	if not _scene._require_world_interaction(&"event"):
@@ -120,6 +122,7 @@ func _on_z2_event_choice_requested(request: Dictionary, option: Dictionary) -> v
 	if not guard.is_empty() and str(guard.get("expected_conditions", "")) == _scene.runtime_controller.action_condition_fingerprint(&"select_event_option", guard):
 		# Check displayed authority before adding user-entered fields to its guard.
 		payload["expected_conditions"] = _scene.runtime_controller.action_condition_fingerprint(&"select_event_option", payload)
+	var pressure_before := int(_scene.run_context.pressure)
 	var result = _scene._dispatch_command(&"select_event_option", payload, false, false)
 	var action_id = str(payload.get("action_id", ""))
 	# RunActionTransaction installs its receipt only after durable persistence.
@@ -135,6 +138,8 @@ func _on_z2_event_choice_requested(request: Dictionary, option: Dictionary) -> v
 	# Keep the delivered component's request lock through the current input event.
 	_scene.z2_event_adapter.call_deferred("apply_committed_result", request, action_result, next_state, _scene._z2_event_presentation())
 	if committed:
+		if same_room and int(_scene.run_context.pressure) < pressure_before:
+			_scene._request_gray_line(&"rest")
 		_scene._show_world_reward_feedback(result, action_result, &"event")
 		_scene._publish_z2_notifications(result)
 		if str(option.get("id", "")) == "leave" or not same_room or not _scene.run_context.run_active or (_scene.in_run_runtime != null and _scene.in_run_runtime.has_active_combat()):
@@ -195,6 +200,7 @@ func build_event_panel() -> void:
 	_scene.ui_root.add_child(_scene.event_modal_root)
 	_scene.event_modal_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_scene.event_panel.reparent(_scene.event_modal_root, false)
+	_scene.event_modal_root.hidden.connect(_scene.event_panel.hide)
 	_scene.z2_event_adapter = Z2EventAdapterScript.new()
 	_scene.z2_event_adapter.name = "Z2EventAdapter"
 	_scene.event_modal_root.add_child(_scene.z2_event_adapter)

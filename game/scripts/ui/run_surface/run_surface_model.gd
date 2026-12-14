@@ -75,10 +75,10 @@ static func build(snapshot: Dictionary, minimap_view_model: MiniMapViewModel, la
 	var event_state: Dictionary = _dict_from(snapshot, "event_state")
 	var search_data: Dictionary = _dict_from(snapshot, "search_state_data")
 	var reward: Dictionary = _dict_from(snapshot, "last_reward")
-	var run_map_snapshot: Dictionary = _dict_from(snapshot, "run_map_snapshot")
-	var run_flow_snapshot: Dictionary = _dict_from(snapshot, "run_flow_snapshot")
-	var current_room_detail: Dictionary = _dict_from(snapshot, "current_room_detail")
-	var return_eligibility: Dictionary = _dict_from(snapshot, "return_eligibility")
+	var run_map_snapshot: Dictionary = _read_dict(snapshot, "run_map_snapshot")
+	var run_flow_snapshot: Dictionary = _read_dict(snapshot, "run_flow_snapshot")
+	var current_room_detail: Dictionary = _read_dict(snapshot, "current_room_detail")
+	var return_eligibility: Dictionary = _read_dict(snapshot, "return_eligibility")
 	var rule_effect_summary: Dictionary = _dict_from(snapshot, "rule_effect_modifier_summary_preview")
 	var content_delivery_summary: Dictionary = snapshot.get("content_delivery_summary_preview", {})
 	var encounter_section := _encounter_section(snapshot)
@@ -107,6 +107,8 @@ static func build(snapshot: Dictionary, minimap_view_model: MiniMapViewModel, la
 		"room_summary": _room_summary(snapshot, room_type, adjacent_mines),
 		"current_objective": "避开铁栏，击败对手后开门。" if cage_active else _objective_for_room(room_type, search_data, event_state),
 		"commission_text": commission_line,
+		"commission_key": [snapshot.get("run_id", ""), commission.get("id", "")],
+		"commission_count": mini(commission.get("current", 0), commission.get("target", 1)),
 		"commission_ready": commission.get("ready", false),
 		"protocol_level": snapshot.get("protocol_level", 5),
 		"protocol_title": protocol_title_for_level(snapshot.get("protocol_level", 5)),
@@ -196,7 +198,27 @@ static func _commission_progress(snapshot: Dictionary) -> Dictionary:
 			current = int(stats.get("events_completed", 0))
 		"commission_critical_extract":
 			current = 1 if int(snapshot.get("protocol_level", 5)) == 1 else 0
-	return {"text": "%s %d/%d" % [label, mini(current, target), target], "ready": current >= target}
+	return {"id": commission_id, "current": current, "target": target, "text": "%s %d/%d" % [label, mini(current, target), target], "ready": current >= target}
+
+
+# Only the standard supply order tracks individual drops. The settlement
+# filter excludes starting gear even when the player drops and recovers it.
+static func supply_order(snapshot: Dictionary) -> Dictionary:
+	var start := _dict_from(snapshot, "run_start_config")
+	if start.get("selected_objective_id", "") != "commission_recover_supply" or StringName(snapshot.get("mode", &"")) == &"tutorial" or start.get("run_origin", &"") == TutorialMapCatalog.FIRST_RECOVERY_ORIGIN:
+		return {}
+	var order := _commission_progress(snapshot)
+	if order.current > order.target:
+		return {}
+	var origin := {}
+	for field in ["selected_equipment_ids", "selected_consumable_ids", "selected_equipment_items", "selected_consumable_items"]:
+		if start.has(field):
+			origin[field] = start[field]
+	return {"remaining": order.target - order.current, "start": origin}
+
+
+static func order_item(order: Dictionary, item: Dictionary) -> bool:
+	return not order.is_empty() and not item.is_empty() and M7ContentCatalog.count_non_consumables([item], order.start) > 0
 
 
 static func _encounter_section(snapshot: Dictionary) -> Dictionary:
@@ -774,15 +796,21 @@ static func extract_modal_text(snapshot: Dictionary) -> String:
 		snapshot.get("safe_yield", snapshot.get("gold_coin", snapshot.get("safe_gold", 0))),
 	])
 	var floor_count := int(snapshot.get("room_floor_item_count", 0))
-	lines.append("负重 %s/%s　战利品 %s/%s　遗留 %s 件" % [
+	lines.append("负重 %s/%s　战利品 %s/%s　本房遗留 %s 件" % [
 		snapshot.get("equipment_used", 0),
 		snapshot.get("equipment_capacity", 0),
 		snapshot.get("backpack_used", 0),
 		snapshot.get("backpack_capacity", 0),
 		floor_count,
 	])
-	var commission := _commission_progress_line(snapshot)
-	lines.append("委托 · " + commission.replace("\n", " · ") if not commission.is_empty() else "目标 · %s" % _extract_objective_summary(snapshot))
+	var commission := _commission_progress(snapshot)
+	if commission.is_empty():
+		lines.append("目标 · %s" % _extract_objective_summary(snapshot))
+	else:
+		var outcome := "撤离可交付" if commission.ready else "尚未达成"
+		if not commission.ready and commission.id == "commission_recover_supply":
+			outcome = "还差 %d 件" % (commission.target - commission.current)
+		lines.append("委托 · %s · %s" % [commission.text, outcome])
 	return _join_lines(lines)
 
 
@@ -1126,7 +1154,17 @@ static func _scanner_detail(minimap_view_model: MiniMapViewModel, run_map_snapsh
 
 
 static func _action_hint(actions: Array[Dictionary]) -> String:
-	var fallback_hint := "移动 %s/%s/%s/%s；交互 %s；攻击 %s；地图 %s；标记 %s；菜单 %s。" % [
+	# Query remapped input labels only when an enabled action has no text.
+	for action in actions:
+		if not bool(action.get("enabled", false)):
+			continue
+		var description := String(action.get("description", "")).strip_edges()
+		if description != "":
+			return "%s：%s" % [String(action.get("label", "行动")), description]
+		if action.has("label"):
+			return String(action.label)
+		break
+	return "移动 %s/%s/%s/%s；交互 %s；攻击 %s；地图 %s；标记 %s；菜单 %s。" % [
 		SemanticActionHintScript.current_display_label(&"move_up"),
 		SemanticActionHintScript.current_display_label(&"move_left"),
 		SemanticActionHintScript.current_display_label(&"move_down"),
@@ -1137,12 +1175,6 @@ static func _action_hint(actions: Array[Dictionary]) -> String:
 		SemanticActionHintScript.current_display_label(&"flag_cell"),
 		SemanticActionHintScript.current_display_label(&"pause"),
 	]
-	for action in actions:
-		if not bool(action.get("enabled", false)):
-			continue
-		var description := String(action.get("description", "")).strip_edges()
-		return "%s：%s" % [String(action.get("label", "行动")), description] if description != "" else String(action.get("label", fallback_hint))
-	return fallback_hint
 
 
 static func _scanner_summary(minimap_view_model: MiniMapViewModel, position: Vector2i) -> String:
@@ -1166,8 +1198,9 @@ static func _scanner_markers(minimap_view_model: MiniMapViewModel) -> Array:
 static func _map_domain_summary(run_map_snapshot: Dictionary) -> String:
 	if run_map_snapshot.is_empty():
 		return "地图：尚未探明。"
-	var known_map: Dictionary = _dict_variant(run_map_snapshot.get("KnownMap", {}))
-	var public_cells: Array = _array_variant(known_map.get("public_cells", []))
+	var known_map := _read_dict(run_map_snapshot, "KnownMap")
+	var cells: Variant = known_map.get("public_cells", [])
+	var public_cells: Array = cells if cells is Array else []
 	if known_map.is_empty():
 		return "地图：尚未探明。"
 	return "地图：%sx%s | 已探明 %s 格" % [
@@ -1415,6 +1448,13 @@ static func _array_variant(raw: Variant) -> Array:
 	if raw is Array:
 		return (raw as Array).duplicate(true)
 	return []
+
+
+# String summaries borrow read-only data for this call only. Models returned
+# to the UI still own all their mutable collections.
+static func _read_dict(source: Dictionary, key: String) -> Dictionary:
+	var raw: Variant = source.get(key)
+	return raw if raw is Dictionary else {}
 
 
 static func _dict_from(source: Dictionary, key: String) -> Dictionary:

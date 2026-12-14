@@ -232,6 +232,9 @@ func _initialize_run(config: Dictionary) -> Dictionary:
 		config["max_hp"] = 100
 	asset_ledger = RunAssetLedger.new()
 	asset_ledger.setup(config)
+	# Only on new full training runs, never on room entry or the 3x2 first recovery.
+	if tutorial and start_config.get("map_config_id") == TutorialMapCatalog.MAP_ID and start_config.get("run_origin") != TutorialMapCatalog.FIRST_RECOVERY_ORIGIN:
+		asset_ledger.add_currency(RunAssetLedger.CURRENCY_BLACK, TutorialMapCatalog.PRACTICE_COINS, "tutorial_practice")
 	query_facade = RunQueryFacade.new()
 	truth_map = TruthMap.new()
 	truth_map.setup_from_config(config)

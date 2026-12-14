@@ -1,6 +1,9 @@
 extends Control
 
 const Portrait := preload("res://scripts/ui/z2_overlays/voxel_portrait.gd")
+var reaction_cell := -1
+const Desk := preload("res://scripts/presentation/voxel_a1/reaction_desk.gd")
+const REACTIONS := preload("res://assets/ui/run_vector/gray_reactions.png")
 const SkinKit := preload("res://scripts/presentation/art10_ui_skin_kit.gd")
 const PAUSE_SECONDS := 0.24
 const CATCH_UP_SECONDS := 0.46
@@ -199,7 +202,16 @@ func _draw_portrait() -> void:
 		var uvs := PackedVector2Array()
 		for point in corners:
 			uvs.append((point - aperture.position) / aperture.size)
-		draw_colored_polygon(corners, Color.WHITE, uvs, _portrait.get_texture())
+		# Retain M3's live idle/hit portrait. Only play the matching close-up
+		# during a gesture or one of Graytail's spoken lines.
+		if reaction_cell >= 3 and reaction_cell < Desk.LENGTH:
+			var cell := Vector2(reaction_cell % Desk.COLUMNS, floorf(float(reaction_cell) / Desk.COLUMNS))
+			var area := Rect2(cell * Desk.TILE, Vector2.ONE * Desk.TILE).grow(-.5)
+			for i in uvs.size():
+				uvs[i] = (area.position + area.size * uvs[i]) / REACTIONS.get_size()
+			draw_colored_polygon(corners, Color.WHITE, uvs, REACTIONS)
+		else:
+			draw_colored_polygon(corners, Color.WHITE, uvs, _portrait.get_texture())
 	_draw_bolt(_portrait_rect.position + Vector2(6.0, 6.0))
 	_draw_bolt(Vector2(_portrait_rect.position.x + 6.0, _portrait_rect.end.y - 6.0))
 

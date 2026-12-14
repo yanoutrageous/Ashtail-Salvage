@@ -120,7 +120,18 @@ func _play_next() -> void:
 	await get_tree().process_frame
 	var still := Motion.reduce_motion_enabled()
 	if _report_open() and not still:
-		await get_tree().create_timer(0.42).timeout
+		# Keep the M3 report delay but bind its lifetime to this view.
+		# Leaving the results early must also retire the pending callback.
+		var delay := create_tween().set_pause_mode(Tween.TWEEN_PAUSE_PROCESS)
+		delay.tween_interval(0.42)
+		delay.tween_callback(_reveal_current.bind(still))
+		return
+	_reveal_current(still)
+
+
+func _reveal_current(still: bool) -> void:
+	if not is_inside_tree() or is_queued_for_deletion():
+		return
 	_fit_card()
 	_slide(0.0)
 	_card.modulate.a = 1.0

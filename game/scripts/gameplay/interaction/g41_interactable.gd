@@ -57,7 +57,13 @@ func configure_interactable(data: Dictionary) -> void:
 
 
 func distance_to_local(point: Vector2) -> float:
-	return local_pos.distance_to(point)
+	var distance := local_pos.distance_to(point)
+	# An arriving trainee can be against the back of the solid table.
+	# Preserve its usual front hotspot and add close contact on the other sides.
+	if interaction_kind == &"event" and payload.get("teaching_station", false) and body_rect.has_area():
+		var edge := point.clamp(body_rect.position, body_rect.end)
+		distance = minf(distance, point.distance_to(edge) + maxf(0.0, interaction_radius - 0.095))
+	return distance
 
 
 func can_interact_from(point: Vector2) -> bool:

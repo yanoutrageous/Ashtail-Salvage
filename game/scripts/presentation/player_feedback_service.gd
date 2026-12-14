@@ -54,9 +54,9 @@ const ROUTES := {
 	},
 	CUE_PICKUP: {
 		"asset_key": &"audio.sfx.pickup",
-		"path": "res://assets/audio/sfx/sfx_pickup.wav",
+		"path": "res://assets/audio/gray_foley/pocket.wav",
 		"pitch": 1.0,
-		"gain_db": -3.0,
+		"gain_db": -11.0,
 		"weak": 0.14,
 		"strong": 0.0,
 		"duration": 0.06,
@@ -81,6 +81,7 @@ const ROUTES := {
 	CUE_ATTACK: {
 		"asset_key": &"audio.sfx.attack",
 		"path": "res://assets/audio/sfx/sfx_attack.wav",
+		"gain_db": -4.75,
 		"pitch": 1.0,
 		"weak": 0.16,
 		"strong": 0.12,
@@ -90,7 +91,7 @@ const ROUTES := {
 		"asset_key": &"audio.sfx.hit",
 		"path": "res://assets/audio/sfx/sfx_hit.wav",
 		"pitch": 0.96,
-		"gain_db": -6.5,
+		"gain_db": -10.0,
 		"weak": 0.16,
 		"strong": 0.24,
 		"duration": 0.08,
@@ -99,7 +100,7 @@ const ROUTES := {
 		"asset_key": &"audio.sfx.hurt",
 		"path": "res://assets/audio/sfx/sfx_hurt.wav",
 		"pitch": 1.0,
-		"gain_db": -2.5,
+		"gain_db": -4.25,
 		"weak": 0.24,
 		"strong": 0.66,
 		"duration": 0.16,
@@ -147,6 +148,9 @@ var haptics_enabled := true
 var reduce_motion := false
 var active_joypad_device := -1
 
+var _last_rejection := -1000
+var _last_finish := -1000
+var _stamp_player: AudioStreamPlayer
 var _audio_streams: Dictionary = {}
 var _clock: Callable
 var _playback_sink: Callable
@@ -159,6 +163,11 @@ var _history: Array[Dictionary] = []
 
 func _ready() -> void:
 	add_to_group("player_feedback_service")
+	_guard_mix_peak()
+	_stamp_player = AudioStreamPlayer.new()
+	_stamp_player.name = "Cue_salvage_stamp"
+	_stamp_player.stream = _make_stamp()
+	add_child(_stamp_player)
 	for path: String in ATTACK_VARIANTS.values():
 		_audio_streams[path] = load(path) as AudioStream
 	for route: Dictionary in ROUTES.values():
@@ -167,6 +176,47 @@ func _ready() -> void:
 			_audio_streams[path] = load(path) as AudioStream
 	if settings_manager != null:
 		_apply_manager_settings()
+
+
+# A desk stamp and a quick rising brass latch. Generate once on load, with
+# no gameplay RNG or disk reads on a finishing blow. The failure sting stays
+# reserved for failed runs. No coin reward is implied by the combat event.
+func _make_stamp() -> AudioStreamWAV:
+	const RATE := 22050
+	var wave := AudioStreamWAV.new()
+	wave.mix_rate = RATE
+	wave.format = AudioStreamWAV.FORMAT_16_BITS
+	var pcm := PackedByteArray()
+	var frames := int(RATE * 0.235)
+	pcm.resize(frames * 2)
+	for i in frames:
+		var t := float(i) / RATE
+		var knock := 0.61 * exp(-55.0 * t) * sin(TAU * (123.0 * t + 0.84 * (1.0 - exp(-100.0 * t))))
+		var spring := exp(-34.0 * t) * (0.31 * sin(TAU * 587.33 * t) + 0.12 * sin(TAU * 1567.0 * t))
+		var u := maxf(0.0, t - 0.049)
+		var latch := exp(-21.0 * u) * (0.42 * sin(TAU * 880.0 * u) + 0.09 * sin(TAU * 2198.0 * u))
+		var sample := (knock + spring + latch) * (1.0 - smoothstep(0.18, 0.235, t))
+		pcm.encode_s16(i * 2, roundi(sample * 26000.0))
+	wave.data = pcm
+	return wave
+
+
+# Voice, short foley and M3's music can peak together on a heavy hit.
+# A zero-gain ceiling leaves ordinary levels and all user faders untouched.
+# The bus outlives a scene. Don't accumulate effects on retry or reload.
+func _guard_mix_peak() -> void:
+	if AudioServer.bus_count <= 0:
+		return
+	for index in AudioServer.get_bus_effect_count(0):
+		var effect := AudioServer.get_bus_effect(0,index)
+		if effect is AudioEffectHardLimiter or effect is AudioEffectLimiter:
+			return
+	var guard := AudioEffectHardLimiter.new()
+	guard.resource_name = "Mine mix headroom"
+	guard.pre_gain_db = 0.0
+	guard.ceiling_db = -1.35
+	guard.release = 0.084
+	AudioServer.add_bus_effect(0,guard)
 
 
 func _exit_tree() -> void:
@@ -250,7 +300,15 @@ func emit_cue(cue_id: StringName, event_id: String = "", metadata: Dictionary = 
 			route = route.duplicate()
 			route.path = ATTACK_VARIANTS[weapon]
 			route.pitch = 1.0 if str(metadata.get("skill_id", "")).is_empty() else 1.1
-			route.gain_db = -1.0 if weapon == &"rifle" else -3.5
+			route.gain_db = -2.25 if weapon == &"rifle" else -5.5
+	elif cue_id == CUE_HIT and int(metadata.get("hit_count", 0)) > 1:
+		route = route.duplicate()
+		route.pitch = 0.86
+		route.gain_db = -8.0
+	elif cue_id == CUE_PLAYER_HURT and int(metadata.get("absorbed", 0)) > 0 and int(metadata.get("actual_hp_loss", -1)) == 0:
+		route = ROUTES[CUE_HIT].duplicate()
+		route.pitch = 1.42
+		route.gain_db = -7.0
 	if route.is_empty():
 		return {"accepted": false, "reason": &"unknown_cue", "cue_id": cue_id}
 	var now := _now_msec()
@@ -269,8 +327,20 @@ func emit_cue(cue_id: StringName, event_id: String = "", metadata: Dictionary = 
 			_seen_domain_events.erase(released_event_id)
 
 	var audio_enabled := master_volume_percent > 0 and effects_volume_percent > 0
+	# One soft catch per burst of rejected input. Do not drop command results,
+	# change gameplay, or suppress confirmed hits when the input is held down.
+	var repeat_rejection := false
+	if cue_id == CUE_UI_REJECT:
+		repeat_rejection = now >= _last_rejection and now - _last_rejection < 260
+		_last_rejection = now
+	# A single wide swing gets one stamp and one haptic, while every
+	# confirmed defeat still reaches history and cue listeners.
+	var finish := cue_id == CUE_ENEMY_DEATH
+	var same_blow := finish and now >= _last_finish and now - _last_finish < 90
+	if finish and not same_blow:
+		_last_finish = now
 	var device_id := _resolve_joypad_device()
-	var vibration := _effective_vibration(route)
+	var vibration := {"enabled": false, "weak": 0.0, "strong": 0.0, "duration": 0.0} if same_blow else _effective_vibration(route)
 	var report := {
 		"accepted": true,
 		"cue_id": cue_id,
@@ -278,8 +348,8 @@ func emit_cue(cue_id: StringName, event_id: String = "", metadata: Dictionary = 
 		"emitted_at_msec": now,
 		"asset_key": route.get("asset_key", &""),
 		"path": route.get("path", ""),
-		"audio_played": audio_enabled,
-		"audio_suppressed": &"none" if audio_enabled else &"volume_zero",
+		"audio_played": audio_enabled and not repeat_rejection,
+		"audio_suppressed": (&"repeat_input" if repeat_rejection else &"none") if audio_enabled else &"volume_zero",
 		"master_volume": master_volume_percent,
 		"effects_volume": effects_volume_percent,
 		"haptics_enabled": haptics_enabled,
@@ -289,7 +359,12 @@ func emit_cue(cue_id: StringName, event_id: String = "", metadata: Dictionary = 
 		"vibration": vibration,
 		"metadata": metadata.duplicate(true),
 	}
-	if audio_enabled:
+	if finish:
+		report["sound_variant"] = &"salvage_stamp"
+	if same_blow and audio_enabled:
+		report["audio_played"] = false
+		report["audio_suppressed"] = &"shared_stamp"
+	if report.audio_played:
 		_play_audio(route, report)
 	if device_id >= 0 and bool(vibration.get("enabled", false)):
 		_play_vibration(device_id, vibration, report)
@@ -309,6 +384,7 @@ func history() -> Array[Dictionary]:
 
 
 func clear_history_and_deduplication() -> void:
+	_last_finish = -1000
 	_history.clear()
 	_seen_domain_events.clear()
 	_seen_domain_event_order.clear()
@@ -351,6 +427,11 @@ func _play_audio(route: Dictionary, report: Dictionary) -> void:
 		_playback_sink.call(report.duplicate(true))
 		return
 	if not is_inside_tree():
+		return
+	if report.cue_id == CUE_ENEMY_DEATH and is_instance_valid(_stamp_player) and _stamp_player.stream != null:
+		_stamp_player.bus = EFFECTS_BUS_NAME if AudioServer.get_bus_index(EFFECTS_BUS_NAME) >= 0 else &"Master"
+		_stamp_player.volume_db = float(route.get("gain_db", -5.0))
+		_stamp_player.play()
 		return
 	var stream := _audio_streams.get(String(route.get("path", ""))) as AudioStream
 	if stream == null:

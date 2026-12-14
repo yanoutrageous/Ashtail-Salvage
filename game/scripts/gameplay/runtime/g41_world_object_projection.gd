@@ -130,6 +130,7 @@ static func _event_projection(snapshot: Dictionary, room_key: String, event_room
 		"payload": {
 			"room_key": room_key,
 			"event_type": event_type,
+			"teaching_station": snapshot.get("mode") == &"tutorial",
 			"event_icon_asset_id": StringName("z1.event.e%02d" % Z1Events.number(event_type)) if is_z1 else &"",
 			"completed": completed,
 			"display_only": completed,

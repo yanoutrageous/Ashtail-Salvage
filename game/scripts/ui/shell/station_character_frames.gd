@@ -57,14 +57,34 @@ static func _frame(atlas: Texture2D, visual_key: StringName) -> Texture2D:
 	return _atlas_region(atlas, index)
 
 
-static func _atlas_region(atlas: Texture2D, index: int, columns := COLUMNS) -> Texture2D:
+# The front turn is a one-shot, with extra horizontal room for the tail and
+# tool. The original four-key catalog is still usable with legacy sheets.
+const TURN_COUNT := 14
+const TURN_WIDTH := 512
+
+static func front_turn(weapon: StringName) -> Array[Texture2D]:
+	var atlas := weapon_atlas(FRONT_ATLAS, weapon)
+	var steps: Array[Texture2D] = []
+	if atlas == null or atlas.get_width() != TURN_WIDTH * COLUMNS or atlas.get_height() < 6 * CELL.y:
+		return steps
+	for i in TURN_COUNT:
+		steps.append(_atlas_region(atlas, CLIP_START[&"walk_dungeon"] + i, COLUMNS, true))
+	return steps
+
+
+static func _atlas_region(atlas: Texture2D, index: int, columns := COLUMNS, full_turn: bool = false) -> Texture2D:
 	@warning_ignore("integer_division")
-	var offset := Vector2i(index % columns, index / columns) * CELL
+	var cell := Vector2i(atlas.get_width() / columns, CELL.y)
+	@warning_ignore("integer_division")
+	var offset := Vector2i(index % columns, index / columns) * cell
+	if not full_turn:
+		offset.x += (cell.x - CELL.x) >> 1
+		cell = CELL
 	if index < 0 or offset.y + CELL.y > atlas.get_height():
 		return null
 	var frame := AtlasTexture.new()
 	frame.atlas = atlas
-	frame.region = Rect2(Vector2(offset), Vector2(CELL))
+	frame.region = Rect2(Vector2(offset), Vector2(cell))
 	frame.filter_clip = true
 	frame.resource_name = "%s_%02d" % [atlas.resource_path.get_file().get_basename(), index]
 	return frame

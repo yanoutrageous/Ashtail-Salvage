@@ -102,6 +102,7 @@ var character_actor_id: StringName = CharacterPresentationCatalogScript.DEFAULT_
 var character_appearance_id: StringName = CharacterPresentationCatalogScript.DEFAULT_APPEARANCE_ID
 var character_clip_descriptors: Dictionary = {}
 var character_clip_frames: Dictionary = {}
+var character_turn_frames: Array[Texture2D] = []
 var cave_interior_texture: TextureRect
 var dungeon_gate_texture: TextureRect
 var company_door_texture: TextureRect
@@ -374,6 +375,7 @@ func _clear_children() -> void:
 	character_focus_frames.clear()
 	character_clip_descriptors.clear()
 	character_clip_frames.clear()
+	character_turn_frames.clear()
 	character_actor_id = CharacterPresentationCatalogScript.DEFAULT_ACTOR_ID
 	character_appearance_id = CharacterPresentationCatalogScript.DEFAULT_APPEARANCE_ID
 	character_texture = null
@@ -1173,7 +1175,7 @@ func _apply_transition_pose(pose: Dictionary) -> void:
 			lobby_actor.pose(pose_delta, lerpf(28.0, 173.0, smoothstep(0.035, 0.39, t)), speed)
 		else:
 			lobby_actor.pose(pose_delta, 28.0, 0.0)
-	else:
+	elif not _apply_front_turn(pose):
 		_apply_character_transition_pose(
 			StringName(pose.get("character_pose", &"idle")),
 			int(pose.get("character_clip_step", 0))
@@ -1200,6 +1202,20 @@ func _apply_activation_alpha(texture_rect: TextureRect, alpha: float) -> void:
 	texture_rect.modulate = Color(1, 1, 1, safe_alpha)
 
 
+func _apply_front_turn(pose: Dictionary) -> bool:
+	# The 3D lobby uses its own rig. This strip is only used for a full-motion
+	# departure in the fallback lobby, keeping the four M3 catalog keys intact.
+	if character_texture == null or character_turn_frames.is_empty() or reduced_motion or bool(pose.get("reduced_motion", false)):
+		return false
+	if pose.get("character_pose", &"idle") != &"walk_dungeon" or not bool(pose.get("character_transition_active", false)):
+		return false
+	var progress := clampf((float(pose.get("progress", 0.0)) - 0.02) / 0.86, 0.0, 1.0)
+	var count := character_turn_frames.size()
+	character_texture.texture = character_turn_frames[mini(count - 1, floori(progress * count))]
+	character_texture.flip_h = false
+	return true
+
+
 func _apply_character_transition_pose(pose_id: StringName, step: int = 0) -> void:
 	if character_texture == null:
 		return
@@ -1212,10 +1228,12 @@ func _apply_character_transition_transform(pose: Dictionary) -> void:
 	if character_texture == null or transition_character_base_state.is_empty():
 		return
 	var base_position := transition_character_base_state.get("position", character_texture.position) as Vector2
+	var base_size := transition_character_base_state.get("size", character_texture.size) as Vector2
 	var base_scale := transition_character_base_state.get("scale", character_texture.scale) as Vector2
 	var base_modulate := transition_character_base_state.get("modulate", character_texture.modulate) as Color
 	var base_pivot := transition_character_base_state.get("pivot_offset", character_texture.pivot_offset) as Vector2
 	if not bool(pose.get("character_transition_active", false)):
+		character_texture.size = base_size
 		character_texture.position = base_position
 		character_texture.scale = base_scale
 		character_texture.modulate = base_modulate
@@ -1226,8 +1244,15 @@ func _apply_character_transition_transform(pose: Dictionary) -> void:
 	var travel_offset := (STATION_APPROACH_OFFSET * travel_progress).round()
 	var scale_factor := clampf(float(pose.get("character_scale_factor", 1.0)), 0.1, 1.0)
 	var alpha := clampf(float(pose.get("character_alpha", 1.0)), 0.0, 1.0)
-	character_texture.pivot_offset = Vector2(character_texture.size.x * 0.5, character_texture.size.y)
-	character_texture.position = base_position + travel_offset
+	# Keep the feet on the same pivot. The full strip has extra transparent
+	# margin on both sides so the tail and the held item fit while turning.
+	var target_size := base_size
+	if character_texture.texture != null and character_texture.texture.get_width() == StationCharacterFrames.TURN_WIDTH:
+		target_size.x *= float(StationCharacterFrames.TURN_WIDTH) / StationCharacterFrames.CELL.x
+	if not character_texture.size.is_equal_approx(target_size):
+		character_texture.size = target_size
+	character_texture.pivot_offset = Vector2(target_size.x * 0.5, target_size.y)
+	character_texture.position = base_position + travel_offset - Vector2((target_size.x - base_size.x) * 0.5, 0.0)
 	character_texture.scale = Vector2(base_scale.x * scale_factor, base_scale.y * scale_factor)
 	var tint := base_modulate.lerp(Color("#635974"), smoothstep(0.65, 1.0, travel_progress))
 	tint.a = base_modulate.a * alpha
@@ -1243,6 +1268,8 @@ func _load_character_clip(clip_id: StringName) -> void:
 		character_appearance_id,
 		clip_id
 	)
+	if clip_id == &"walk_dungeon":
+		character_turn_frames = StationCharacterFrames.front_turn(displayed_weapon)
 	character_clip_descriptors[clip_id] = descriptor
 	character_clip_frames[clip_id] = CharacterPresentationCatalogScript.load_frames(descriptor, StationCharacterFrames.front_frame.bind(displayed_weapon))
 
@@ -1278,6 +1305,7 @@ func _capture_transition_character_state() -> void:
 		return
 	transition_character_base_state = {
 		"position": character_texture.position,
+		"size": character_texture.size,
 		"scale": character_texture.scale,
 		"modulate": character_texture.modulate,
 		"pivot_offset": character_texture.pivot_offset,
@@ -1308,6 +1336,7 @@ func _restore_transition_root_positions() -> void:
 
 func _restore_transition_character_state() -> void:
 	if character_texture != null and not transition_character_base_state.is_empty():
+		character_texture.size = transition_character_base_state.get("size", character_texture.size) as Vector2
 		character_texture.position = transition_character_base_state.get("position", character_texture.position) as Vector2
 		character_texture.scale = transition_character_base_state.get("scale", character_texture.scale) as Vector2
 		character_texture.modulate = transition_character_base_state.get("modulate", character_texture.modulate) as Color

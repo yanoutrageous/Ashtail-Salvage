@@ -161,7 +161,8 @@ static func canonical(event_id: String) -> String:
 	return str(ALIASES.get(event_id, event_id))
 
 static func applies_to(context: RunContext) -> bool:
-	if context == null:
+	# Tutorial entry skips Z2 selection. Keep queries and choices on its fixed events too.
+	if context == null or context.mode == &"tutorial":
 		return false
 	var profile: Dictionary = context.run_start_config.get("profile_fields", context.profile_fields)
 	return str(profile.get("ruleset_id", "")) == "z2" and int(profile.get("z2_progression_version", 0)) == 1

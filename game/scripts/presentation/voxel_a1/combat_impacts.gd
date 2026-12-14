@@ -87,6 +87,14 @@ func _apply_hits(events: Array[Dictionary], foes: Array) -> void:
 					_mark(hero, "护盾 -" + str(absorbed), SHIELD, 17)
 				if loss > 0:
 					_mark(hero, "-" + str(loss), HURT, 22)
+				# One bearing per impact, even when some damage broke through a shield.
+				var source := String(event.get("source_id", ""))
+				if (loss > 0 or absorbed > 0) and not source.is_empty():
+					var origin := _enemy_position(source, foes)
+					if origin == Vector2.INF:
+						origin = _enemy_position(source, last_foes)
+					if origin.is_finite() and origin.distance_squared_to(hero) > 1.0:
+						marks.back()["incoming"] = (origin - hero).normalized()
 
 
 func _enemy_position(id: String, foes: Array) -> Vector2:
@@ -104,7 +112,36 @@ func _mark(at: Vector2, label: String, color: Color, px: int) -> void:
 			lane = (int(previous.lane) + 1) % 3
 	if marks.size() >= LIMIT:
 		marks.pop_front()
-	marks.append({"at": at, "age": 0.0, "label": label, "color": color, "px": px, "lane": lane})
+	var half := roundf(FONT.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, px).x * 0.5)
+	marks.append({"at": at, "age": 0.0, "label": label, "color": color, "px": px, "lane": lane, "half": half})
+
+
+# A spent brass tag stamped around the original number. No second floating
+# label or new particle node when several enemies fall on the same tick.
+func _draw_stamp(half: float, alpha: float) -> void:
+	var left := -half - 27.0
+	var right := half + 7.0
+	var tag := PackedVector2Array([
+		Vector2(left, -16), Vector2(left + 7, -23), Vector2(right, -23),
+		Vector2(right, 5), Vector2(left + 7, 5), Vector2(left, -2), Vector2(left, -16)
+	])
+	draw_colored_polygon(tag.slice(0, 6), Color(INK, alpha * 0.93))
+	draw_polyline(tag, Color(HEAVY, alpha), 1.8)
+	draw_polyline(PackedVector2Array([Vector2(left + 6, -9), Vector2(left + 11, -4), Vector2(left + 20, -15)]), Color(HEAVY, alpha), 3.5)
+
+
+func _draw_bearing(mark: Dictionary, axes: Vector2) -> void:
+	var elapsed := float(mark.age) / 0.36
+	if elapsed >= 1.0:
+		return
+	var toward := (Vector2(mark.incoming) * axes).normalized()
+	var radius := 43.0 if still else 43.0 + 11.0 * (1.0 - smoothstep(0.0, 0.46, elapsed))
+	var at := hero + (Vector2(0, -19) + toward * radius) / axes
+	draw_set_transform(at, toward.angle(), Vector2.ONE / axes)
+	var alpha := 1.0 - smoothstep(0.55, 1.0, elapsed)
+	var wedge := PackedVector2Array([Vector2(7, -12), Vector2(-3, 0), Vector2(7, 12)])
+	draw_polyline(wedge, Color(INK, alpha), 8.0)
+	draw_polyline(wedge, Color(mark.color, alpha), 4.5)
 
 
 func _draw_contact(at: Vector2, mark: Dictionary, axes: Vector2) -> void:
@@ -135,6 +172,7 @@ func _draw_contact(at: Vector2, mark: Dictionary, axes: Vector2) -> void:
 
 func _draw() -> void:
 	var world := get_global_transform()
+	var inverse := world.affine_inverse()
 	var scale_xy := world.get_scale().abs().max(Vector2.ONE * 0.01)
 	if engaged:
 		# Screen-space ellipse stays aligned to the actor's feet even when
@@ -153,7 +191,10 @@ func _draw() -> void:
 		if outgoing:
 			var contact := Vector2(mark.at) - Vector2(0, 19)
 			_draw_contact(contact.move_toward(hero - Vector2(0, 18), 9.0), mark, scale_xy)
-		var height := 78.0 if outgoing and not bool(mark.get("defeated")) else 58.0
+		elif mark.has("incoming"):
+			_draw_bearing(mark, scale_xy)
+		var finish := bool(mark.get("defeated", false))
+		var height := 78.0 if outgoing else 72.0
 		var lean := 0.0
 		if outgoing and absf(Vector2(mark.at).x - hero.x) > 5.0:
 			lean = signf(Vector2(mark.at).x - hero.x) * 28.0
@@ -161,10 +202,16 @@ func _draw() -> void:
 		var p := (world * Vector2(mark.at) + offset).round()
 		var px := int(mark.px)
 		var label := String(mark.label)
-		var half := roundf(FONT.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, px).x * 0.5)
+		var half := float(mark.half)
 		var alpha := 1.0 - smoothstep(0.63, 1.0, t)
 		var punch := 1.0 if still else 1.0 + 0.16 * (1.0 - smoothstep(0.0, 0.21, t))
-		draw_set_transform(world.affine_inverse() * p, 0, Vector2.ONE * punch / scale_xy)
+		if finish:
+			p.x += 10.0
+			if not still:
+				punch += 0.14 * (1.0 - smoothstep(0.0, 0.12, t))
+		draw_set_transform(inverse * p, 0, Vector2.ONE * punch / scale_xy)
+		if finish:
+			_draw_stamp(half, alpha)
 		draw_string_outline(FONT, Vector2(-half, 0), label, HORIZONTAL_ALIGNMENT_LEFT, -1, px, 5, Color(INK, alpha))
 		draw_string(FONT, Vector2(-half, 0), label, HORIZONTAL_ALIGNMENT_LEFT, -1, px, Color(mark.color, alpha))
 	draw_set_transform(Vector2.ZERO)

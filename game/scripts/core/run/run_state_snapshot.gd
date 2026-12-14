@@ -132,13 +132,30 @@ static func unpack_checkpoint(encoded: Variant) -> Dictionary:
 		return _unpack_terminal(state, int(count))
 	return {"ok": true, "state": state}
 
+# Only cache the immutable schema of a loaded script. Every transaction still
+# reads all live fields and detaches its own arrays, inventories and records.
+static var _capture_fields: Dictionary = {}
+static var _capture_lock := Mutex.new()
+
+static func _field_names(script: Script) -> Array:
+	_capture_lock.lock()
+	var names: Array = _capture_fields.get(script, [])
+	if names.is_empty():
+		for property in script.get_script_property_list():
+			if int(property.get("usage", 0)) & PROPERTY_USAGE_SCRIPT_VARIABLE:
+				names.append(str(property["name"]))
+		names.make_read_only()
+		_capture_fields[script] = names
+	_capture_lock.unlock()
+	return names
+
+
 static func capture_data(target: Object, excluded: Array = []) -> Dictionary:
 	var result: Dictionary = {}
 	if target == null:
 		return result
-	for property in target.get_script().get_script_property_list():
-		var name := str(property["name"])
-		if (int(property.get("usage", 0)) & PROPERTY_USAGE_SCRIPT_VARIABLE) == 0 or name in excluded:
+	for name: String in _field_names(target.get_script()):
+		if name in excluded:
 			continue
 		var value: Variant = target.get(name)
 		if target is TruthMap and name == "rooms":
