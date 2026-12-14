@@ -256,7 +256,22 @@ func _add_marker_node(grid: GridContainer, marker: Dictionary, size: Vector2) ->
 	_next_cell_index += 1
 	var existing := grid.get_node_or_null(NodePath(cell_name)) as Control
 	if existing != null:
-		if existing.custom_minimum_size == size and existing.get_meta("marker_font") == marker_font_size and existing.get_meta("public_marker") == marker:
+		var old: Dictionary = existing.get_meta("public_marker")
+		# Distance and action hints change at every step. Reuse identical artwork
+		# while keeping the public marker and its current tooltip synchronized.
+		if existing.custom_minimum_size == size and existing.get_meta("marker_font") == marker_font_size and (
+			old == marker or (
+				existing.get_meta("map_marker_state") == PresentationMapping.map_marker_state(marker)
+				and _public_adjacent_mines(old) == _public_adjacent_mines(marker)
+				and old.get("theme_key") == marker.get("theme_key")
+				and old.get("label") == marker.get("label")
+				and old.get("is_current") == marker.get("is_current")
+			)
+		):
+			if old != marker:
+				existing.set_meta("public_marker", marker.duplicate(true))
+				var updated := String(marker.get("detail_text", marker.get("tooltip", "")))
+				existing.tooltip_text = (updated + "\n" if not updated.is_empty() else "") + "点击展开区域图"
 			if existing.get_index() != index:
 				grid.move_child(existing, index)
 			return

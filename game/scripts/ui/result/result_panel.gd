@@ -24,6 +24,7 @@ signal failure_salvage_confirmed(selected_instance_ids: Array)
 signal retry_save_requested
 signal discard_unsaved_result_requested
 
+var receipt_tween: Tween
 var result_title_art: TextureRect
 var result_modal_art: NinePatchRect
 var result_modal_backing: ColorRect
@@ -100,19 +101,62 @@ func show_summary(snapshot: Dictionary) -> void:
 	# G9 final consumes event_log, transaction_log, failure_salvage,
 	# salvaged_item_count, settlement_log, and currency/item movement data.
 	var model: Dictionary = ResultPresentationModelScript.build(snapshot)
+	var same_receipt := visible and not current_result_id.is_empty() and current_result_id == String(snapshot.get("result_id", ""))
+	var already_paid := same_receipt and _is_final_receipt(current_result_model)
 	current_result_model = model.duplicate(true)
 	current_result_id = String(snapshot.get("result_id", ""))
 	_set_report_copy(model)
 	var result_state: StringName = model.result_state
-	return_scene.present(result_state, snapshot)
+	if not same_receipt:
+		return_scene.present(result_state, snapshot)
 	_configure_result_metrics(model)
 	_configure_result_item_sections(model)
 	_configure_persistence_actions(model)
 	_configure_failure_salvage(snapshot)
 	visible = true
 	apply_layout_profile(current_layout_profile)
-	if not Art10UISkinKitScript.reduce_motion_enabled():
+	if not already_paid:
+		_highlight_receipt(model)
+	if not same_receipt and not Art10UISkinKitScript.reduce_motion_enabled():
 		StationSkin.reveal(self, Vector2(0.23, 0.45) if result_state == &"success" else Vector2(0.67, 0.40), 0.40)
+
+
+func _is_final_receipt(model: Dictionary) -> bool:
+	return not model.get("awaiting_salvage", false) and model.get("persistence_state") in [&"committed", &"duplicate_ignored"]
+
+
+func _highlight_receipt(model: Dictionary) -> void:
+	if receipt_tween != null:
+		receipt_tween.kill()
+		receipt_tween = null
+	var total := result_metric_value_labels[2]
+	total.self_modulate = Color.WHITE
+	if not _is_final_receipt(model) or Art10UISkinKitScript.reduce_motion_enabled():
+		return
+	var metrics: Array = model.get("currency_metrics", [])
+	if model.result_state != &"success" or metrics.size() < 3 or int(metrics[2].value) <= 0:
+		return
+	# One warm glint on the actual credited amount. Never animate the balance.
+	total.self_modulate = Color(2.2, 0.88, 0.46)
+	receipt_tween = create_tween()
+	receipt_tween.tween_property(total, "self_modulate", Color.WHITE, 0.45).set_trans(Tween.TRANS_SINE)
+
+
+func _haul_line(model: Dictionary) -> String:
+	# Use the already separated receipt rows. Consignments and collateral
+	# are distinct from recovered/lost items in the settlement model.
+	var parts: Array[String] = []
+	var names := {
+		&"warehouse_items": "带回", &"salvaged_items": "保全",
+		&"event_consigned_items": "托运", &"lost_items": "损失",
+		&"event_forfeited_items": "抵账", &"room_floor_lost_items": "遗留",
+	}
+	for section: Dictionary in model.get("item_sections", []):
+		var key := StringName(section.get("section_id", ""))
+		var count := int(section.get("count", 0))
+		if names.has(key) and (count > 0 or key == &"warehouse_items"):
+			parts.append("%s %d 件" % [names[key], count])
+	return "  ·  ".join(parts) if not parts.is_empty() else "无物资带回"
 
 
 func _set_report_copy(model: Dictionary) -> void:
@@ -120,13 +164,11 @@ func _set_report_copy(model: Dictionary) -> void:
 	# Tutorial results explain practice loot; ordinary results itemize it below.
 	if not model.get("awaiting_salvage", false) and not model.get("currency_metrics", []).is_empty():
 		summary = String(model.get("reason_text", ""))
-		var has_items := false
-		for section: Dictionary in model.get("item_sections", []):
-			if not section.get("items", []).is_empty():
-				has_items = true
-				break
-		if not has_items:
-			summary += "　无物资入账。"
+		var haul := _haul_line(model)
+		if model.result_state == &"success" and summary == ResultPresentationModelScript.reason_text_for(&"success", &""):
+			summary = haul
+		elif model.result_state in [&"success", &"failure"]:
+			summary = "%s\n%s" % [summary, haul]
 	set_result_summary(String(model.get("title", "结算")), summary)
 
 
@@ -146,7 +188,8 @@ func update_persistence_state(snapshot: Dictionary) -> void:
 	var refreshed_model: Dictionary = ResultPresentationModelScript.build(snapshot)
 	# Preserve the frozen list, focus and scroll when a delayed receipt supplies
 	# the earned commission. Only its caption and totals change in place.
-	var paid: bool = refreshed_model.get("persistence_state") in [&"committed", &"duplicate_ignored"]
+	var paid := _is_final_receipt(refreshed_model)
+	var just_paid := paid and not _is_final_receipt(current_result_model)
 	if paid and (refreshed_model.currency_metrics != current_result_model.currency_metrics or refreshed_model.reason_text != current_result_model.reason_text):
 		for key in ["reason_text", "summary", "currency_metrics"]:
 			current_result_model[key] = refreshed_model[key]
@@ -167,11 +210,16 @@ func update_persistence_state(snapshot: Dictionary) -> void:
 	]:
 		current_result_model[key] = refreshed_model.get(key)
 	_configure_persistence_actions(current_result_model)
+	if just_paid:
+		_highlight_receipt(current_result_model)
 	if not current_layout_profile.is_empty():
 		apply_layout_profile(current_layout_profile)
 
 
 func hide_result() -> void:
+	if receipt_tween != null:
+		receipt_tween.kill()
+		receipt_tween = null
 	visible = false
 	selected_salvage_ids.clear()
 	salvage_has_candidates = false
@@ -297,7 +345,11 @@ func _configure_result_metrics(model: Dictionary) -> void:
 		line.mouse_filter = Control.MOUSE_FILTER_STOP
 		line.tooltip_text = "　".join(breakdown)
 		result_metric_title_labels[index].text = String(metric.get("label", ""))
-		result_metric_value_labels[index].text = str(metric.get("value", 0))
+		var amount := int(metric.get("value", 0))
+		var prefix := "-" if loss and amount > 0 else ""
+		if index == 2 and amount > 0 and model.result_state == &"success":
+			prefix = "+"
+		result_metric_value_labels[index].text = prefix + str(amount)
 		result_metric_value_labels[index].add_theme_color_override(
 			"font_color",
 			Color(0.95, 0.52, 0.35, 1.0) if StringName(metric.get("tone", &"positive")) == &"negative" else Color(0.43, 0.91, 0.74, 1.0)
@@ -370,9 +422,19 @@ func _add_result_item_section(section: Dictionary) -> void:
 	result_item_sections_box.add_child(section_box)
 	var items: Array = section.get("items", []) if section.get("items", []) is Array else []
 	var heading := Label.new()
-	heading.text = "%s · %d" % [String(section.get("title", "物资")), int(section.get("count", items.size()))]
+	var ink := PresentationTheme.color_for_key(&"ui.muted")
+	var caption := String(section.get("title", "物资"))
+	match StringName(section.get("section_id", "")):
+		&"warehouse_items", &"salvaged_items", &"event_consigned_items":
+			ink = RESULT_TITLE_COLOR_BY_STATE[&"success"]
+			caption = caption.trim_prefix("已")
+		&"lost_items", &"event_forfeited_items":
+			ink = Color("#f38b69")
+		&"room_floor_lost_items":
+			ink = Color("#dfbb85")
+	heading.text = "%s · %d 件" % [caption, int(section.get("count", items.size()))]
 	_set_scaled_font_size(heading, 14)
-	heading.add_theme_color_override("font_color", PresentationTheme.color_for_key(&"ui.accent"))
+	heading.add_theme_color_override("font_color", ink)
 	section_box.add_child(heading)
 	if items.is_empty():
 		var empty_label := Label.new()
@@ -383,15 +445,15 @@ func _add_result_item_section(section: Dictionary) -> void:
 		return
 	for raw_item in items:
 		if raw_item is Dictionary:
-			section_box.add_child(_build_result_item_row(raw_item))
+			section_box.add_child(_build_result_item_row(raw_item, ink))
 
 
-func _build_result_item_row(item_model: Dictionary) -> Control:
+func _build_result_item_row(item_model: Dictionary, ink: Color) -> Control:
 	var row := PanelContainer.new()
 	_set_scaled_minimum_size(row, Vector2(0, 36))
 	var row_style := StyleBoxFlat.new()
 	row_style.bg_color = Color(0.016, 0.043, 0.046, 0.90)
-	row_style.border_color = Color(0.20, 0.50, 0.46, 0.58)
+	row_style.border_color = Color(ink, 0.35)
 	row_style.border_width_left = 1
 	row_style.border_width_top = 1
 	row_style.border_width_right = 1
@@ -554,6 +616,9 @@ func _configure_persistence_actions(model: Dictionary) -> void:
 		title.set_meta(&"result_title_tone", state)
 	if result_metric_title_labels.size() == 3 and model.get("currency_metrics", []).size() >= 3:
 		result_metric_title_labels[2].text = "待入账金币" if pending else str(model.currency_metrics[2].label)
+		result_metric_value_labels[2].add_theme_color_override(
+			"font_color", Color("#ffbd85") if pending else RESULT_TITLE_COLOR_BY_STATE[&"success"]
+		)
 	if persistence_label != null:
 		var xp_text := String(model.get("career_xp_text", ""))
 		persistence_label.text = String(model.get("persistence_text", "本次结果尚未保存。")) if xp_text.is_empty() else xp_text
