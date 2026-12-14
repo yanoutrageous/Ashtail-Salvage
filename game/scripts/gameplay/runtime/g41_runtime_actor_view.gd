@@ -1,6 +1,7 @@
 extends Node2D
 class_name G41RuntimeActorView
 
+const FieldRanks := preload("res://scripts/gameplay/combat/field_rank_catalog.gd")
 const EnemyVisualCatalog := preload("res://scripts/presentation/art24/art24_enemy_visual_catalog.gd")
 const ENEMY_SHADOW_TEXTURE := preload("res://assets/ui/art21/main_menu/scene/character/shadow.png")
 const PROJECTILE_TEXTURE := preload("res://assets/art24/fx/ue_bat_bolt.png")
@@ -15,6 +16,7 @@ const PROJECTILE_SOURCE_FORWARD := Vector2.UP
 
 var actor_id: String = ""
 var subject: StringName = &"unknown"
+var voxel_bounds := Vector3.ZERO
 var visual_key: StringName = &"runtime.missing"
 var visual_state: StringName = &"idle"
 var visual_variant: StringName = &"base"
@@ -86,6 +88,12 @@ func configure(next_subject: StringName, snapshot: Dictionary) -> void:
 	# position and public state current without paying the enemy animation,
 	# texture-selection, and formatted-signature path for every projectile on
 	# every frame.
+	# Ranks have a live GLB and no 2D frame catalog. They share the M3 status
+	# and target-picking contract, without attempting to load a fallback sprite.
+	if not next_is_enemy and FieldRanks.PROFILES.has(subject):
+		visual_state = next_visual_state
+		_refresh_status(next_visual_state, false)
+		return
 	if not next_is_enemy:
 		visual_state = next_visual_state
 		if subject != previous_subject or visual_variant != previous_variant:
@@ -112,6 +120,10 @@ func configure(next_subject: StringName, snapshot: Dictionary) -> void:
 	_ensure_enemy_visual()
 	if starts_enemy_appearance:
 		_start_appearance_envelope()
+	_refresh_status(next_visual_state, true)
+
+
+func _refresh_status(next_visual_state: StringName, update_sprite: bool) -> void:
 	var warning := next_visual_state in [&"warning", &"aim"] and hp > 0
 	if alert != warning:
 		alert = warning
@@ -128,7 +140,8 @@ func configure(next_subject: StringName, snapshot: Dictionary) -> void:
 	if signature != last_visual_signature:
 		last_visual_signature = signature
 		_apply_placeholder()
-		_apply_enemy_visual()
+		if update_sprite:
+			_apply_enemy_visual()
 
 
 func configure_projectile(snapshot: Dictionary) -> void:
@@ -176,11 +189,11 @@ func _ready() -> void:
 
 
 func _process(delta: float) -> void:
+	if health_trail != null and health_trail.visible and health_trail.size.x > health_fill.size.x:
+		health_trail.size.x = move_toward(health_trail.size.x, health_fill.size.x, delta * 116.0)
 	if not enemy_visual_enabled:
 		return
 	_advance_transient_state(delta)
-	if health_trail != null and health_trail.size.x > health_fill.size.x:
-		health_trail.size.x = move_toward(health_trail.size.x, health_fill.size.x, delta * 116.0)
 	var frame_count := EnemyVisualCatalog.frame_count(subject, visual_state, visual_variant)
 	var reduce_motion := Art24MotionSettingsScript.reduce_motion_enabled()
 	if reduce_motion:
@@ -365,7 +378,7 @@ func _apply_placeholder() -> void:
 		# Runtime state remains available to tests and accessibility hooks, but
 		# production art communicates it through poses instead of debug copy.
 		state_label.visible = false
-	var show_health := enemy_visual_enabled and hp > 0
+	var show_health := (enemy_visual_enabled or FieldRanks.PROFILES.has(subject)) and hp > 0
 	if health_background != null:
 		health_background.visible = show_health
 	if health_fill != null:
@@ -595,9 +608,11 @@ func _invalidate_texture_selection() -> void:
 
 
 func _apply_enemy_health_position() -> void:
-	if not EnemyVisualCatalog.supports(subject):
+	if not enemy_visual_enabled and not FieldRanks.PROFILES.has(subject):
 		return
-	var health_y := minf(EnemyVisualCatalog.health_bar_y(subject), -39.0 if subject == &"slimeling" else -52.0)
+	var health_y := -52.0
+	if enemy_visual_enabled:
+		health_y = minf(EnemyVisualCatalog.health_bar_y(subject), -39.0 if subject == &"slimeling" else -52.0)
 	var bar_width := _enemy_health_bar_width()
 	var bar_height := 8.0
 	if health_background != null:
@@ -625,6 +640,15 @@ func _apply_enemy_health_position() -> void:
 # The room is compressed vertically and the camera zooms during travel.
 # Lay out the small labels in logical screen pixels, leaving the actor's
 # actual position and depth sorting alone.
+func status_keepout() -> Rect2:
+	if voxel_bounds.is_zero_approx():
+		return Rect2(global_position - Vector2(19, 32), Vector2(38, 38))
+	var axes := get_global_transform().get_scale().abs()
+	var half_w := voxel_bounds.x * axes.x
+	var rise := (voxel_bounds.y + visual_lift) * axes.y
+	return Rect2(global_position - Vector2(half_w, rise), Vector2(half_w * 2.0, rise + voxel_bounds.z * axes.y))
+
+
 func place_health(reserved: Array[Rect2], ui_scale: float) -> void:
 	if health_background == null or not health_background.visible:
 		return
@@ -636,14 +660,24 @@ func place_health(reserved: Array[Rect2], ui_scale: float) -> void:
 		identity_label.add_theme_font_size_override("font_size", font_size)
 		_apply_enemy_health_position()
 	var foot := global_position
-	var bounds := identity_label.get_rect().merge(health_background.get_rect())
+	var bounds := health_background.get_rect()
+	if identity_label.visible:
+		bounds = identity_label.get_rect().merge(bounds)
 	var rise := 35.0 if subject == &"slimeling" else 50.0
-	if subject in [&"bat", &"reel", &"drone"]:
-		rise = 73.0
-	rise = maxf(rise, -EnemyVisualCatalog.health_bar_y(subject) * axes.y)
-	rise += visual_lift * G41RuntimeLayout.ROOM_RECT.size.y * axes.y
+	var down := 14.0
+	if not voxel_bounds.is_zero_approx():
+		rise = maxf(rise, voxel_bounds.y * axes.y + 8.0)
+		down = maxf(down, voxel_bounds.z * axes.y + 8.0)
+	elif enemy_visual_enabled:
+		if subject in [&"bat", &"reel", &"drone"]:
+			rise = 73.0
+		rise = maxf(rise, -EnemyVisualCatalog.health_bar_y(subject) * axes.y)
+	# visual_lift is already expressed in room pixels, not a 0..1 coordinate.
+	rise += visual_lift * axes.y
+	if alert and not identity_label.visible:
+		down += 17.0
 	var upper := Vector2(-bounds.size.x * 0.5, -rise - bounds.size.y)
-	var lower := Vector2(upper.x, 14.0)
+	var lower := Vector2(upper.x, down)
 	var shift := Vector2(roundf(bounds.size.x * 0.42), 0)
 	var gap := Vector2(0, bounds.size.y + 9.0)
 	var options := [upper, lower, upper - shift, upper + shift, lower - shift, lower + shift,

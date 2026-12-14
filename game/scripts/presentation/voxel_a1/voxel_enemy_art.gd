@@ -247,6 +247,9 @@ static func drone_parts(body: Node3D, rotor: Node3D) -> MeshInstance3D:
 		faceted(body, Vector3(side * 0.23, 0.025, -0.09), Vector3(0.17, 0.08, 0.20), BLUE, "plate", true)
 		for height in [0.12, 0.44]:
 			armor(body, Vector3(side * 0.245, height, 0.443), Vector3(0.061, 0.057, 0.05), STEEL)
+	armor(body, Vector3(0, 0.59, 0), Vector3(0.20, 0.14, 0.20), DARK)
+	armor(rotor, Vector3.ZERO, Vector3(0.40, 0.10, 0.40), COPPER)
+	armor(rotor, Vector3.UP * 0.05, Vector3(0.20, 0.07, 0.20), STEEL)
 	for i in 3:
 		var pivot := Node3D.new()
 		pivot.rotation.y = float(i) * TAU / 3.0
@@ -308,28 +311,45 @@ static func magnet_parts(body: Node3D) -> Dictionary:
 	armor(body, Vector3(0, 0.14, -0.08), Vector3(1.06, 0.27, 0.81), DARK)
 	armor(body, Vector3(0, 0.31, -0.22), Vector3(0.83, 0.39, 0.46), shell)
 	var lamps: Array[MeshInstance3D] = []
+	var jaws: Array[Node3D] = []
+	var rollers: Array[Node3D] = []
 	for side in [-1.0, 1.0]:
-		var x: float = side * 0.36
-		armor(body, Vector3(x, 0.40, 0.12), Vector3(0.26, 0.47, 0.61), shell)
-		armor(body, Vector3(x, 0.55, 0.29), Vector3(0.28, 0.18, 0.35), rim)
-		armor(body, Vector3(x, 0.35, 0.43), Vector3(0.26, 0.29, 0.22), STEEL)
-		lamps.append(faceted(body, Vector3(x, 0.43, 0.54), Vector3(0.12, 0.11, 0.06), Palette.MAGNET, "plate", true))
+		var x: float = side * .36
+		var jaw := Node3D.new()
+		jaw.position = Vector3(x,.40,-.12)
+		body.add_child(jaw)
+		jaws.append(jaw)
+		armor(jaw, Vector3(0,0,.24), Vector3(.26,.47,.61), shell)
+		armor(jaw, Vector3(0,.15,.41), Vector3(.28,.18,.35), rim)
+		armor(jaw, Vector3(0,-.05,.55), Vector3(.26,.29,.22), STEEL)
+		lamps.append(faceted(jaw, Vector3(0,.03,.66), Vector3(.12,.11,.06), Palette.MAGNET, "plate", true))
+		for z in [-.31,.124]:
+			var wheel := Node3D.new()
+			wheel.position = Vector3(side * .5, .122,z)
+			body.add_child(wheel)
+			rollers.append(wheel)
+			faceted(wheel,Vector3.ZERO,Vector3(.15,.244,.244),IRON)
+			armor(wheel, Vector3(side * .076,0,0), Vector3(.034,.153,.048),COPPER)
 	for ring in 4:
 		lamps.append(faceted(body, Vector3((ring - 1.5) * 0.11, 0.36, 0.05), Vector3(0.068, 0.23, 0.23), Palette.MAGNET, "plate", true))
 	var core := Node3D.new()
 	core.position = Vector3(0, 0.27, 0.35)
 	body.add_child(core)
-	return {"emitters": [core], "energy_parts": lamps}
+	return {"emitters": [core], "energy_parts": lamps, "jaws":jaws, "rollers":rollers}
 
 
-static func bat_face(body: Node3D) -> MeshInstance3D:
+static func bat_face(body: Node3D, row: Dictionary = {}) -> MeshInstance3D:
+	row.ears = []
 	armor(body, Vector3(0, 0.39, 0.23), Vector3(0.47, 0.26, 0.21), Color("#50374f"), 0.88, false)
 	armor(body, Vector3(0, 0.31, 0.34), Vector3(0.31, 0.17, 0.13), Color("#2f213e"), 0.88, false)
 	for side in [-1.0, 1.0]:
-		var ear := armor(body, Vector3(side * 0.196, 0.59, 0.07), Vector3(0.188, 0.37, 0.18), Color("#5a415d"), 0.88, false)
-		ear.rotation.z = -side * 0.31
-		var ear_flesh := armor(body, Vector3(side * 0.216, 0.61, 0.163), Vector3(0.101, 0.242, 0.045), Color("#b86b8e"), 0.78, false)
-		ear_flesh.rotation.z = ear.rotation.z
+		var hinge := Node3D.new()
+		body.add_child(hinge)
+		hinge.position = Vector3(side * .16, .49, .07)
+		hinge.rotation.z = -side * .31
+		row.ears.append(hinge)
+		armor(hinge, Vector3(0, .12, 0), Vector3(.188, .39, .18), Color("#5a415d"), .88, false)
+		armor(hinge, Vector3(0, .14, .093), Vector3(.101, .242, .045), Color("#b86b8e"), .78, false)
 		var brow := armor(body, Vector3(side * 0.129, 0.43, 0.33), Vector3(0.172, 0.07, 0.07), Color("#3a2942"), 0.89, false)
 		brow.rotation.z = side * 0.23
 		faceted(body, Vector3(side * 0.122, 0.263, 0.383), Vector3(0.056, 0.127, 0.048), Color("#f4c3a8"))
@@ -361,8 +381,9 @@ static func gel(body: Node3D, small: bool) -> Dictionary:
 		socket.rotation.z = side * 0.22
 		eyes.append(faceted(mask, Vector3(x, 0.042, 0.078), Vector3(0.090, 0.108, 0.035), Color("#fffed0"), "armor", true))
 		faceted(mask, Vector3(x * 1.46, -0.11, 0.024), Vector3(0.082, 0.042, 0.031), Color("#dc9157"), "armor", true)
-	faceted(mask, Vector3(0, -0.105, 0.065), Vector3(0.145, 0.048, 0.035), ink, "armor", true)
-	return {"energy_parts": eyes, "gel_mask": mask, "gel_scale": scale_factor}
+	var mouth := faceted(mask, Vector3(0, -0.105, 0.065), Vector3(0.145, 0.048, 0.035), ink, "armor", true)
+	var sprig := sprout(body, Vector3(0.91, 0.695, 0.78) * scale_factor)
+	return {"energy_parts": eyes, "gel_mask": mask, "gel_scale": scale_factor, "sprout": sprig, "gel_mouth": mouth}
 
 
 static func _gel_mesh() -> ArrayMesh:
@@ -395,6 +416,19 @@ static func _gel_mesh() -> ArrayMesh:
 	return st.commit()
 
 
+static func sprout(body: Node3D, dim: Vector3) -> Node3D:
+	var stem := Node3D.new()
+	body.add_child(stem)
+	stem.position = Vector3(0, .93 * dim.y, -.09 * dim.z)
+	stem.scale = dim
+	armor(stem, Vector3(0, .13, 0), Vector3(.075, .34, .082), Color("#43572d"), .77, false)
+	var leaf := armor(stem, Vector3(.125, .32, 0), Vector3(.29, .078, .166), Color("#aed64e"), .67, false)
+	leaf.rotation = Vector3(.25, -.25, .48)
+	leaf = armor(stem, Vector3(-.083, .27, -.01), Vector3(.20, .080, .134), Color("#749e3d"), .70, false)
+	leaf.rotation = Vector3(.23, -.52, -.45)
+	return stem
+
+
 static func ironback_parts(row: Dictionary, body: Node3D) -> void:
 	var granite := Color("#637c89")
 	var shell := Color("#526978")
@@ -424,7 +458,7 @@ static func ironback_parts(row: Dictionary, body: Node3D) -> void:
 		cheek.rotation.z = side * 0.51
 		var boot := Node3D.new()
 		boot.position = Vector3(side * 0.30, 0.11, 0.095)
-		body.add_child(boot)
+		(row.get("node", body) as Node3D).add_child(boot)
 		faceted(boot, Vector3.UP * 0.12, Vector3(0.38, 0.39, 0.55), granite)
 		armor(boot, Vector3.ZERO, Vector3(0.48, 0.20, 0.68), shell)
 		for toe in 3:

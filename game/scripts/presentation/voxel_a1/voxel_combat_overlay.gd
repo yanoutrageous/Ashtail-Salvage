@@ -4,6 +4,7 @@ extends Node2D
 const Silhouette := preload("res://scripts/presentation/voxel_a1/actor_outline.gdshader")
 const Motion := preload("res://scripts/presentation/art24/art24_motion_settings.gd")
 const Rig := preload("res://scripts/presentation/voxel_a1/voxel_rig.gd")
+const FoeActing := preload("res://scripts/presentation/voxel_a1/foe_acting.gd")
 const EnemyArt := preload("res://scripts/presentation/voxel_a1/voxel_enemy_art.gd")
 const Effects := preload("res://scripts/presentation/voxel_a1/voxel_fx.gd")
 const HostileEffects := preload("res://scripts/presentation/voxel_a1/voxel_hostile_fx.gd")
@@ -40,6 +41,7 @@ var impacts := preload("res://scripts/presentation/voxel_a1/combat_impacts.gd").
 var pointer: FieldPointer
 var actor: Rig
 var fx: Effects
+var portrait_cell := 0
 var hostile_fx: HostileEffects
 var stage: Node3D
 var combat_entities: Node3D
@@ -216,6 +218,7 @@ func _ready() -> void:
 	fx = Effects.new()
 	stage.add_child(fx)
 	fx.build()
+	actor.cloth_cue.connect(fx.gesture_sound)
 	fx.attach_blade_canvas(self, G41RuntimeLayout.ROOM_RECT.get_center(), G41RuntimeLayout.ROOM_RECT.size.y / SPAN, ELEVATION)
 	hostile_fx = HostileEffects.new()
 	stage.add_child(hostile_fx)
@@ -410,6 +413,24 @@ func _prime_effect_rendering() -> void:
 	hostile_fx.rng.state = enemy_rng
 
 
+# Conservative body envelopes in the unscaled room projection. Sampled from
+# the animated mesh bounds. Do not walk rig meshes / read the GPU every tick.
+# Half width, height above contact, depth below contact. Footprint is visual,
+# never sent to the simulation, the damage query, or persistence.
+const TAG_ENVELOPES := {
+	&"slime": Vector3(26, 57, 30), &"slimeling": Vector3(15, 34, 18),
+	&"bat": Vector3(27, 94, 26), &"drone": Vector3(27, 80, 20),
+	&"pylon": Vector3(37, 69, 39), &"magnet": Vector3(37, 75, 42),
+	&"reel": Vector3(26, 81, 24), &"ironback": Vector3(86, 215, 109),
+	&"field_pike": Vector3(24, 69, 56), &"field_hades": Vector3(41, 128, 76),
+	&"field_slam": Vector3(39, 113, 49), &"field_rush": Vector3(34, 83, 35),
+}
+
+
+func model_status_bounds(data: Dictionary) -> Vector3:
+	return TAG_ENVELOPES.get(visual_type(data), Vector3.ZERO)
+
+
 static func visual_type(data: Dictionary) -> StringName:
 	var kind := StringName(data.get("monster_type", &""))
 	if RookieCatalog.BEGINNERS.has(kind):
@@ -464,6 +485,22 @@ func present_boss_arrival(snapshot: Dictionary) -> void:
 		return
 
 
+func _idle_business(delta: float, snapshot: Dictionary) -> void:
+	# A quiet room gets a rare aside. No input locks, timers or global RNG.
+	actor.can_doze = fx.talk_allowed and not bool(snapshot.get("active", false)) and delta > 0.0
+	if actor.can_doze:
+		actor.next_idle = &"watch" if fx.look_at_watch else &"doze"
+	if not actor.can_doze or (fx.reply_kind == &"watch" and actor._act != &"watch"):
+		if fx.reply_kind in [&"wake",&"watch"]:
+			fx.reply_kind = &""
+	elif actor._act == &"watch" and actor._age <= delta + .00001:
+		fx.look_at_watch = false
+		fx.quip(&"watch")
+	elif actor._act == &"doze" and actor._age >= 1.28 and actor._age - delta < 1.28:
+		fx.look_at_watch = true
+		fx.quip(&"wake")
+
+
 func advance(delta: float, position_local: Vector2, facing: Vector2, snapshot: Dictionary, motion: Dictionary = {}) -> void:
 	if actor == null or not is_visible_in_tree():
 		return
@@ -487,7 +524,9 @@ func advance(delta: float, position_local: Vector2, facing: Vector2, snapshot: D
 		was_sprinting = false
 		was_airborne = false
 		last_stride_step = -1
-		fx.clear()
+		actor.react_to(&"reset")
+		# The room changed, not the speaker. Let an already spoken line finish.
+		fx.clear(true)
 		hostile_fx.clear()
 		hostile_fx.terrain.clear()
 	var encounter := String(snapshot.get("encounter_id", ""))
@@ -582,8 +621,13 @@ func advance(delta: float, position_local: Vector2, facing: Vector2, snapshot: D
 	_light_contact(player_canvas, hero_hit_until - clock)
 	if not _field_shot.is_empty():
 		_prime_firearm_pose(_field_shot)
+	actor.can_doze = fx.talk_allowed and not bool(snapshot.get("active", false))
+	var speaking := fx.voice_key != &"" and not bool(ProjectSettings.get_setting("accessibility/reduce_motion",false))
+	actor.voice_energy = Effects.Desk.mouth(fx.voice_key, fx.voice_age) if speaking else 0.0
 	actor.animate(visual_delta, pose_speed, running, strike, weapon,
 		float(loadout.get("reload", 0.0)), airborne, variant, state, step_yaw)
+	_idle_business(visual_delta, snapshot)
+	portrait_cell = Effects.Desk.frame(fx.voice_tile,fx.voice_age) if speaking and (actor._act != &"hurt" or fx.voice_key in [&"hurt",&"tail"]) else actor.expression_cell
 	var foot_contact := _update_footing(position_local.y, lift)
 	_match_room_lights(position_local, lift)
 	if attack_advanced:
@@ -591,8 +635,12 @@ func advance(delta: float, position_local: Vector2, facing: Vector2, snapshot: D
 		var finish := minf(SWING_END, strike)
 		var phase_span := maxf(0.001, strike - maxf(0.0, last_attack))
 		if last_attack < SWING_START:
+			fx.swing_sound(variant)
 			var start_age := visual_delta * clampf((strike - start) / phase_span, 0.0, 1.0)
-			fx.trace(_clip_blade(actor.blade_points_at(start, variant), origin, obstacles), variant, start_age)
+			var edge_points := _clip_blade(actor.blade_points_at(start, variant),origin,obstacles)
+			fx.trace(edge_points,variant,start_age)
+			if not edge_points.is_empty() and not aim.is_zero_approx():
+				_axe_pressure(attack,origin,obstacles,aim.normalized(),edge_points,variant,start_age)
 		var steps := mini(6, int(ceil((finish - start) / 0.045)))
 		for i in range(1, steps):
 			var sample := lerpf(start, finish, float(i) / steps)
@@ -605,11 +653,16 @@ func advance(delta: float, position_local: Vector2, facing: Vector2, snapshot: D
 	_position_model_view(player_canvas, actor.position, position_local.y)
 	(player_canvas["sprite"] as Sprite2D).position += player_draw_offset
 	if attack_advanced and strike <= SWING_END:
-		fx.trace(_clip_blade(actor.blade_points(), origin, obstacles), variant)
+		var socket := _clip_blade(actor.blade_points(), origin, obstacles)
+		fx.trace(socket, variant)
+		if not socket.is_empty() and fx.ink != null and not Motion.reduce_motion_enabled():
+			fx.ink.gust.put_edge(fx.ink.project(socket[0]))
 	last_attack = strike
-	var stride_step := floori(actor.gait * 2.0) if sprinting else -1
+	var stride_step := floori(actor.gait * 2.0) if speed > 1.2 else -1
 	if lift <= 0.001 and ((sprinting and stride_step != last_stride_step) or was_airborne):
 		fx.footstep(foot_contact, actor_heading, not was_sprinting or was_airborne)
+	elif lift <= 0.001 and not sprinting and stride_step >= 0 and last_stride_step >= 0 and stride_step != last_stride_step:
+		fx.boot_sound(false, true)
 	last_stride_step = stride_step
 	was_sprinting = sprinting
 	was_airborne = lift > 0.001
@@ -842,6 +895,34 @@ func _position_model_view(row: Dictionary, position: Vector3, depth: float) -> v
 	model_camera.basis = camera.basis
 
 
+func _axe_pressure(attack: Dictionary, origin: Vector2, obstacles: Array, aim: Vector2, blade: PackedVector3Array, variant: int, age: float) -> void:
+	var reach := maxf(0.01,float(attack.get("range", Combat.PLAYER_ATTACK_RANGE)))
+	var half := acos(clampf(float(attack.get("cone_dot", Combat.PLAYER_ATTACK_CONE_DOT)),-1.0,1.0))
+	var h := clampf(blade[0].y,0.25,0.60)
+	var hub := fx.ink.project(_world(origin,h))
+	var grip := fx.ink.project(blade[0])-hub
+	var sign_dir := -1.0 if Vector2(aim).cross(grip) > 0.0 else 1.0
+	var arc := PackedVector3Array()
+	var count := fx.ink.gust.COUNT
+	for i in count+1:
+		var theta := sign_dir*lerpf(-half,half,float(i)/count)
+		arc.append(_world(origin+aim.rotated(theta)*reach,h))
+	var edge := PackedVector2Array()
+	# Keep the blade's raised plane, but crop the floor projection to the same
+	# visible lips as the attack wash. No orange smear on a wall or a closed gate.
+	const Ink := preload("res://scripts/presentation/voxel_a1/mine_hazard_ink.gd")
+	var plate := G41RuntimeLayout.ROOM_RECT
+	if get_parent() != null and get_parent().has_method("_hostile_floor_rect"):
+		plate = get_parent()._hostile_floor_rect()
+	plate.position -= G41RuntimeLayout.ROOM_RECT.get_center()
+	var drop := fx.ink.project(_world(origin,0.0))-hub
+	if not plate.has_point(hub+drop):
+		return
+	for point in _clip_blade(arc,origin,obstacles):
+		edge.append(Ink.floor_end(hub+drop,fx.ink.project(point)+drop,plate)-drop)
+	fx.ink.gust.launch(hub,edge,variant,grip.length()/(reach*SPAN*fx.ink.pixels),age)
+
+
 func _clip_blade(points: PackedVector3Array, center: Vector2, obstacles: Array) -> PackedVector3Array:
 	for i in points.size():
 		var p := points[i]
@@ -894,46 +975,117 @@ func _sync_actors(snapshots: Array, x_fix: float, hit_actors: Dictionary, obstac
 			row["bar"] = views[id].health_background
 		var model := row["node"] as Node3D
 		model.visible = int(data.get("hp", 1)) > 0
-		(row["canvas"]["sprite"] as Sprite2D).visible = model.visible
+		var actor_sprite := row["canvas"]["sprite"] as Sprite2D
+		actor_sprite.visible = model.visible
+		if not model.visible:
+			for label in ["burner","tip_glint"]:
+				if row.has(label) and is_instance_valid(row[label]):
+					row[label].hide()
+		# The black mantle must still separate from the dark copper paving.
+		# These viewports are pooled. Always reset the tint on a new occupant.
+		if kind == &"field_hades":
+			var heat := 0.0
+			if data.get("state") == &"warning":
+				var warning_seconds := float(RankArt.PROFILES[kind]["warning_seconds"])
+				heat = smoothstep(.06,1.0,1.0 - float(data.get("state_timer", 0.0)) / warning_seconds)
+			elif data.get("state") == &"active":
+				heat = 1.0
+			elif row.get("visible_state") == &"cooldown" or data.get("state") == &"cooldown":
+				heat = maxf(0., float(row.get("mantle_heat",0.)) - delta * 4.7)
+			row["mantle_heat"] = heat
+			actor_sprite.self_modulate = Color(1.28,1.21,1.19).lerp(Color(1.61,1.36,1.20),heat)
+		elif actor_sprite.self_modulate != Color.WHITE:
+			actor_sprite.self_modulate = Color.WHITE
 		var local := Vector2(data["pos"])
 		var airborne := kind in [&"bat", &"drone", &"reel"]
 		var altitude := 0.34 + sin(clock * 5.7) * 0.058 if airborne else 0.0
 		var lift := float(data.get("visual_lift", 0.0)) * SPAN / (G41RuntimeLayout.ROOM_RECT.size.y * cos(ELEVATION))
 		model.position = _world(local, FLOOR + altitude + lift)
 		var heading := _direction(Vector2(data.get("facing", local.direction_to(last_local))))
+		# Chasing in M3 only advances position. Authoritative aim still owns the wind-up.
+		if data.get("state") == &"move" and kind in [&"field_pike", &"field_hades", &"field_slam", &"field_rush", &"ironback", &"magnet"]:
+			var path_step := Vector2(data.get("simulation_pos",local)) - Vector2(data.get("previous_pos",local))
+			if path_step.length_squared() > .00000001:
+				heading = _direction(path_step)
+			elif row.has("yaw"):
+				heading = Vector3(sin(float(row.yaw)) * x_fix, 0, cos(float(row.yaw)))
 		var scale_factor := float(BossArrival.PROFILES.get(data.get("behavior_id", &""), {}).get("scale", 1.0))
 		var yaw := 0.0 if kind == &"pylon" else atan2(heading.x / x_fix, heading.z)
 		# A static pulse has no directional attack. Keep its face visible
 		# while it watches the player slide around either side of the plinth.
 		if data.get("behavior_id") == &"rookie_pulse":
 			yaw = clampf((last_local.x - local.x) * 2.6, -0.72, 0.72)
-		if kind not in [&"field_slam", &"field_rush"]:
+		if kind not in [&"field_slam", &"field_rush"] or data.get("state") == &"move":
 			yaw = lerp_angle(float(row.get("yaw", yaw)), yaw, 1.0 - exp(-delta * 21.0))
-			row["yaw"] = yaw
+		row["yaw"] = yaw
 		model.basis = Basis(Vector3.UP, yaw).scaled(Vector3(x_fix, 1.0, 1.0) * scale_factor)
 		var state := StringName(data.get("state", &"idle"))
-		var body := row["body"] as Node3D
+		if model.visible and state in [&"warning", &"aim"] and row.get("visible_state", &"") not in [&"warning", &"aim"]:
+			fx.windup_sound(kind, float(data.get("state_timer", 0.45)))
 		if hit_actors.has(id):
 			row["hit_until"] = clock + 0.16
 		var recoil := clampf(float(row.get("hit_until", 0.0)) - clock, 0.0, 0.16)
 		_light_contact(row.canvas, recoil)
-		body.rotation.x = -recoil * (0.45 if Motion.reduce_motion_enabled() else 1.72)
 		if row.has("rank_animation"):
 			_pose_rank_actor(row, kind, data, delta)
+			if kind == &"field_pike" and row.has("patrol") and model.visible:
+				const MineInk := preload("res://scripts/presentation/voxel_a1/mine_hazard_ink.gd")
+				if not row.has("tip_glint"):
+					var glint := MineInk.PointHeat.new()
+					add_child(glint)
+					model.tree_exiting.connect(glint.queue_free, CONNECT_ONE_SHOT)
+					row["tip_glint"] = glint
+				var fired: bool = state == &"active" and row.get("visible_state") != &"active"
+				var heat := 1.0 if state == &"active" else 0.0
+				if state == &"warning":
+					var windup := float(RankArt.PROFILES[kind]["warning_seconds"])
+					heat = clampf(1.0 - float(data.get("state_timer", windup)) / windup, 0.0, 1.0)
+				var grip := row.patrol.grip as Node3D
+				if fired or state == &"warning":
+					hostile_fx.prime_pike(row, grip, heat, fired)
+				row.tip_glint.track(picture_position(grip.to_global(Vector3(0, 0, 1.21))),
+					picture_position(grip.global_position), heat, delta)
 			if kind == &"field_hades" and row.has("bident") and model.visible:
 				var bident := row["bident"] as Node3D
-				if state == &"active" or (state == &"cooldown" and row.get("visible_state") == &"active"):
-					var blade := PackedVector3Array([bident.to_global(Vector3(0, 2.08, 0)), bident.to_global(Vector3(0, 2.94, 0))])
+				const Forge := preload("res://scripts/presentation/voxel_a1/mine_hazard_ink.gd")
+				if not row.has("burner"):
+					var heat := Forge.ForkHeat.new()
+					heat.hide()
+					add_child(heat)
+					model.tree_exiting.connect(heat.queue_free,CONNECT_ONE_SHOT)
+					row["burner"]=heat
+				var lips := PackedVector2Array()
+				for fork_socket in [Vector3(-.262,2.93,0), Vector3(.262,2.93,0), Vector3(0,1.76,0)]:
+					lips.append(picture_position(bident.to_global(fork_socket)))
+				var active := state == &"active"
+				var duration := float(RankArt.PROFILES[kind]["active_seconds" if active else "warning_seconds"])
+				var progress := clampf(1.0-float(data.get("state_timer",duration))/duration,0.,1.) if state in [&"active",&"warning"] else 0.
+				# Momentum starts gathering during the final reach. Sampling only
+				# after the active tick lost the first half of the actual stroke.
+				var gathering := state == &"warning" and progress > .81 and not Motion.reduce_motion_enabled()
+				if gathering or active or (state == &"cooldown" and row.get("visible_state") == &"active"):
+					var heel := lerpf(2.71,1.94,smoothstep(.81,.984,progress)) if gathering else 1.94
+					var blade := PackedVector3Array([bident.to_global(Vector3(0, heel, 0)), bident.to_global(Vector3(0, 2.94, 0))])
 					hostile_fx.weapon_ribbon(id, _clip_blade(blade, local, obstacles))
+				row.burner.track(lips,progress,active,delta,Motion.reduce_motion_enabled())
+				if row.burner.visible and not Motion.reduce_motion_enabled():
+					for stroke in hostile_fx.ribbons:
+						if stroke.owner == id:
+							row.burner.engrave(stroke.samples, hostile_fx.clock)
+							break
 		else:
 			_pose_field_enemy(row, data, delta)
-		if kind == &"field_rush":
+		if kind == &"field_rush" or row.get("behavior") == &"rail_charge":
 			var at := _world(local, FLOOR)
 			var last := Vector3(row.get("wake_anchor", at))
 			var charging := state == &"active"
 			var braking := state == &"cooldown" and bool(row.get("was_charging", false))
-			if (charging or braking) and last.distance_to(at) >= (0.15 if braking else 0.34):
-				hostile_fx.charge_step(last, at, heading)
+			var mechanical: bool = row.get("behavior") == &"rail_charge"
+			if (charging or braking) and ((mechanical and braking) or last.distance_to(at) >= (0.15 if braking else 0.34)):
+				if mechanical:
+					hostile_fx.rail_step(last, at, heading, braking)
+				else:
+					hostile_fx.charge_step(last, at, heading)
 				row["wake_anchor"] = at
 			elif not charging:
 				row["wake_anchor"] = at
@@ -988,6 +1140,7 @@ func _create_actor(kind: StringName) -> Dictionary:
 			animation.play(&"attack")
 			animation.pause()
 			row["rank_animation"] = animation
+			FoeActing.bind_rank(row, shape)
 		return row
 	match kind:
 		&"pylon":
@@ -998,14 +1151,14 @@ func _create_actor(kind: StringName) -> Dictionary:
 			row.merge(EnemyArt.magnet_parts(body))
 		&"drone":
 			var rotor := Node3D.new()
-			rotor.position.y = 0.45
+			rotor.position.y = 0.65
 			body.add_child(rotor)
 			row["rotor"] = rotor
 			row["lens"] = EnemyArt.drone_parts(body, rotor)
 			row["energy_parts"] = [row["lens"]]
 		&"bat":
 			EnemyArt.faceted(body, Vector3(0, 0.40, 0.0), Vector3(0.59, 0.53, 0.50), Color("#665778"))
-			row["energy_parts"] = [EnemyArt.bat_face(body)]
+			row["energy_parts"] = [EnemyArt.bat_face(body, row)]
 			var wings: Array[Node3D] = []
 			for sign_value in [-1.0, 1.0]:
 				var wing := Node3D.new()
@@ -1045,7 +1198,6 @@ func _light_rank_model(shape: Node3D, kind: StringName) -> void:
 
 
 func _pose_field_enemy(row: Dictionary, data: Dictionary, delta: float) -> void:
-	var body := row["body"] as Node3D
 	var state := StringName(data.get("state", &"idle"))
 	if not row.has("motion_profile"):
 		row["motion_profile"] = RookieCatalog.definition(StringName(data["monster_type"]))
@@ -1053,7 +1205,7 @@ func _pose_field_enemy(row: Dictionary, data: Dictionary, delta: float) -> void:
 	var timer := float(data.get("state_timer", 0.0))
 	var warning := state in [&"warning", &"aim"]
 	var striking := state in [&"active", &"fire"]
-	if row.get("visible_state") == &"aim" and state == &"cooldown":
+	if row.get("visible_state") in [&"aim", &"warning"] and state == &"cooldown":
 		row["release_until"] = clock + 0.12
 	striking = striking or clock < float(row.get("release_until", 0.0))
 	var warning_time := float(profile.get("aim_seconds" if state == &"aim" else "warning_seconds", 0.60))
@@ -1064,33 +1216,7 @@ func _pose_field_enemy(row: Dictionary, data: Dictionary, delta: float) -> void:
 	var travel := Vector2(data.get("simulation_pos", Vector2.ZERO)).distance_to(Vector2(data.get("previous_pos", Vector2.ZERO))) > 0.00018
 	var gait := float(row.get("gait", 0.0)) + delta * (11.0 if travel else 4.0)
 	row["gait"] = gait
-	if row.get("type") in [&"slime", &"slimeling"]:
-		var squash := 1.0 + (0.18 * intent if striking else -0.23 * preparation)
-		if travel and not warning and not striking:
-			squash += sin(gait) * 0.11
-		var silhouette := lerpf(body.scale.y, squash, response)
-		var spread := 1.0 / sqrt(maxf(0.55, silhouette))
-		body.scale = Vector3(spread, silhouette, spread)
-		var lean := lerpf(float(row.get("gel_lean", 0.0)), 0.18 * intent if striking else -0.12 * preparation, response)
-		row["gel_lean"] = lean
-		body.rotation.x += lean
-	if row.has("wings"):
-		var phase := fposmod(float(row.get("wing_phase", 0.0)) + delta * lerpf(13.0, 23.0, intent), 2.0 * TAU)
-		row["wing_phase"] = phase
-		var wing_angle := sin(phase) * lerpf(0.69, 0.25, preparation) + 0.32 * intent
-		(row["wings"][0] as Node3D).rotation.z = wing_angle
-		(row["wings"][1] as Node3D).rotation.z = -wing_angle
-		body.rotation.x += -0.21 * preparation + 0.34 * intent
-		body.position.y = lerpf(body.position.y, sin(phase * 0.5) * 0.052 + 0.066 * preparation - 0.09 * intent, response)
-	if row.has("rotor"):
-		var rotor := row["rotor"] as Node3D
-		rotor.rotation.y = fposmod(rotor.rotation.y + delta * lerpf(5.0, 19.0, intent), TAU)
-		body.rotation.x += -0.24 * intent + (0.16 * sin(gait) if travel else 0.0)
-		body.position.y = lerpf(body.position.y, 0.08 * preparation - 0.055 * intent, response)
-		body.position.z = lerpf(body.position.z, 0.105 * preparation - 0.18 * intent, response)
-	if row.has("winch"):
-		var winch := row["winch"] as Node3D
-		winch.rotation.x = fposmod(winch.rotation.x + delta * lerpf(1.1, 23.0, intent), TAU)
+	FoeActing.play(row, clock, delta, preparation, intent, travel, striking)
 	if row.has("energy_parts"):
 		var color: Color = row["charge_color"]
 		var accent := color.lerp(Color("#f9e6cb"), intent * 0.37)
@@ -1101,13 +1227,6 @@ func _pose_field_enemy(row: Dictionary, data: Dictionary, delta: float) -> void:
 		for light: MeshInstance3D in row["energy_parts"]:
 			var material := light.material_override as StandardMaterial3D
 			material.albedo_color = Color(accent.r * energy, accent.g * energy, accent.b * energy)
-	if row.has("boss_fists"):
-		var arm_target := lerpf(0.12, 1.02, preparation) if warning else (-0.69 if striking else 0.12)
-		var lean := lerpf(float(row.get("iron_lean", 0.0)), -0.21 * preparation + 0.32 * intent, response)
-		row["iron_lean"] = lean
-		body.rotation.x += lean
-		for fist: Node3D in row["boss_fists"]:
-			fist.rotation.x = lerpf(fist.rotation.x, arm_target, response)
 
 
 func _pose_rank_actor(row: Dictionary, kind: StringName, data: Dictionary, delta: float) -> void:
@@ -1121,15 +1240,16 @@ func _pose_rank_actor(row: Dictionary, kind: StringName, data: Dictionary, delta
 	var at := 0.0
 	var bank := 0.0
 	var tilt := 0.0
+	var charge := 0.0
 	match state:
 		&"warning":
-			var charge := clampf(1.0 - timer / float(profile["warning_seconds"]), 0.0, 1.0)
+			charge = clampf(1.0 - timer / float(profile["warning_seconds"]), 0.0, 1.0)
 			if kind in [&"field_hades", &"field_pike"]:
 				charge = lerpf(charge, smoothstep(0.0, 1.0, charge), 0.55)
 				tilt = -0.15 * charge
 			if kind == &"field_hades":
 				bank = -0.16 * charge
-			at = contact * charge
+			at = contact * (FoeActing.windup(charge) if row.has("belly") else charge)
 		&"active":
 			var swing := clampf(1.0 - timer / float(profile["active_seconds"]), 0.0, 1.0)
 			if kind in [&"field_hades", &"field_pike"]:
@@ -1145,19 +1265,14 @@ func _pose_rank_actor(row: Dictionary, kind: StringName, data: Dictionary, delta
 			var recovery := clampf(1.0 - timer / float(profile["cooldown_seconds"]), 0.0, 1.0)
 			at = lerpf(float(row["recovery_origin"]), anim.get_animation(&"attack").length, smoothstep(0.0, 1.0, recovery))
 		&"hurt":
-			at = move_toward(previous, 0.0, delta * 3.8)
+			at = previous
 	row["attack_pose_time"] = at
 	row["pose_state"] = state
 	anim.seek(at, true)
-	var body := row["body"] as Node3D
-	var bob := absf(sin(clock * 12.0)) * 0.048 if state == &"move" else 0.0
-	body.position.y = lerpf(body.position.y, bob, 1.0 - exp(-delta * 28.0))
-	if kind in [&"field_hades", &"field_pike"]:
-		var settle := 1.0 - exp(-delta * 23.0)
-		var lean := lerpf(float(row.get("rank_lean", 0.0)), tilt, settle)
-		row["rank_lean"] = lean
-		body.rotation.x += lean
-		body.rotation.z = lerpf(body.rotation.z, bank, settle)
+	if row.has("belly"):
+		FoeActing.frog(row, state, clock, delta, charge)
+	else:
+		FoeActing.soldier(row, state, clock, delta, tilt, bank)
 
 
 func resume_after(snapshot: Dictionary) -> void:
@@ -1206,11 +1321,17 @@ func _events(events: Array, hazards: Array) -> void:
 				var owner: Dictionary = enemies.get(String(item.get("enemy_id", "")), {})
 				if owner.get("type") == &"bat":
 					var source := owner["node"] as Node3D
+					fx.enemy_sound(&"bat")
 					hostile_fx.spread_flash(source.position + Vector3.UP * 0.28, source.basis.z,
 						owner.get("charge_color", Palette.BAT), int(item.get("projectile_count", 3)))
 			&"player_damaged":
-				fx.impact(actor.position + Vector3.UP * 0.71, -actor_heading,
-					Color("#e0785b" if int(item.get("actual_hp_loss", 0)) > 0 else "#91d9ff"))
+				var direct := int(item.get("actual_hp_loss", 0)) > 0
+				if direct:
+					actor.react_to(&"hurt")
+					fx.quip(&"hurt")
+				if direct or int(item.get("absorbed", 0)) > 0:
+					fx.impact(actor.position + Vector3.UP * 0.71, -actor_heading,
+						Color("#e0785b" if direct else "#91d9ff"), &"player")
 
 
 func _hostile_impact(event: Dictionary, hazards: Array) -> void:
@@ -1225,35 +1346,71 @@ func _hostile_impact(event: Dictionary, hazards: Array) -> void:
 		var ground := _world(origin, FLOOR)
 		var end := Vector2(hazard.get("endpoint", origin + axis * float(hazard.get("radius", 0.1))))
 		if RankArt.PROFILES.has(kind):
+			fx.rank_sound(kind)
 			match kind:
 				&"field_pike":
-					hostile_fx.floor_burst(_world(origin.lerp(end, 0.87), FLOOR), heading, Color("#fbc16b"))
+					var tip := _world(end, FLOOR).move_toward(ground, 0.09)
+					if owner.has("patrol"):
+						var grip := owner.patrol.grip as Node3D
+						hostile_fx.pike_stroke(grip.to_global(Vector3(0, 0, 1.21)), tip, heading)
+						if owner.has("tip_glint"):
+							owner.tip_glint.strike(picture_position(tip + Vector3.UP * 0.37))
+					hostile_fx.floor_burst(tip, heading, Color("#fbc16b"))
+					hostile_fx.eject_scrap(tip, -heading, 2)
 				&"field_rush":
 					hostile_fx.release(&"charge", ground, _world(end, FLOOR), heading, 0.0, PackedVector3Array())
 				&"field_slam":
 					hostile_fx.release(&"ground_slam", ground, ground, heading, float(hazard.get("radius", 0.20)) * SPAN, PackedVector3Array(), PI)
 				&"field_hades":
-					hostile_fx.floor_burst(_world(origin.lerp(end, 0.68), FLOOR), heading, Color("#ffb56a"))
+					hostile_fx.fork_shear(ground, heading, float(hazard["radius"]) * SPAN, float(hazard["half_angle"]))
 			return
 		if kind == &"ironback":
+			fx.enemy_sound(&"slam")
 			var fists := PackedVector3Array()
 			for tip: Node3D in owner.get("fist_tips", []):
 				fists.append(tip.global_position)
 			hostile_fx.release(&"ground_slam", ground, ground, heading, float(hazard.get("radius", 0.21)) * SPAN, fists, float(hazard.get("half_angle", PI / 3.0)))
 			return
-		match StringName(hazard.get("behavior_id", &"")):
+		var behavior := StringName(hazard.get("behavior_id", &""))
+		# Four rays share a relay. enemy_sound coalesces the simultaneous
+		# activations, including the three independent off-axis contacts.
+		if behavior == &"four_way_laser":
+			fx.enemy_sound(&"switchbank")
+		elif behavior == &"rail_charge":
+			fx.enemy_sound(&"slipgear")
+		elif behavior == &"rookie_pulse":
+			fx.enemy_sound(&"soda")
+		elif behavior in [&"magnetic_pull", &"delayed_archive", &"pressure_pulse", &"hit_counter", &"conveyor", &"live_cable", &"attack_echo", &"return_projectile"]:
+			fx.enemy_sound(&"surge")
+		elif behavior == &"marked_jump":
+			fx.enemy_sound(&"flop")
+		match behavior:
 			&"magnetic_pull":
 				hostile_fx.floor_burst(ground, heading, Palette.MAGNET, true)
 			&"marked_jump":
 				hostile_fx.floor_burst(ground, heading, Palette.GEL)
+			&"rail_charge":
+				hostile_fx.eject_scrap(ground, -heading, 2)
+			&"four_way_laser":
+				var terminal := _world(end, FLOOR).move_toward(ground, 0.08)
+				if terminal.distance_to(ground) > 0.29:
+					hostile_fx.floor_burst(terminal, -heading, Palette.PYLON)
 			&"delayed_archive", &"pressure_pulse", &"hit_counter":
-				hostile_fx.floor_burst(ground, heading, Palette.cue(StringName(hazard["behavior_id"])))
+				hostile_fx.floor_burst(ground, heading, Palette.cue(behavior))
+				if behavior == &"delayed_archive":
+					hostile_fx.eject_scrap(ground, heading, 5, true)
+				elif behavior == &"hit_counter":
+					hostile_fx.eject_scrap(ground, heading, 4)
 			&"conveyor", &"live_cable":
 				hostile_fx.floor_burst(ground, heading, Palette.cue(StringName(hazard["behavior_id"])))
 		return
 
 
 func _player_hit(event: Dictionary) -> void:
+	var count: int = event.get("hit_enemy_ids", []).size()
+	if count >= 2:
+		actor.react_to(&"pack")
+		fx.quip(&"pack")
 	var weapon := StringName(event.get("weapon", &"axe"))
 	var skill := StringName(event.get("skill_id", &""))
 	var heading := _direction(Vector2(event.get("facing", Vector2.RIGHT)))
@@ -1278,12 +1435,36 @@ func _player_hit(event: Dictionary) -> void:
 		var gel := kind in [&"slime", &"slimeling"]
 		var height := (0.71 if kind == &"ironback" else 0.38) * target.scale.y
 		var contact := (target.position + Vector3.UP * height).move_toward(actor.position + Vector3.UP * 0.71, 0.32)
+		if weapon == &"axe" and fx.ink != null:
+			fx.ink.gust.strike(fx.ink.project(contact))
 		var tint := Color("#e6a665") if weapon == &"axe" else Color("#9bd7e9")
 		if skill == &"piercing_shot":
 			tint = Color("#aafff4")
 		elif skill == &"sweeping_volley":
 			tint = Color("#ffaf60")
-		fx.impact(contact, heading, tint, &"armor" if shell else (&"gel" if gel else &"body"))
+		var rubber := kind in [&"field_slam", &"field_rush"]
+		if count == 1 and rubber and weapon == &"axe":
+			actor.react_to(&"spring")
+			fx.quip(&"spring")
+		if fx.ink != null:
+			var hit_style: StringName = &"armor" if shell else (&"gel" if gel else &"body")
+			if rubber:
+				hit_style = &"rubber"
+			var paint := Color("#c5e360") if gel else (Color("#ffac32") if weapon == &"axe" else tint)
+			var hit_view: Dictionary = row.canvas
+			var display := hit_view.sprite as Sprite2D
+			var local_hit := picture_position(contact)-display.position
+			hit_view.ink.set_shader_parameter("strike_at",local_hit)
+			hit_view.ink.set_shader_parameter("strike_dir",fx.ink.project(heading).normalized())
+			hit_view.ink.set_shader_parameter("flash_tint",paint.lerp(Color("#ffe8be"),.57))
+			if kind in [&"field_pike",&"field_hades"]:
+				hit_style = &"payroll"
+			if fx.ink.punch(contact,heading,paint,hit_style,skill != &"",display.z_index):
+				fx.clock_out()
+		var surface := &"armor" if shell else (&"gel" if gel else &"body")
+		if kind in [&"field_slam", &"field_rush"]:
+			surface = &"puff"
+		fx.impact(contact, heading, tint, surface)
 		armor_impacts += int(shell)
 		soft_impacts += int(gel)
 
@@ -1298,20 +1479,34 @@ func _sync_projectiles(snapshot: Dictionary) -> void:
 		live_bolts[id] = true
 		if not bolts.has(id):
 			var texture := AttackTextures.FROST if shooter.get("behavior") == &"conveyor" else AttackTextures.VIOLET
-			var created := AttackTextures.make_sprite(self, texture)
+			var cluster := Node2D.new()
+			add_child(cluster)
+			var echo := AttackTextures.make_sprite(cluster, texture)
+			echo.z_as_relative = false
+			echo.z_index = Depth.ground_depth(0.0) - 2
+			echo.self_modulate = Color(0.74, 0.52, 0.76, 0.60)
+			var created := AttackTextures.make_sprite(cluster, texture)
 			if shooter.get("behavior") == &"conveyor":
 				created.self_modulate = Color(0.91, 0.94, 0.73)
-			created.set_meta("born", clock)
-			bolts[id] = created
-		var bolt := bolts[id] as Sprite2D
+			AttackTextures.make_sprite(cluster, AttackTextures.EMBER)
+			cluster.set_meta("born", clock)
+			bolts[id] = cluster
+		var group := bolts[id] as Node2D
+		var bolt := group.get_child(1) as Sprite2D
 		var point := _world(Vector2(shot["pos"]), 0.62)
 		var direction := _direction(Vector2(shot.get("velocity", Vector2.RIGHT)))
-		var age := clock - float(bolt.get_meta("born"))
+		var age := clock - float(group.get_meta("born"))
 		var speed := Vector2(shot.get("velocity", Vector2.ZERO)).length()
 		var span := lerpf(0.55, 1.45, clampf(speed / 1.1, 0.0, 1.0)) * lerpf(0.45, 1.0, smoothstep(0.0, 0.12, age))
 		var tail := picture_position(point - direction * span)
 		AttackTextures.stretch(bolt, tail, picture_position(point), lerpf(11.0, 19.0, minf(1.0, speed)))
 		bolt.self_modulate.a = lerpf(0.70, 1.0, smoothstep(0.0, 0.08, age))
+		var ground := _world(Vector2(shot["pos"]), 0.0)
+		var width := 2.0 * float(shot.get("radius", Combat.PROJECTILE_RADIUS)) * G41RuntimeLayout.ROOM_RECT.size.x
+		AttackTextures.stretch(group.get_child(0), picture_position(ground - direction * span * 0.71), picture_position(ground), width)
+		var head := group.get_child(2) as Sprite2D
+		head.self_modulate = Color(1, 0.92, 1, 0.91 if shot.get("inbound", false) else 0.63)
+		AttackTextures.stretch(head, picture_position(point - direction * minf(span, 0.40)), picture_position(point), width * 0.88)
 	_retire_missing(bolts, live_bolts)
 	var live_beams := {}
 	for laser: Dictionary in snapshot.get("lasers", []):
@@ -1332,6 +1527,7 @@ func _sync_projectiles(snapshot: Dictionary) -> void:
 		live_beams[id] = true
 		var first := not beams.has(id)
 		if first:
+			fx.enemy_sound(&"beam")
 			var root := Node2D.new()
 			add_child(root)
 			AttackTextures.make_sprite(root, AttackTextures.FROST)
@@ -1343,19 +1539,34 @@ func _sync_projectiles(snapshot: Dictionary) -> void:
 			root.add_child(core)
 			for index in 3:
 				AttackTextures.make_sprite(root, AttackTextures.FROST)
+			# A floor contact strip uses the actual room query. The lens above it
+			# has its own projection, so actors can pass in front of the contact.
+			var contact := AttackTextures.make_sprite(root, AttackTextures.FROST)
+			contact.z_as_relative = false
+			contact.z_index = Depth.ground_depth(0.0) - 2
+			hostile_fx.release(&"laser", muzzle, to, direction, 0.0, PackedVector3Array())
 			root.set_meta("born", clock)
 			beams[id] = root
 		var beam := beams[id] as Node2D
 		var onset := smoothstep(0.0, 0.098, clock - float(beam.get_meta("born", clock)))
-		var fade := smoothstep(0.0, 0.16, float(laser["remaining"]))
+		var fade := lerpf(0.42, 1.0, smoothstep(0.0, 0.16, float(laser["remaining"])))
+		var diameter := 2.0 * G41RuntimeLayout.ROOM_RECT.size.x * float(laser.get("visual_radius", laser.get("radius", Combat.LASER_RADIUS)))
+		var track := beam.get_child(5) as Sprite2D
+		var contact_start := picture_position(_world(Vector2(laser["origin"]), 0.0))
+		var contact_end := picture_position(_world(Vector2(laser["endpoint"]), 0.0))
+		AttackTextures.stretch(track, contact_start, contact_end, diameter)
+		track.self_modulate = Color(0.77, 0.97, 0.94, 0.72 * fade)
 		var start := picture_position(muzzle)
 		var finish := picture_position(to)
 		var bolt := beam.get_child(0) as Sprite2D
 		var core := beam.get_child(1) as Line2D
-		core.points = PackedVector2Array([start, finish])
+		var side := start.direction_to(finish).orthogonal()
+		var wobble := 0.0 if Motion.reduce_motion_enabled() else sin(clock * 31.0) * minf(1.6, diameter * 0.13)
+		core.points = PackedVector2Array([start, start.lerp(finish, 0.24) + side * wobble,
+			start.lerp(finish, 0.38) - side * wobble, start.lerp(finish, 0.71) + side * wobble, finish])
 		core.width = lerpf(0.9, 2.6, onset * fade)
 		core.modulate.a = (0.61 + 0.26 * onset) * fade
-		AttackTextures.stretch(bolt, start, finish, lerpf(6.0, 17.5, onset * fade))
+		AttackTextures.stretch(bolt, start, finish, diameter * lerpf(0.64, 1.32, onset * fade))
 		bolt.self_modulate = Color(0.80, 0.92, 0.83, lerpf(0.14, 0.46, onset) * fade)
 		var beam_length := maxf(start.distance_to(finish), 1.0)
 		var travel := (clock - float(beam.get_meta("born"))) * clampf(290.0 / beam_length, 1.2, 3.5)

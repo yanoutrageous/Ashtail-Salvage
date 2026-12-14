@@ -56,6 +56,12 @@ var background_axe_checkpoints := false
 var background_damage_checkpoints := false
 var background_room_checkpoints := false
 var _walking_checkpoint_thread: Thread
+var _motion_retry_sync := false
+var _arrival_projection: Thread
+# Optional pure, static presenter. Never send the live scene to a worker.
+var build_arrival_display: Callable
+var publishing_arrival: Dictionary = {}
+var arrival_display: RefCounted
 var _walking_checkpoint_revision := -1
 var _combat_save_thread: Thread
 var _pending_combat_save: Dictionary = {}
@@ -1184,6 +1190,12 @@ func execute_atomic_operation(kind: StringName, payload: Dictionary, operation: 
 		var damage_feedback := background_damage_checkpoints and combat_step and _has_player_damage(facts)
 		if room_crossing or entry_checkpoint or field_axe_contact or damage_feedback or (background_axe_checkpoints and _has_landed_axe(facts)):
 			if _start_combat_save(before, after, result, action_id, fingerprint, publish_scope, requested_commands):
+				if room_crossing and publish_scope != &"combat" and context.content_defs != null:
+					# Immutable registry definitions and a detached candidate only. The
+					# live registry's mutable query caches never leave this thread.
+					var projection := Thread.new()
+					if projection.start(_prepare_arrival.bind(after.context, context.content_defs.definitions.duplicate(true), build_arrival_display)) == OK:
+						_arrival_projection = projection
 				install_authoritative_state(before, after)
 				command_bus.set_block_signals(was_blocking)
 				return _combat_save_pending()
@@ -1332,6 +1344,18 @@ static func _write_combat_save(candidate: Dictionary, checkpoint: Dictionary, pr
 	return writer.save_checkpoint(checkpoint) if bool(configured.get("ok", false)) else configured
 
 
+static func _prepare_arrival(state: Dictionary, definitions: Dictionary, display: Callable = Callable()) -> Dictionary:
+	var shadow := RunContext.new()
+	shadow.content_defs = ContentDefRegistry.new()
+	shadow.content_defs.definitions = definitions
+	if not StateSnapshotScript.install_context(shadow, state).get("ok", false):
+		return {}
+	var status := shadow.get_status_snapshot()
+	if display.is_valid():
+		status["_prebuilt_display"] = display.call(status, shadow)
+	return status
+
+
 func has_pending_combat_save() -> bool:
 	return _combat_save_thread != null
 
@@ -1343,9 +1367,15 @@ func _combat_save_pending() -> Dictionary:
 func finish_pending_combat_save(wait := false, publish := true) -> Dictionary:
 	if not has_pending_combat_save():
 		return {"ok": true}
-	if not wait and _combat_save_thread.is_alive():
+	if not wait and (_combat_save_thread.is_alive() or (_arrival_projection != null and _arrival_projection.is_alive())):
 		return _combat_save_pending()
 	var saved: Dictionary = _combat_save_thread.wait_to_finish()
+	var arrival := {}
+	if _arrival_projection != null:
+		var projected: Variant = _arrival_projection.wait_to_finish()
+		_arrival_projection = null
+		if projected is Dictionary:
+			arrival = projected
 	var pending := _pending_combat_save
 	_combat_save_thread = null
 	_pending_combat_save = {}
@@ -1359,7 +1389,17 @@ func finish_pending_combat_save(wait := false, publish := true) -> Dictionary:
 		return _storage_error(installed)
 	if publish:
 		_publish_command_requests(pending["commands"])
-		command_bus._emit_state(pending["scope"] if pending["scope"] != &"" else &"combat")
+		# Never present a preview until the real save and installation succeeded.
+		if not arrival.is_empty() and arrival.get("position") == context.get_current_pos() and arrival.get("run_id") == context.run_id:
+			arrival["_change_scope"] = pending["scope"]
+			arrival_display = arrival.get("_prebuilt_display")
+			arrival.erase("_prebuilt_display")
+			publishing_arrival = arrival
+			command_bus.state_changed.emit(arrival)
+			publishing_arrival = {}
+			arrival_display = null
+		else:
+			command_bus._emit_state(pending["scope"] if pending["scope"] != &"" else &"combat")
 	return pending["result"]
 
 func retry_persistence() -> Dictionary:
@@ -1524,13 +1564,18 @@ func advance_simulation_time(delta: float, trigger: Dictionary = {}) -> Dictiona
 	if _checkpoint_elapsed >= 1.0:
 		result["durability_required"] = true
 		_checkpoint_elapsed = fmod(_checkpoint_elapsed, 1.0)
+		_motion_retry_sync = false
 	return result
 
 
 func can_advance_transient_combat_time(delta: float) -> bool:
 	if _planning_action or not persistence_error.is_empty() or not context.run_active or context.hp <= 0:
 		return false
-	if _checkpoint_elapsed + delta >= 1.0 or not context.temporary_statuses.is_empty():
+	if not context.temporary_statuses.is_empty():
+		return false
+	# A clock-only tick can use the existing detached writer. Durable facts
+	# still rewind, run the transaction and publish only after persistence.
+	if _checkpoint_elapsed + delta >= 1.0 and (_motion_retry_sync or not _can_checkpoint_walking_in_background()):
 		return false
 	return not Z2Hooks.applies_to(context) or (
 		int(context.z1_event_flags.get("z2_income_cursor", 0)) == context.asset_ledger.settlement_log.size()
@@ -1539,6 +1584,24 @@ func can_advance_transient_combat_time(delta: float) -> bool:
 
 func advance_transient_combat_time(delta: float) -> void:
 	_checkpoint_elapsed += delta
+
+
+func checkpoint_transient_frame() -> void:
+	# Called after the fixed step and event drain, never mid-simulation.
+	# A failed thread launch leaves the clock due, for the next attempt.
+	if _checkpoint_elapsed >= 1.0 and _walking_checkpoint_thread == null and _can_checkpoint_walking_in_background():
+		_start_motion_checkpoint()
+
+
+func _start_motion_checkpoint() -> void:
+	var snapshot := capture_authoritative_state()
+	snapshot["revision"] = transaction_revision + 1
+	snapshot["checkpoint_elapsed"] = 0.0
+	_walking_checkpoint_thread = _launch_checkpoint_writer(snapshot)
+	_motion_retry_sync = _walking_checkpoint_thread == null
+	if _walking_checkpoint_thread != null:
+		_walking_checkpoint_revision = snapshot["revision"]
+		_checkpoint_elapsed = 0.0
 
 
 func begin_z2_search() -> Dictionary:
@@ -1598,15 +1661,7 @@ func advance_idle_frame(delta: float) -> Dictionary:
 		var ticks := floori((elapsed + 0.000000001) * 60.0)
 		var next_checkpoint := _checkpoint_elapsed + ticks / 60.0
 		if _walking_checkpoint_thread == null and next_checkpoint >= 1.0:
-			var snapshot := capture_authoritative_state()
-			snapshot["revision"] = transaction_revision + 1
-			snapshot["checkpoint_elapsed"] = 0.0
-			# This is a snapshot of the completed frame, before the next clock
-			# ticks. No gameplay action needs to wait for a walking checkpoint.
-			_walking_checkpoint_thread = _launch_checkpoint_writer(snapshot)
-			if _walking_checkpoint_thread != null:
-				_walking_checkpoint_revision = snapshot["revision"]
-				_checkpoint_elapsed = 0.0
+			_start_motion_checkpoint()
 		if _walking_checkpoint_thread != null or next_checkpoint < 1.0:
 			for i in ticks:
 				in_run_runtime.advance_field_reload(1.0 / 60.0)

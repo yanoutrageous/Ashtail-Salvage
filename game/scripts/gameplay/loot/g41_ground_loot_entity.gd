@@ -23,6 +23,7 @@ const PICKUP_FEEDBACK_SECONDS := 0.24
 const BLOCKED_FEEDBACK_SECONDS := 0.22
 
 var item: Dictionary = {}
+var advances_order := false
 var beam_elapsed := 0.0
 var beam_frame := 0
 var reveal_remaining := 0.0
@@ -151,6 +152,12 @@ func _apply_visual_state() -> void:
 	_apply_feedback_transform()
 
 
+func mark_for_order(active: bool) -> void:
+	if advances_order != active:
+		advances_order = active
+		queue_redraw()
+
+
 func _draw() -> void:
 	if retiring or item.is_empty():
 		return
@@ -166,6 +173,13 @@ func _draw() -> void:
 			var corner := PackedVector2Array([start - Vector2(side * 7, 0), start, start + Vector2(0, 6 if y < 0 else -6)])
 			draw_polyline(corner, Color("#101721e7"), 4)
 			draw_polyline(corner, ink, 2)
+	if advances_order:
+		# Brass manifest tag with a punched corner. Keep the rarity brackets.
+		var tag := PackedVector2Array([Vector2(-9,-42),Vector2(9,-42),Vector2(9,-31),Vector2(0,-26),Vector2(-9,-31),Vector2(-9,-42)])
+		draw_polyline(tag, Color("#211613"), 4)
+		draw_colored_polygon(tag.slice(0,5), Color("#ffd57c"))
+		draw_polyline(PackedVector2Array([Vector2(-5,-36),Vector2(-1,-32),Vector2(5,-39)]),Color("#473023"),2.5)
+		return
 	draw_colored_polygon(PackedVector2Array([Vector2(-7,-34), Vector2(7,-34), Vector2(0,-27)]), Color("#111822"))
 	draw_colored_polygon(PackedVector2Array([Vector2(-5,-33), Vector2(5,-33), Vector2(0,-28)]), ink)
 

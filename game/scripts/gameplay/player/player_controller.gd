@@ -50,6 +50,15 @@ var animation_frame := 0
 var visual_clock := 0.0
 var step_preview_remaining := 0.0
 var last_texture_path := ""
+var _frame_pose: Array = []
+var _timing_state: StringName = &""
+var _timing_walk := false
+var _frame_seconds := 0.0
+var _frame_count := 1
+var _frame_loops := false
+# Voxel mode hides this legacy sprite. Keep its logical transform for the
+# exact same doorway clearance without dirtying the canvas item every tick.
+var _hidden_pose := Vector2.ZERO
 var pending_visual_state: StringName = &""
 var transient_state_remaining := 0.0
 var authoritative_combat_facing_locked := false
@@ -340,13 +349,14 @@ func presentation_bounds_local() -> Rect2:
 	if sprite == null or sprite.texture == null:
 		return fallback
 	var texture_size := sprite.texture.get_size()
-	var scaled_size := Vector2(
-		texture_size.x * absf(sprite.scale.x),
-		texture_size.y * absf(sprite.scale.y)
-	)
+	var motion_scale := sprite.scale
+	var pixel_position := sprite.position
+	if _hidden_pose.y > 0.0:
+		pixel_position.y = _hidden_pose.x
+		motion_scale = Vector2.ONE * _hidden_pose.y
+	var scaled_size := texture_size * motion_scale.abs()
 	if scaled_size.x <= 0.0 or scaled_size.y <= 0.0:
 		return fallback
-	var pixel_position := sprite.position
 	if sprite.centered:
 		pixel_position -= scaled_size * 0.5
 	var margin_local := Vector2(
@@ -450,6 +460,7 @@ func set_presentation_profile(
 	appearance_id = next_appearance_id if next_appearance_id != &"" else StringName(animation_set.get("appearance_id", RuntimeAnimationCatalog.DEFAULT_PLAYER_APPEARANCE_ID))
 	appearance_selection_id = next_selection_id if next_selection_id != &"" else appearance_id
 	appearance_modulate = next_visual_modulate
+	_frame_seconds = 0.0
 	last_texture_path = ""
 	_apply_visual()
 
@@ -504,16 +515,18 @@ func _process(delta: float) -> void:
 		animation_frame = 0
 	else:
 		animation_elapsed += delta * (1.32 if sprinting and show_walk else 1.0)
-		var frame_duration := RuntimeAnimationCatalog.player_frame_duration(visual_state, show_walk, _animation_set_descriptor())
-		var frame_count := maxi(1, RuntimeAnimationCatalog.player_frame_count(visual_state, show_walk, _animation_set_descriptor()))
-		var next_frame := int(animation_elapsed / frame_duration)
-		if RuntimeAnimationCatalog.player_loops(&"move" if show_walk and visual_state == &"idle" else visual_state, _animation_set_descriptor()):
-			next_frame %= frame_count
-		else:
-			next_frame = mini(next_frame, frame_count - 1)
-		animation_frame = next_frame
-	_apply_art24_frame(show_walk)
-	_apply_idle_motion(show_walk)
+		# Cadence belongs to the animation set/state, not to the display frame.
+		if _frame_seconds <= 0.0 or _timing_state != visual_state or _timing_walk != show_walk:
+			_timing_state = visual_state
+			_timing_walk = show_walk
+			var descriptor := _animation_set_descriptor()
+			_frame_seconds = RuntimeAnimationCatalog.player_frame_duration(visual_state, show_walk, descriptor)
+			_frame_count = maxi(1, RuntimeAnimationCatalog.player_frame_count(visual_state, show_walk, descriptor))
+			_frame_loops = RuntimeAnimationCatalog.player_loops(&"move" if show_walk and visual_state == &"idle" else visual_state, descriptor)
+		var next_frame := int(animation_elapsed / _frame_seconds)
+		animation_frame = next_frame % _frame_count if _frame_loops else mini(next_frame, _frame_count - 1)
+	_apply_art24_frame(show_walk, reduce_motion)
+	_apply_idle_motion(show_walk, reduce_motion)
 
 
 func _advance_transient_state(delta: float) -> void:
@@ -664,6 +677,7 @@ func _apply_visual() -> void:
 		sprite.name = "Sprite"
 		add_child(sprite)
 		move_child(sprite, 0)
+	_hidden_pose = Vector2.ZERO
 	sprite.scale = Vector2.ONE * PLAYER_ART_SCALE
 	sprite.position = PLAYER_ART_GROUND_OFFSET
 	if body != null:
@@ -682,16 +696,20 @@ func _set_facing_from_vector(direction: Vector2) -> void:
 		facing = &"down" if direction.y > 0.0 else &"up"
 
 
-func _apply_art24_frame(walking: bool) -> void:
+func _apply_art24_frame(walking: bool, reduce_motion: bool = Art24MotionSettingsScript.reduce_motion_enabled()) -> void:
+	var pose := [facing, visual_state, animation_frame, reduce_motion, walking]
+	if not last_texture_path.is_empty() and _frame_pose == pose:
+		return
 	var texture_path := RuntimeAnimationCatalog.player_texture_path(
 		facing,
 		visual_state,
 		animation_frame,
-		Art24MotionSettingsScript.reduce_motion_enabled(),
+		reduce_motion,
 		walking,
 		_animation_set_descriptor()
 	)
 	if texture_path == last_texture_path:
+		_frame_pose = pose
 		return
 	var texture := TextureCache.texture(texture_path)
 	if texture == null:
@@ -701,13 +719,13 @@ func _apply_art24_frame(walking: bool) -> void:
 		return
 	sprite.texture = texture
 	last_texture_path = texture_path
+	_frame_pose = pose
 
 
-func _apply_idle_motion(walking: bool) -> void:
+func _apply_idle_motion(walking: bool, reduce_motion: bool = Art24MotionSettingsScript.reduce_motion_enabled()) -> void:
 	var sprite := get_node_or_null("Sprite") as Sprite2D
 	if sprite == null:
 		return
-	var reduce_motion := Art24MotionSettingsScript.reduce_motion_enabled()
 	var action_visual := visual_state in [&"attack_windup", &"attack_active", &"attack_recovery", &"hurt", &"dead"]
 	var uses_walk_cycle := RuntimeAnimationCatalog.player_uses_walk_cycle(visual_state, walking, _animation_set_descriptor())
 	var bob_offset := 0.0
@@ -720,9 +738,14 @@ func _apply_idle_motion(walking: bool) -> void:
 		var pulse := sin(visual_clock * (11.0 if action_visual else 2.4))
 		bob_offset = pulse * 0.8
 		scale_pulse += pulse * 0.006
-	sprite.position.y = PLAYER_ART_GROUND_OFFSET.y + bob_offset - _jump_height_ratio() * JUMP_HEIGHT * room_rect.size.y
-	sprite.scale = Vector2.ONE * PLAYER_ART_SCALE * scale_pulse
+	var offset_y := PLAYER_ART_GROUND_OFFSET.y + bob_offset - _jump_height_ratio() * JUMP_HEIGHT * room_rect.size.y
 	_apply_appearance_modulate(sprite)
+	if sprite.self_modulate.a == 0.0:
+		_hidden_pose = Vector2(offset_y, PLAYER_ART_SCALE * scale_pulse)
+		return
+	_hidden_pose = Vector2.ZERO
+	sprite.position.y = offset_y
+	sprite.scale = Vector2.ONE * PLAYER_ART_SCALE * scale_pulse
 	sprite.rotation = -0.18 if visual_state == &"dead" else 0.0
 
 

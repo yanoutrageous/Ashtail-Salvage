@@ -5,7 +5,7 @@ const WeaponInk := preload("res://scripts/presentation/voxel_a1/weapon_ink.gd")
 const DRYBRUSH := preload("res://assets/voxel_a1/weapon_ink/axe_drybrush.png")
 var ink: WeaponInk
 
-const TTL := 0.18
+const TTL := 0.19
 const SECTIONS := 19
 const BLADE_PAINT := """
 shader_type canvas_item;
@@ -16,6 +16,9 @@ void vertex() {
 void fragment() {
 	float ink = texture(TEXTURE, UV).a;
 	float shape = smoothstep(0.01, 0.29, UV.y) * (1.0 - smoothstep(0.67, 0.99, UV.y));
+	float tooth = sin(42.0*UV.x+8.0*UV.y)*0.045+sin(15.0*UV.x-9.0*UV.y)*0.058;
+	float tear = smoothstep(0.24,0.81,UV.y) * (1.0-UV.x);
+	shape *= smoothstep(0.04,0.34,ink + tooth - 0.36*tear);
 	float grain = ink * ink;
 	float leading_edge = smoothstep(0.30, 0.67, UV.x);
 	float interrupted_paint = mix(smoothstep(0.19, 0.75, ink), 0.83, leading_edge * 0.76);
@@ -41,11 +44,93 @@ var pools: Dictionary = {}
 var rng := RandomNumberGenerator.new()
 var flash: OmniLight3D
 var flash_until := -1.0
-var voices: Dictionary = {}
+# The shared service owns the low attack body, contact and player hurt.
+# Pre-rendered layers add movement, material and short mine reflections.
+const FOLEY := {
+	&"clockwarn": [preload("res://assets/audio/gray_foley/clockwarn.wav"), -16.4],
+	&"coilwarn": [preload("res://assets/audio/gray_foley/coilwarn.wav"), -16.5],
+	&"flick": [preload("res://assets/audio/gray_foley/flick.wav"), -16.0],
+	&"switchbank": [preload("res://assets/audio/gray_foley/switchbank.wav"), -12.6],
+	&"slipgear": [preload("res://assets/audio/gray_foley/slipgear.wav"), -13.0],
+	&"soda": [preload("res://assets/audio/gray_foley/soda.wav"), -13.9],
+	&"hiss": [preload("res://assets/audio/gray_foley/hiss.wav"), -16.9],
+	&"timecard": [preload("res://assets/audio/gray_foley/timecard.wav"), -10.5],
+	&"swish0": [preload("res://assets/audio/gray_foley/swish0.wav"), -11.5],
+	&"swish1": [preload("res://assets/audio/gray_foley/swish1.wav"), -12.0],
+	&"swish2": [preload("res://assets/audio/gray_foley/swish2.wav"), -11.25],
+	&"hit": [preload("res://assets/audio/gray_foley/hit.wav"), -9.5],
+	&"metal_hit": [preload("res://assets/audio/gray_foley/metal_hit.wav"), -10.0],
+	&"gel_hit": [preload("res://assets/audio/gray_foley/gel_hit.wav"), -9.0],
+	&"puff": [preload("res://assets/audio/gray_foley/puff.wav"), -10.0],
+	&"puff_b": [preload("res://assets/audio/gray_foley/puff_b.wav"), -10.0],
+	&"puff_c": [preload("res://assets/audio/gray_foley/puff_c.wav"), -10.0],
+	&"wall": [preload("res://assets/audio/gray_foley/wall.wav"), -16.0],
+	&"rifle": [preload("res://assets/audio/gray_foley/rifle.wav"), -11.0],
+	&"scatter": [preload("res://assets/audio/gray_foley/scatter.wav"), -10.5],
+	&"pierce": [preload("res://assets/audio/gray_foley/pierce.wav"), -11.0],
+	&"volley": [preload("res://assets/audio/gray_foley/volley.wav"), -11.0],
+	&"flop": [preload("res://assets/audio/gray_foley/flop.wav"), -10.0],
+	&"slam": [preload("res://assets/audio/gray_foley/slam.wav"), -10.0],
+	&"bat": [preload("res://assets/audio/gray_foley/bat.wav"), -13.0],
+	&"beam": [preload("res://assets/audio/gray_foley/beam.wav"), -15.0],
+	&"surge": [preload("res://assets/audio/gray_foley/surge.wav"), -13.0],
+	&"winch": [preload("res://assets/audio/gray_foley/winch.wav"), -15.5],
+	&"relay": [preload("res://assets/audio/gray_foley/relay.wav"), -16.5],
+	&"inflate": [preload("res://assets/audio/gray_foley/inflate.wav"), -14.75],
+	&"rush": [preload("res://assets/audio/gray_foley/rush.wav"), -12.0],
+	&"lance": [preload("res://assets/audio/gray_foley/lance.wav"), -12.0],
+	&"furnace": [preload("res://assets/audio/gray_foley/furnace.wav"), -9.75],
+	&"step0": [preload("res://assets/audio/gray_foley/step0.wav"), -22.0],
+	&"step1": [preload("res://assets/audio/gray_foley/step1.wav"), -22.0],
+	&"land": [preload("res://assets/audio/gray_foley/land.wav"), -15.0],
+	&"stash": [preload("res://assets/audio/gray_foley/stash.wav"), -11.0],
+	&"wake": [preload("res://assets/audio/gray_foley/wake.wav"), -14.0],
+	&"chest": [preload("res://assets/audio/gray_foley/chest.wav"), -14.0],
+}
+const PITCH_STEPS := [1.0, 0.952, 1.032, 0.978, 1.057]
+const GAIN_STEPS := [0.0, -0.65, -0.1, -0.85, -0.55]
+const SWISHES := [&"swish0", &"swish1", &"swish2"]
+const COMMENTS := {
+	&"wake": preload("res://assets/audio/gray_foley/gray_wake.wav"),
+	&"watch": preload("res://assets/audio/gray_foley/gray_watch.wav"),
+	&"full": preload("res://assets/audio/gray_foley/gray_full.wav"),
+	&"mine": preload("res://assets/audio/gray_foley/gray_mine.wav"),
+	&"home": preload("res://assets/audio/gray_foley/gray_home.wav"),
+	&"rest": preload("res://assets/audio/gray_foley/gray_rest.wav"),
+	&"shift": preload("res://assets/audio/gray_foley/gray_shift.wav"),
+	&"tail": preload("res://assets/audio/gray_foley/gray_tail.wav"),
+	&"found": preload("res://assets/audio/gray_foley/gray_found.wav"),
+	&"prize": preload("res://assets/audio/gray_foley/gray_prize.wav"),
+	&"spring": preload("res://assets/audio/gray_foley/gray_soft2.wav"),
+	&"hurt": preload("res://assets/audio/gray_foley/gray_hurt1.wav"),
+	&"pack": preload("res://assets/audio/gray_foley/gray_multi.wav"),
+	&"carry": preload("res://assets/audio/gray_foley/gray_group.wav"),
+}
+const Desk := preload("res://scripts/presentation/voxel_a1/reaction_desk.gd")
+var reaction := AudioStreamPlayer.new()
+var voice_key := &""
+var voice_tile := &""
+var voice_age := 0.0
+var voice_started := 0.0
+var reply_after := 0.0
+var reply_kind := &""
+var quiet_until := -1.0
+var said_until := {}
+var pack_variant := false
+var hurt_variant := false
+var look_at_watch := false
+var talk_allowed := true
+var _speech_fade := 0.0
+const VOICE_DB := -5.4
+var elastic_index := 0
+var voices: Array[AudioStreamPlayer] = []
+var last_cue: Dictionary = {}
+var play_index: Dictionary = {}
+var next_foot := false
 var trail_style := 0
 
 const TRAIL_EMBERS := [Color("#9e3a21"), Color("#a75325"), Color("#8b322b")]
-const TRAIL_EDGES := [Color("#ffbc77"), Color("#f9c987"), Color("#fac792")]
+const TRAIL_EDGES := [Color("#ffae36"), Color("#ffce55"), Color("#ff9150")]
 const TRAIL_CORNERS := [0.66, 1.0, 0.44, 0.28]
 var trail_sections: Array[Vector4] = []
 
@@ -55,7 +140,7 @@ func build() -> void:
 	for i in SECTIONS:
 		var along := float(i) / float(SECTIONS - 1)
 		var taper := pow(maxf(0.0, sin(PI * along)), 0.73)
-		var width := (0.016 + 0.59 * taper) * (1.0 + 0.16 * sin(i * 2.8) + 0.08 * cos(i * 1.51))
+		var width := (0.014 + 0.71 * taper) * (1.0 + 0.16 * sin(i * 2.8) + 0.08 * cos(i * 1.51))
 		trail_sections.append(Vector4(along, taper, width, smoothstep(0.14, 0.72, along)))
 	_build_contacts()
 	var tint := _material(Color.WHITE)
@@ -150,7 +235,12 @@ func impact(point: Vector3, heading: Vector3, accent: Color = Color("#eda760"), 
 	if ink != null:
 		ink.impact(point, heading, accent, armored)
 	var gel := surface == &"gel"
-	_cue("metal_hit" if armored else ("gel_hit" if gel else "hit"))
+	if surface != &"player":
+		var tone := &"metal_hit" if armored else (&"gel_hit" if gel else (&"puff" if surface == &"puff" else &"hit"))
+		if surface == &"puff" and clock - float(last_cue.get(&"impact", -10.0)) >= 0.048:
+			tone = [&"puff", &"puff_b", &"puff_c"][elastic_index]
+			elastic_index = (elastic_index+1)%3
+		_cue(tone, &"impact", 0.048)
 	var front := heading.normalized()
 	var spark_color := accent.lerp(Color("#fff0ce"), 0.38) if armored else accent
 	var natural := Color("#88c55a") if gel else Color("#ab7360")
@@ -174,7 +264,10 @@ func impact(point: Vector3, heading: Vector3, accent: Color = Color("#eda760"), 
 
 
 func shot(muzzle: Vector3, port: Vector3, endpoints: PackedVector3Array, heading: Vector3, scatter: bool, skill: StringName = &"") -> void:
-	_cue("scatter" if scatter else "rifle")
+	var source_sound := &"scatter" if scatter else &"rifle"
+	if skill != &"":
+		source_sound = &"volley" if scatter else &"pierce"
+	_cue(source_sound, &"shot", 0.055)
 	var hot := Color("#ffe0a4") if scatter else Color("#d1f5fa")
 	var warm := Color("#cb743a") if scatter else Color("#6db9d6")
 	var empowered := skill != &""
@@ -210,6 +303,7 @@ func shot(muzzle: Vector3, port: Vector3, endpoints: PackedVector3Array, heading
 
 
 func obstruction_hit(point: Vector3, outward: Vector3) -> void:
+	_cue(&"wall", &"wall", 0.085)
 	if ink != null:
 		ink.impact(point, outward, Color("#ffc981"), true)
 	for i in 5:
@@ -220,55 +314,130 @@ func obstruction_hit(point: Vector3, outward: Vector3) -> void:
 		Vector3(0.132, 0.102, 0.126), 0.18, Color(0.54, 0.49, 0.42, 0.28))
 
 
-func monster_cue(slam: bool) -> void:
-	_cue("slam" if slam else "surge")
+func swing_sound(variation: int) -> void:
+	_cue(SWISHES[posmod(variation, 3)], &"swing", 0.080)
+
+
+func windup_sound(kind: StringName, remaining: float) -> void:
+	# Only called on the edge of a real warning/aim. The sound has no impact
+	# baked in, so interruptions never play a false release.
+	if remaining < 0.19:
+		return
+	var cue := &"winch"
+	match kind:
+		&"drone", &"reel", &"magnet":
+			cue = &"relay"
+		&"field_hades":
+			cue = &"clockwarn"
+		&"pylon":
+			cue = &"coilwarn"
+		&"bat":
+			cue = &"flick"
+		&"slime", &"slimeling":
+			cue = &"hiss"
+		&"field_slam", &"field_rush":
+			cue = &"inflate"
+	# One warning across the group. Aim its crest just ahead of the release.
+	var rate := clampf(0.39 / remaining, 0.70, 1.55)
+	_cue(cue, &"windup", 0.285, 0.0, rate)
+
+
+func clock_out() -> void:
+	# Same instant as the slip release. A short pick-up before the clamp
+	# means the main hit and the paper gag don't fight for the same transient.
+	_cue(&"timecard",&"payroll",1.88,0.0,1.0)
+
+
+func rank_sound(kind: StringName) -> void:
+	match kind:
+		&"field_pike":
+			enemy_sound(&"lance")
+		&"field_rush":
+			enemy_sound(&"rush")
+		&"field_slam":
+			enemy_sound(&"flop")
+		&"field_hades":
+			enemy_sound(&"furnace")
+		_:
+			enemy_sound(&"surge")
+
+
+func enemy_sound(cue: StringName) -> void:
+	# Keep distinct releases audible during crowds without stacking full peaks.
+	var crowded := clock - float(last_cue.get(&"hostile", -1.0)) < 0.105
+	_cue(cue, cue, 0.090, -4.5 if crowded else 0.0)
+	if float(last_cue.get(cue, -1.0)) == clock:
+		last_cue[&"hostile"] = clock
+
+
+func gesture_sound(cue: StringName) -> void:
+	if cue == &"stash" or cue == &"wake":
+		_cue(cue, &"cloth", 0.44)
+
+
+func quip(kind: StringName) -> void:
+	# Only confirmed events enter here. A multi-hit takes precedence over a material gag.
+	if not talk_allowed or not COMMENTS.has(kind) or reaction.playing or clock < float(said_until.get(kind, -1.0)):
+		return
+	# Allow the first rare find to interrupt the silence after a common trinket.
+	# Never interrupt an actual line, delay a warning or queue chatter for later.
+	if clock < quiet_until and not (kind == &"prize" and clock - voice_started > 3.84):
+		return
+	if reply_kind != &"" and not (kind == &"hurt" or (kind == &"prize" and reply_kind == &"found")):
+		return
+	reply_kind = kind
+	reply_after = clock if kind == &"wake" else clock + float(Desk.DELAY.get(kind, 0.27))
 
 
 func _build_contacts() -> void:
-	# Short synthesized transients keep the playable scene self-contained.
-	var specs := {
-		"hit": [0.102, 114.0, 0.52, -18.0],
-		"metal_hit": [0.135, 184.0, 0.53, -17.5],
-		"gel_hit": [0.117, 96.0, 0.25, -20.0],
-		"rifle": [0.125, 168.0, 0.76, -14.0],
-		"scatter": [0.197, 81.0, 0.85, -12.5], "slam": [0.29, 57.0, 0.53, -12.0],
-		"surge": [0.14, 182.0, 0.49, -22.0], "chest": [0.23, 410.0, 0.12, -22.0],
-		"step": [0.072, 99.0, 0.78, -28.0],
-	}
-	for key in specs:
-		var spec: Array = specs[key]
-		var sound := AudioStreamWAV.new()
-		sound.format = AudioStreamWAV.FORMAT_16_BITS
-		sound.mix_rate = 22050
-		var data := PackedByteArray()
-		var length := roundi(float(spec[0]) * sound.mix_rate)
-		data.resize(length * 2)
-		var random := RandomNumberGenerator.new()
-		random.seed = 2781 + String(key).hash()
-		var noise := 0.0
-		for i in length:
-			var t := float(i) / sound.mix_rate
-			var u := float(i) / length
-			noise = lerpf(noise, random.randf_range(-1.0, 1.0), 0.56)
-			var thud := sin(TAU * float(spec[1]) * t * (1.0 - 0.38 * u))
-			var transient := lerpf(thud, noise, float(spec[2])) * exp(-6.2 * u) * minf(1.0, i / 27.0)
-			data.encode_s16(i * 2, roundi(transient * 30000.0))
-		sound.data = data
+	reaction.bus = &"Effects" if AudioServer.get_bus_index(&"Effects") >= 0 else &"Master"
+	reaction.volume_db = VOICE_DB
+	add_child(reaction)
+	# The pool is ready before room entry. Never allocate audio nodes or synthesize
+	# samples on an impact frame. Quiet effects can only occupy the first 7 slots.
+	for i in 10:
 		var voice := AudioStreamPlayer.new()
-		voice.stream = sound
-		voice.max_polyphony = 2
 		voice.bus = &"Effects" if AudioServer.get_bus_index(&"Effects") >= 0 else &"Master"
-		voice.volume_db = float(spec[3])
 		add_child(voice)
-		voices[key] = voice
+		voices.append(voice)
 
 
-func _cue(key: String) -> void:
-	(voices[key] as AudioStreamPlayer).play()
+func _cue(key: StringName, family: StringName, cooldown: float, trim := 0.0, rate := 1.0) -> void:
+	# All pellets in a volley and all enemies in an axe arc share one onset.
+	if clock - float(last_cue.get(family, -10.0)) < cooldown:
+		return
+	var primary := family == &"impact" or family == &"shot" or family == &"swing"
+	var slots := voices.size() if primary else mini(7, voices.size())
+	for i in slots:
+		var voice := voices[i]
+		if voice.playing:
+			continue
+		var spec: Array = FOLEY[key]
+		var index := int(play_index.get(family, 0))
+		var gain := float(spec[1]) + float(GAIN_STEPS[index]) + trim
+		if family == &"impact":
+			gain -= 1.50 if clock - float(last_cue.get(&"shot", -1.0)) < 0.055 else 0.75
+		if reaction.playing:
+			gain -= 3.5 if primary else 2.8
+		if family == &"foot" and clock - float(last_cue.get(&"impact", -1.0)) < 0.13:
+			gain -= 5.0
+		voice.stream = spec[0]
+		voice.pitch_scale = float(PITCH_STEPS[index]) * rate
+		voice.volume_db = gain
+		voice.play()
+		play_index[family] = (index + 1) % PITCH_STEPS.size()
+		last_cue[family] = clock
+		return
+
+
+func boot_sound(burst: bool, walking := false) -> void:
+	next_foot = not next_foot
+	var step_key := &"step0" if next_foot else &"step1"
+	_cue(&"land" if burst else step_key, &"foot", 0.090, -4.0 if walking else 0.0)
 
 
 func chest_burst(point: Vector3, tier: int) -> void:
-	_cue("chest")
+	_cue(&"chest", &"chest", 0.060)
 	var accent := Color("#ffdda1") if tier < 3 else Color("#c6c0f9")
 	flash.position = point + Vector3.UP * 0.35
 	flash.light_energy = 0.66
@@ -279,7 +448,9 @@ func chest_burst(point: Vector3, tier: int) -> void:
 
 
 func footstep(point: Vector3, heading: Vector3, burst: bool) -> void:
-	_cue("step")
+	boot_sound(burst)
+	if ink != null and burst:
+		ink.punch(point,heading,Color("#f6d89b"),&"scuff",false)
 	var cross := Vector3.UP.cross(heading)
 	for i in (5 if burst else 2):
 		var p := point - heading * rng.randf_range(0.06, 0.31) + cross * rng.randf_range(-0.37, 0.37)
@@ -293,7 +464,37 @@ func footstep(point: Vector3, heading: Vector3, burst: bool) -> void:
 		_emit("stone", p, vel, Vector3(0.072, 0.045, 0.064), rng.randf_range(0.20, 0.31), Color("#9f8564"))
 
 
-func clear() -> void:
+func yield_to_panel() -> void:
+	# Never replay the end of a gag when closing the map or an NPC dialogue.
+	# The pause menu already suspends the whole tree and resumes mid-word.
+	reply_kind = &""
+	if voice_key == &"":
+		return
+	voice_key = &""
+	voice_tile = &""
+	voice_age = 0.0
+	_speech_fade = .082
+
+
+func finish_aside() -> void:
+	# The result screen no longer advances the gameplay fade clock. Stop only
+	# the spoken line here; do not cut the last impact or the settlement cue.
+	reply_kind = &""
+	_speech_fade = 0.0
+	reaction.stop()
+	voice_key = &""
+	voice_tile = &""
+	voice_age = 0.0
+
+
+func clear(preserve_speaking := false) -> void:
+	reply_kind = &""
+	if not preserve_speaking:
+		finish_aside()
+	last_cue.clear()
+	for voice in voices:
+		if voice.playing:
+			voice.stop()
 	if ink != null:
 		ink.reset()
 	samples.clear()
@@ -310,6 +511,48 @@ func clear() -> void:
 
 func begin_frame(delta: float) -> void:
 	clock += delta
+	if _speech_fade > 0.0:
+		_speech_fade = maxf(0.0,_speech_fade-delta)
+		reaction.volume_db = VOICE_DB + linear_to_db(maxf(.0001, _speech_fade/.082))
+		if _speech_fade == 0.0:
+			reaction.stop()
+	if not talk_allowed:
+		reply_kind = &""
+	if reply_kind != &"" and delta > 0.0 and clock >= reply_after:
+		var pick := reply_kind
+		if pick == &"pack":
+			if pack_variant:
+				pick = &"carry"
+			pack_variant = not pack_variant
+		elif pick == &"hurt":
+			if hurt_variant:
+				pick = &"tail"
+			hurt_variant = not hurt_variant
+		voice_key = pick
+		voice_tile = StringName("say_" + String(pick))
+		voice_started = clock
+		voice_age = 0.0
+		_speech_fade = 0.0
+		reaction.volume_db = VOICE_DB
+		reaction.stream = COMMENTS[pick]
+		reaction.play()
+		if is_inside_tree():
+			get_tree().call_group(&"station_score", &"lower_for_voice", reaction)
+		quiet_until = clock + (10.0 if pick in [&"wake",&"watch"] else 8.2)
+		said_until[reply_kind] = clock + (111.0 if reply_kind == &"found" else 82.0)
+		reply_kind = &""
+	if voice_key != &"":
+		if reaction.playing:
+			# In a real frame hitch, mouth timing follows the audio buffer.
+			# The movie writer runs at fixed simulation time, not wall time.
+			if OS.has_feature("movie"):
+				voice_age = clock - voice_started
+			else:
+				voice_age = maxf(voice_age, reaction.get_playback_position())
+		else:
+			voice_key = &""
+			voice_tile = &""
+			voice_age = 0.0
 	if ink != null:
 		ink.advance(delta)
 	flash.light_energy = move_toward(flash.light_energy, 0.0, delta * (8.0 if clock > flash_until else 2.0))
@@ -463,19 +706,20 @@ func _make_trail(mesh: ArrayMesh, layer: int, planar: bool) -> void:
 		inward = inward.normalized()
 		var taper := section.y
 		var width := section.z
-		var fade := 1.0 - smoothstep(0.015, TTL, clock - lerpf(float(a["t"]), float(b["t"]), fposmod(f, 1.0)))
+		var fade := 1.0 - smoothstep(0.040, TTL, clock - lerpf(float(a["t"]), float(b["t"]), fposmod(f, 1.0)))
 		width *= 0.62 + 0.38 * fade
-		var center := p + inward * width * (0.49 if layer == 0 else 0.28)
+		# Anchor the sharp cutting lip, leaving the ragged paint on the inside.
+		var center := p + inward * width * (0.65 if layer == 0 else 0.035)
 		center.y += 0.037 if layer == 1 else 0.0
-		var half_width := width * (1.02 if layer == 0 else 0.105)
+		var half_width := width * (0.91 if layer == 0 else 0.085)
 		var ridge := Vector3.UP * (0.012 + 0.055 * taper)
 		var start := i * 4
 		vertices[start] = center - inward * half_width
 		vertices[start + 1] = center + ridge
 		vertices[start + 2] = center + inward * half_width
 		vertices[start + 3] = center - ridge
-		var color_a := ember.lerp(edge, 0.16 + 0.37 * u) if layer == 0 else edge
-		var color_b := ember.lerp(edge, 0.58) if layer == 0 else Color("#fff0cc")
+		var color_a := ember.lerp(edge, 0.12 + 0.58 * u) if layer == 0 else edge
+		var color_b := ember.lerp(edge, 0.58) if layer == 0 else Color("#fff7d4")
 		var age_opacity := fade * fade * section.w if layer == 1 else fade
 		for j in 4:
 			var color := color_a.lerp(color_b, TRAIL_CORNERS[j])

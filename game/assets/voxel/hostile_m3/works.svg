@@ -1,0 +1,100 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="384" height="768" viewBox="0 0 384 768">
+<defs>
+  <linearGradient id="iron" x1="0%" y1="0%" x2="0%" y2="100%">
+    <stop stop-color="#ffefb0"/><stop offset=".17" stop-color="#ffae42"/><stop offset=".37" stop-color="#b73b16"/><stop offset="1" stop-color="#522036" stop-opacity=".2"/>
+  </linearGradient>
+  <linearGradient id="ooze" x1="0%" y1="0%" x2="0%" y2="100%">
+    <stop stop-color="#f5ffb3"/><stop offset=".18" stop-color="#c4e64b"/><stop offset=".58" stop-color="#78ad31"/><stop offset="1" stop-color="#4e694a" stop-opacity=".05"/>
+  </linearGradient>
+  <linearGradient id="flux" x1="0%" y1="0%" x2="0%" y2="100%">
+    <stop stop-color="#fff1b3"/><stop offset=".15" stop-color="#f7b9ff"/><stop offset=".42" stop-color="#9f56b5"/><stop offset="1" stop-color="#602675" stop-opacity="0"/>
+  </linearGradient>
+  <linearGradient id="fork">
+    <stop stop-color="#8c2652" stop-opacity="0"/><stop offset=".48" stop-color="#ad2437"/><stop offset=".77" stop-color="#e95b22"/><stop offset="1" stop-color="#fff098"/>
+  </linearGradient>
+  <linearGradient id="volts">
+    <stop stop-color="#ff9116" stop-opacity=".25"/><stop offset=".5" stop-color="#fff28d"/><stop offset="1" stop-color="#f65e22"/>
+  </linearGradient>
+</defs>
+<!-- Hot edge of a sheared iron casting. The upper edge is the contact surface. -->
+<g>
+  <path fill="#3a191c" d="M0 1H384V39L351 61 331 46 309 82 241 51 222 56 204 29 139 82 94 52 77 84 37 39 0 39Z"/>
+  <path fill="url(#iron)" d="M0 3H384V33L352 54 322 37 309 75 241 45 225 48 210 22 139 76 92 47 77 76 40 34 0 33Z"/>
+  <path fill="#ffd261" d="M0 5H384V14L348 17 324 12 301 42 262 17 243 25 208 12 174 14 131 47 101 18 73 27 54 14 0 14Z"/>
+  <path fill="#fffbcb" d="M0 3H384V9L364 9 361 13 329 8 314 10 304 19 300 10 270 12 265 8 180 9 160 17 171 9 116 12 66 8 39 11 0 9Z"/>
+  <path fill="#732b1f" d="M38 16L68 28 77 67ZM142 63L157 39 195 25ZM248 41L278 34 304 67ZM339 28L370 27 351 50Z"/>
+  <path fill="#f3822c" d="M45 20L81 39 78 62ZM154 48L134 69 98 43ZM264 25L278 25 303 51Z"/>
+  <path fill="#361920" d="M4 24L16 21 26 28 13 34ZM102 25L114 23 120 31 108 37 98 33ZM222 20L233 17 239 26 228 32ZM342 22L353 20 360 25 349 32Z"/>
+  <path fill="#ffb75c" d="M7 24L15 21 21 25 14 28ZM103 25L112 22 118 27 110 30ZM225 21L233 18 237 23 230 25ZM344 23L351 20 357 24 350 27Z"/>
+  <path fill="#ffd687" d="M15 58L32 45 35 54ZM170 81L176 69 186 71ZM203 49L221 64 211 69ZM320 81L339 71 329 90Z"/>
+</g>
+<!-- High-surface-tension gel, with tiny trapped bubbles. -->
+<g transform="translate(0 96)">
+  <path fill="#364224" d="M0 1H384V36Q349 29 340 51T302 72Q284 65 284 49Q282 33 235 43T183 67Q173 88 135 65T74 46Q57 46 38 39T0 36Z"/>
+  <path fill="url(#ooze)" d="M0 3H384V31Q347 21 336 48T304 68Q290 64 289 45Q288 22 230 39T180 62Q174 82 138 60T75 40Q57 41 38 34T0 31Z"/>
+  <path fill="#f4ffb7" d="M0 4H384V10Q337 10 316 24Q304 9 268 11L201 20Q148 29 118 13Q95 8 61 14Q37 8 0 10Z"/>
+  <path fill="#ffffff" d="M8 6Q40 2 65 8L30 9ZM136 12L176 10 164 16 139 16ZM297 12L326 9 313 16Z"/>
+  <g fill="#cbf879">
+    <ellipse cx="80" cy="59" rx="12" ry="8"/><ellipse cx="230" cy="58" rx="7" ry="6"/><ellipse cx="34" cy="69" rx="5" ry="5"/><ellipse cx="363" cy="60" rx="8" ry="5"/>
+  </g>
+  <g fill="#fffad3">
+    <ellipse cx="78" cy="55" rx="6" ry="2"/><ellipse cx="156" cy="39" rx="12" ry="5"/><ellipse cx="316" cy="37" rx="9" ry="6"/><ellipse cx="268" cy="20" rx="6" ry="3"/><ellipse cx="53" cy="22" rx="15" ry="4"/>
+  </g>
+</g>
+<!-- Magnetic filings peeling off the outer loading edge. -->
+<g transform="translate(0 192)">
+  <path fill="url(#flux)" d="M0 2H384V28Q360 30 328 78L342 21Q284 19 241 91L263 36 222 67 242 22Q179 21 123 89L156 26 113 39 61 84 82 26 31 57 39 24 0 28Z"/>
+  <path fill="#ffdefd" d="M0 3H384V9Q325 9 283 33L313 10Q249 10 174 29L211 11Q135 9 95 29L114 12 35 15 0 9Z"/>
+  <path fill="#ecd0fb" d="M14 62L45 36 31 53ZM84 62L107 38 115 38 92 62ZM161 63L194 40 180 57ZM219 76L239 58 231 74ZM313 64L339 31 326 58Z"/>
+</g>
+<!-- Crescent of the furnace fork. The second tine runs behind the first. -->
+<g transform="translate(0 288)">
+  <path fill="#350f26" d="M0 1H384V26L361 17 321 56 309 42 228 86 263 39 121 78 165 34 41 54 73 23 0 26Z"/>
+  <path fill="url(#iron)" d="M0 3H384V22L359 13 323 49 310 35 247 75 278 31 140 66 186 26 60 46 93 15 0 22Z"/>
+  <path fill="#fff4ae" d="M0 4H384V9L356 10 321 31 338 11 249 10 187 18 198 10 47 13 0 9Z"/>
+  <path fill="url(#fork)" d="M0 58L236 24 178 46 384 19 384 36 357 32 215 63 273 38 72 76 116 52Z"/>
+  <path fill="#fd9d38" d="M40 69L195 36 126 58ZM213 68L308 41 260 65ZM328 58L359 29 353 47Z"/>
+</g>
+<!-- Mine cart track. The cross ties have offset, worn heads. -->
+<g transform="translate(0 384)">
+  <path fill="#78351c" fill-opacity=".4" d="M0 2H384V94H0Z"/>
+  <path fill="#532d29" d="M29 7L51 9 48 88 25 85ZM118 6L145 7 145 85 121 87ZM216 10L237 7 241 83 215 89ZM316 7H339L336 88 314 85Z"/>
+  <path fill="#c76d37" d="M30 11L41 13 38 80 28 83ZM119 11L127 10 128 78 123 82ZM218 11L224 10 225 76 217 83ZM317 12L326 10 323 77 316 81Z"/>
+  <path fill="#39282a" d="M0 1H384V20H0ZM0 76H384V95H0Z"/>
+  <path fill="#be5431" d="M0 4H384V15H0ZM0 78H384V92H0Z"/>
+  <path fill="#ffb249" d="M0 3H384V11L346 9 328 12 201 9 172 13 113 9 0 11ZM0 79H384V86L278 87 238 84 176 89 141 84 0 86Z"/>
+  <path fill="#ffeb9d" d="M0 3H384V6H0ZM0 78H384V81H0Z"/>
+  <path fill="#cbf9d8" d="M28 8H44V14H28ZM123 8H139V14H123ZM219 8H235V14H219ZM317 8H333V14H317ZM28 83H44V89H28ZM123 83H139V89H123ZM219 83H235V89H219ZM317 83H333V89H317Z"/>
+  <path fill="#ffad54" d="M56 21L94 33 114 48 91 66 59 72 91 48ZM244 21L282 33 302 48 279 66 247 72 279 48Z"/>
+  <path fill="#ffe5a8" d="M59 22L96 32 114 48 90 41ZM247 22L284 32 302 48 278 41Z"/>
+</g>
+<!-- Brass mounting with a steel point, for a jab. -->
+<g transform="translate(0 480)">
+  <path fill="#522021" d="M0 4H188L221 15 263 4 334 20 384 48 334 76 263 92 220 81 181 92H0Z"/>
+  <path fill="#b44b24" d="M0 6H191L227 23 263 9 330 23 379 48 330 73 263 87 226 73 191 90H0Z"/>
+  <path fill="#f89534" d="M0 7H183L244 31 200 24 103 14 0 14ZM0 83L153 78 229 68 187 89H0Z"/>
+  <path fill="#441b22" d="M0 16L144 20 193 34 148 39 0 36ZM0 80L125 75 191 61 85 60 0 65Z"/>
+  <path fill="#e3a375" d="M0 39L203 33 234 38 253 13 305 26 379 48 301 71 253 83 231 54 0 56Z"/>
+  <path fill="#fff3cc" d="M0 42L244 37 257 15 375 48 287 41 241 47 0 49Z"/>
+  <path fill="#87462c" d="M0 52L373 48 292 63 254 80 269 53 164 57Z"/>
+  <path fill="#ffb642" d="M65 19L94 18 111 35 82 34ZM122 21L146 22 164 35 140 35ZM69 76L93 74 111 60 86 60ZM129 72L151 67 162 60 138 60Z"/>
+</g>
+<!-- Carbon arc, copper induction knots. -->
+<g transform="translate(0 576)">
+  <path fill="#67312b" d="M0 39L110 36 151 12 145 36 219 39 262 63 298 34 384 38V59L303 61 247 82 249 62 134 56 102 65 104 56 0 60Z"/>
+  <path fill="url(#volts)" d="M0 42L111 39 143 23 136 41 228 43 259 68 300 39 384 41V55L299 55 249 76 253 56 134 53 107 60 111 51 0 54Z"/>
+  <path fill="#fffcdc" d="M0 45H111L137 31 132 45H226L262 63 301 43 384 45V51L298 50 253 69 257 54 131 50 112 56 115 50 0 51Z"/>
+  <path fill="#ffbc50" d="M3 37L68 16 51 30 121 5 81 23 90 20 70 31ZM142 61L197 70 171 71 222 91 151 77 164 72ZM251 28L305 17 277 30 343 26 297 35Z"/>
+</g>
+<!-- A stamped debit slip, serrated, with two sprocket feeds. -->
+<g transform="translate(0 672)">
+  <path fill="#5c241d" d="M0 1H384V95L353 91 326 95 298 91 268 95 240 91 210 95 183 91 155 95 126 91 99 95 68 91 32 95 0 91Z"/>
+  <path fill="#ffbb64" d="M3 3H381V92L353 88 326 92 298 88 268 92 240 88 210 92 183 88 155 92 126 88 99 92 68 88 32 92 3 88Z"/>
+  <path fill="#fff0b9" d="M4 5H380V39L330 28 285 42 179 29 127 34 63 31 4 54Z"/>
+  <path fill="#954833" d="M12 10H29V17H12ZM12 29H29V36H12ZM12 48H29V55H12ZM12 67H29V74H12ZM355 10H372V17H355ZM355 29H372V36H355ZM355 48H372V55H355ZM355 67H372V74H355ZM60 16H202V21H60ZM60 29H171V33H60ZM60 42H231V46H60ZM60 54H196V57H60ZM60 65H155V71H60Z"/>
+  <g transform="rotate(-6 265 54)" fill="#c43320">
+    <path fill-rule="evenodd" d="M193 33H331V75H193ZM204 37V71H320V37Z"/>
+    <path d="M218 46H245V63H218ZM257 44H275V65H257ZM286 46H306V63H286Z"/>
+  </g>
+</g>
+</svg>

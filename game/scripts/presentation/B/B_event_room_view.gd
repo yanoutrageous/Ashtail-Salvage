@@ -153,6 +153,10 @@ func _build() -> void:
 	settings.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	settings.ambient_light_color = palette.ambient
 	settings.ambient_light_energy = 0.235 if entry.get("polished", false) else 0.19
+	# Forward+ accumulates the baked room fill in linear light. Match the
+	# existing compatibility pass without reducing any torch or skill pass.
+	if RenderingServer.get_current_rendering_method() == &"forward_plus":
+		settings.ambient_light_energy *= 0.56
 	settings.tonemap_mode = Environment.TONE_MAPPER_FILMIC
 	environment.environment = settings
 	room_world.add_child(environment)
@@ -531,7 +535,12 @@ func apply_snapshot(snapshot: Dictionary, doors: Array[Dictionary]) -> void:
 				gate.visible = target > -1.64
 	_gate_snapshot_ready = true
 	if changed:
-		_request_model_redraw()
+		# Sorted prop masks have no gates or signal lights. Their shader
+		# reads the updated room texture without rerendering every mask.
+		if sorted_props.is_empty():
+			_request_model_redraw()
+		else:
+			viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
 
 
 func _apply_voxel_prop_state(snapshot: Dictionary) -> bool:
@@ -649,11 +658,17 @@ func update_player_depth(player: Vector2) -> void:
 	if changed:
 		front_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
 
+func has_staged_draw() -> bool:
+	return not _staged_passes.is_empty()
+
+
 func stage_offscreen(anticipate_combat: bool) -> void:
 	# On first entry all combat gates are closed. Warm that variant now;
 	# the admitted snapshot corrects the pose if the encounter changed.
 	if anticipate_combat:
-		for gate: Node3D in gates.values():
+		for side in gates:
+			var gate: Node3D = gates[side]
+			gate_targets[side] = 0.0
 			gate.position.y = 0.0
 			gate.show()
 	_staged_passes.assign([viewport])

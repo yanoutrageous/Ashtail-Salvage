@@ -91,6 +91,7 @@ var room_glow_layer: ColorRect
 var protocol_glow_layer: ColorRect
 var protocol_level_plate: TextureRect
 var player_health_hud: PlayerHealthHudScript
+var gray_aside := preload("res://scripts/ui/run_surface/gray_aside.gd").new()
 var weapon_panel: WeaponPanelScript
 var protocol_pressure_track: ColorRect
 var protocol_pressure_fill: ColorRect
@@ -116,6 +117,10 @@ var backpack_capacity_label: Label
 var backpack_supplies_header: Label
 var backpack_tools_header: Label
 var docket_panel: PanelContainer
+const DocketMotion := preload("res://scripts/presentation/art24/art24_motion_settings.gd")
+var _last_order_key: Array = []
+var _last_order_count := 0
+var _docket_flash: Tween
 var docket_progress: Label
 var room_action: Label
 var room_title_label: Label
@@ -145,6 +150,7 @@ var action_buttons: Dictionary = {}
 var active_modal_visibility_policy: StringName = &""
 var encounter_option_buttons: Array[Button] = []
 var action_guidance_data: Dictionary = {}
+var _guidance_by_action: Dictionary = {}
 var default_action_guidance := ""
 var active_guidance_action: StringName = &""
 var encounter_option_base_rect := Rect2()
@@ -367,6 +373,7 @@ func build() -> void:
 	player_health_hud = PlayerHealthHudScript.new()
 	player_health_hud.name = "RunPlayerHealthHUD"
 	add_child(player_health_hud)
+	add_child(gray_aside)
 	mine_risk_label = _add_label("RunMineRiskText", "", 16, Color(0.91, 0.87, 0.78, 1.0))
 	mine_risk_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	mine_risk_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
@@ -461,9 +468,7 @@ func apply_surface_model(model: Dictionary) -> void:
 	first_recovery_drill = bool(model.get("first_recovery_drill", false))
 	current_layout_profile["first_recovery_drill"] = first_recovery_drill
 	var map_dimensions := Vector2i(model.get("map_dimensions", Vector2i.ZERO))
-	if current_map_dimensions != map_dimensions:
-		current_map_dimensions = map_dimensions
-		call_deferred("_reflow_backpack_content_layout")
+	current_map_dimensions = map_dimensions
 	scanner_title_label.text = "区域扫描图"
 	weapon_panel.tutorial_mode = bool(model.get("tutorial_mode", false))
 	currency_text = String(model.get("currency_text", _resource_lines(String(model.get("resource_summary", "")))))
@@ -490,6 +495,19 @@ func apply_surface_model(model: Dictionary) -> void:
 		docket_progress.text = commission.get_slice("\n", 0)
 	docket_progress.add_theme_color_override("font_color", Color("#86f0c1") if ready_to_deliver else Color("#f3dfad"))
 	docket_progress.visible = not docket_progress.text.is_empty()
+	# Emphasize the existing counter once, without taking space from the fight.
+	var key: Array = model.get("commission_key", [])
+	var progress := int(model.get("commission_count", 0))
+	if _last_order_key != key or progress != _last_order_count:
+		if _docket_flash != null:
+			_docket_flash.kill()
+		docket_progress.self_modulate = Color.WHITE
+		if _last_order_key == key and progress > _last_order_count and docket_panel.visible and not first_recovery_drill and not DocketMotion.reduce_motion_enabled():
+			docket_progress.self_modulate = Color(1.6, 1.35, 1.12)
+			_docket_flash = docket_progress.create_tween()
+			_docket_flash.tween_property(docket_progress, "self_modulate", Color.WHITE, 0.48).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+		_last_order_count = progress
+		_last_order_key = key
 	docket_panel.tooltip_text = "\n".join(PackedStringArray([room_name, goal, commission])).strip_edges()
 	var description_lines: Array[String] = []
 	# The first lines stay visible when the player increases the UI scale.
@@ -504,11 +522,7 @@ func apply_surface_model(model: Dictionary) -> void:
 	player_sprite_layer.visible = false
 	var mine_risk := _dict_variant(model.get("mine_risk", {}))
 	_update_mine_risk_presentation(mine_risk.get("count", -1))
-	_update_protocol_presentation(model.get("protocol_level", 5), model.get("pressure", 0))
 	_schedule_content_layout()
-	event_label.text = ""
-	event_label.visible = false
-	reward_label.text = "奖励\n%s" % _compact_line(String(model.get("reward_summary", "等待记录。")), 14)
 	if command_feedback_time_remaining <= 0.0:
 		command_feedback_art.visible = false
 		command_feedback_label.visible = false
@@ -519,7 +533,7 @@ func apply_surface_model(model: Dictionary) -> void:
 	event_label.text = ""
 	event_label.visible = false
 	event_label.tooltip_text = String(model.get("event_panel_summary", ""))
-	reward_label.text = "奖励\n%s" % _compact_line(String(model.get("reward_summary", reward_label.text)), 14)
+	reward_label.text = "奖励\n%s" % _compact_line(String(model.get("reward_summary", "等待记录。")), 14)
 	reward_label.tooltip_text = String(model.get("loot_panel_summary", reward_label.text))
 	var action_data: Variant = model.get("action_buttons", [])
 	default_action_guidance = _player_action_hint(String(model.get("action_hint", "")), action_data)
@@ -536,6 +550,9 @@ func apply_surface_model(model: Dictionary) -> void:
 		_last_text_profile = profile.duplicate(true)
 		_apply_art10_text_refresh()
 		_apply_ue_readability_tokens(profile)
+		# The font changed after the initial sizing. Measure once on the
+		# deferred content pass, not at each subsequent room crossing.
+		_last_layout_input.clear()
 	_layout_scan_readout()
 	# Shared typography tokens intentionally reset title accents. Re-apply the
 	# protocol's authoritative level color after those generic tokens so room
@@ -568,6 +585,26 @@ func apply_combat_snapshot(snapshot: Dictionary) -> void:
 		if mine_risk_tag_art.get_meta("adjacent_mine_count", -1) != int(snapshot.adjacent_mines):
 			_update_mine_risk_presentation(int(snapshot.adjacent_mines))
 			_layout_scan_readout()
+
+
+func apply_aside(key: StringName, age: float, duration: float) -> void:
+	if not built or status_card_art == null or weapon_panel == null or docket_panel == null:
+		return
+	if key == &"" or first_recovery_drill or current_has_tutorial_popup:
+		if gray_aside.visible:
+			gray_aside.hide()
+		return
+	var space := status_card_art.get_rect()
+	var top := space.end.y + 7.0
+	if docket_panel.visible:
+		top = maxf(top, docket_panel.get_rect().end.y + 7.0)
+	gray_aside.say(key, age, duration, Rect2(space.position.x, top, space.size.x, weapon_panel.position.y-top-8.), ui_scale_factor)
+
+
+func apply_portrait(index: int) -> void:
+	if player_health_hud != null and player_health_hud.reaction_cell != index:
+		player_health_hud.reaction_cell = index
+		player_health_hud.queue_redraw()
 
 
 func apply_field_weapon_snapshot(snapshot: Dictionary) -> void:
@@ -708,22 +745,24 @@ var _last_layout_viewport := Vector2(-1, -1)
 
 func apply_layout_profile(profile: Dictionary) -> void:
 	var actual_view := get_viewport_rect().size if is_inside_tree() else Vector2.ZERO
-	if built and _last_layout_viewport == actual_view and _last_layout_input == profile:
-		return
-	_last_layout_viewport = actual_view
-	_last_layout_input = profile.duplicate(true)
-	if not built:
-		build()
-	current_layout_profile = profile.duplicate(true)
-	ui_scale_factor = Art10UISkinKitScript.normalize_runtime_ui_scale_factor(float(profile.get("ui_scale_factor", ui_scale_factor)))
-	current_layout_profile["ui_scale_factor"] = ui_scale_factor
-	current_layout_profile["first_recovery_drill"] = first_recovery_drill
-	var viewport := UILayerContractScript.viewport_size_from_profile(profile)
+	# RunScene supplies the raw profile, while the deferred content pass
+	# supplies current_layout_profile. Compare the same effective inputs.
+	var effective := profile.duplicate()
+	var scale_factor := Art10UISkinKitScript.normalize_runtime_ui_scale_factor(float(profile.get("ui_scale_factor", ui_scale_factor)))
+	effective["ui_scale_factor"] = scale_factor
+	effective["first_recovery_drill"] = first_recovery_drill
 	# Canvas-items stretch already converts logical pixels to the client size.
 	# A narrow OS window must not apply that reduction a second time.
-	if is_inside_tree():
-		viewport = viewport.max(get_viewport_rect().size)
-	current_layout_profile["actual_viewport_size"] = Vector2i(viewport)
+	var viewport := UILayerContractScript.viewport_size_from_profile(profile).max(actual_view)
+	effective["actual_viewport_size"] = Vector2i(viewport)
+	if built and _last_layout_viewport == actual_view and _last_layout_input == effective:
+		return
+	_last_layout_viewport = actual_view
+	_last_layout_input = effective.duplicate(true)
+	if not built:
+		build()
+	current_layout_profile = effective.duplicate(true)
+	ui_scale_factor = scale_factor
 	var geometry := RunSurfaceModelScript.layout_geometry(current_layout_profile)
 	var protocol: Rect2 = geometry.protocol_rect
 	var rail: Rect2 = geometry.scanner_rail_rect
@@ -936,7 +975,13 @@ func _layout_command_feedback(action: Rect2) -> void:
 	var center_x := (action.end.x + 12.0) * 0.5
 	var width := minf(2.0 * (center_x - action.position.x), maxf(144.0, ceilf(content_width + 54.0)))
 	var lines := font.get_multiline_string_size(command_feedback_label.text, HORIZONTAL_ALIGNMENT_CENTER, maxf(1.0, width - 40.0), size_px)
-	var height := clampf(ceilf(lines.y) + 22.0, 44.0, 100.0)
+	var height := clampf(ceilf(lines.y) + 26.0, 48.0, 100.0)
+	command_feedback_label.custom_minimum_size = Vector2.ZERO
+	command_feedback_label.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	# Clear the old line wrap before ScrollContainer samples the new size.
+	var fits := content_width <= width - 36.0 and not command_feedback_label.text.contains("\n")
+	command_feedback_label.autowrap_mode = TextServer.AUTOWRAP_OFF if fits else TextServer.AUTOWRAP_WORD_SMART
+	command_feedback_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED if fits else ScrollContainer.SCROLL_MODE_AUTO
 	_set_rect(command_feedback_scroll, Rect2(roundf(center_x - width * 0.5), action.position.y - height - 5, width, height))
 
 
@@ -1064,8 +1109,20 @@ func _refresh_backpack_strip(items_variant: Variant) -> void:
 
 func _reflow_backpack_content_layout() -> void:
 	_content_layout_pending = false
-	if not current_layout_profile.is_empty():
-		apply_layout_profile(current_layout_profile)
+	if current_layout_profile.is_empty():
+		return
+	apply_layout_profile(current_layout_profile)
+	# A new objective can be shorter and a changed weapon can reveal its
+	# ammunition row even when the screen itself did not resize.
+	if docket_panel.visible:
+		docket_panel.size.y = docket_panel.get_combined_minimum_size().y
+	var geometry := RunSurfaceModelScript.layout_geometry(current_layout_profile)
+	var height := maxf(geometry.weapon_rect.size.y, weapon_panel.get_combined_minimum_size().y)
+	var top: float = geometry.action_rect.end.y - height
+	if not is_equal_approx(weapon_panel.position.y, top) or not is_equal_approx(weapon_panel.size.y, height):
+		_set_rect(weapon_panel, Rect2(geometry.protocol_rect.position.x, top, geometry.protocol_rect.size.x, height))
+	if not encounter_option_buttons.is_empty():
+		_fit_encounter_option_geometry()
 
 
 func _schedule_content_layout() -> void:
@@ -1409,7 +1466,9 @@ func _apply_key_prompt_icon(button: Button, action_id: StringName) -> void:
 	var icon: Texture2D = icons.get(action_id)
 	if action_id == &"combat" and weapon_panel != null and weapon_panel.weapon_icon != null:
 		icon = weapon_panel.weapon_icon.texture
-	RunVectorSkin.set_icon(button, icon, 28 if ui_scale_factor <= 1.25 else 30)
+	var icon_width := 28 if ui_scale_factor <= 1.25 else 30
+	if button.icon != icon or not button.expand_icon or button.get_theme_constant(&"icon_max_width") != icon_width:
+		RunVectorSkin.set_icon(button, icon, icon_width)
 	_fit_action_caption(button)
 
 
@@ -1598,7 +1657,15 @@ func _action_guidance_text(action_data: Dictionary) -> String:
 			SemanticActionHintScript.display_label(&"jump", keyboard),
 			SemanticActionHintScript.display_label(&"sprint", keyboard),
 		]
-	return Art10UISkinKitScript.sanitize_player_copy("%s：%s" % [prefix, detail]).strip_edges()
+	# Cache only the sanitised string. Key changes, remapping and disabled
+	# reasons all reach raw_text. One entry per action, never per cooldown.
+	var raw_text := "%s：%s" % [prefix, detail]
+	var memo: Dictionary = _guidance_by_action.get(action_id, {})
+	if memo.get("raw") == raw_text:
+		return memo["value"]
+	var display := Art10UISkinKitScript.sanitize_player_copy(raw_text).strip_edges()
+	_guidance_by_action[action_id] = {"raw":raw_text, "value":display}
+	return display
 
 
 func _key_label_for_action(action_id: StringName) -> String:

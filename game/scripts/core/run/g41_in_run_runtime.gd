@@ -168,6 +168,8 @@ func advance_frame(delta: float, move_input: Vector2, aim_input: Vector2, speed_
 	)
 	if context == null or not context.run_active:
 		reset()
+	elif outcome.has("result") and not bool(outcome.result.get("durability_required", true)) and bool(outcome.result.get("ok", false)):
+		runtime_controller.checkpoint_transient_frame()
 	var snapshot := build_read_only_snapshot()
 	if outcome.has("result"):
 		snapshot["step_result"] = outcome["result"]
@@ -772,6 +774,10 @@ func _commit_combat_cleared(event: Dictionary, defeated_id: String) -> Dictionar
 		# Resolving the room synchronously refreshes the run context and may clear
 		# the runtime's current simulation. Commit against the encounter that
 		# emitted the event instead of dereferencing the refreshed field.
+		# Hand off the last simulated position in this same transaction. The
+		# render snapshot interpolates, and the room cache may still hold the entry.
+		if runtime_controller != null and runtime_controller.has_method("update_player_location"):
+			runtime_controller.update_player_location(completed_simulation.player["pos"])
 		completed_simulation.mark_reward_committed()
 	return result
 

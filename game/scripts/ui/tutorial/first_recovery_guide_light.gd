@@ -1,5 +1,6 @@
 extends Node2D
 
+const Hint := preload("res://scripts/core/input/semantic_action_hint.gd")
 const GOLD := Color("#ffce81")
 const JADE := Color("#9eeed0")
 const CORE := Color("#fff2cd")
@@ -31,22 +32,46 @@ func _draw() -> void:
 		var foot: Vector2 = path["foot"]
 		var tint: Color = path.get("color", JADE)
 		var direction := (anchor - foot).normalized()
-		var length := minf(113.0, maxf(0.0, foot.distance_to(anchor) - 22.0))
+		var reach := 121.0 if path.get("short",false) or not path.get("door",false) else 520.0
+		var length := minf(reach, maxf(0.0, foot.distance_to(anchor) - 40.0))
 		var normal := Vector2(-direction.y, direction.x)
 		var start := anchor - direction * length
-		# The tapered strip and moving dots stop at the landing, so they do not
-		# draw a line across furniture or on top of the player's silhouette.
-		if length > 12.0:
-			draw_colored_polygon(PackedVector2Array([
-				start, anchor + normal * 5.0, anchor - normal * 5.0,
-			]), Color(tint, 0.18))
-			for index in range(9):
-				var travel := fposmod(float(index) / 9.0 + phase * 0.72, 1.0)
-				var point := start.lerp(anchor, travel)
-				var offset := sin(float(index) * 2.4) * (3.0 + travel * 5.0)
-				_diamond(point + normal * offset, 3.2 + travel * 1.8, Color(tint, 0.53 + travel * 0.42))
+		if length > 18.0:
+			var n := 3 if reach > 200.0 else 1
+			for i in n:
+				var u := fposmod(phase * 1.26 / n + (float(i)+0.5)/n,1.0)
+				var p := start.lerp(anchor,u)
+				var power := minf(1.0, minf(u,1.0-u)*8.0+0.16)
+				var wake := p - direction * minf(56.0,length*u)
+				if wake.distance_squared_to(p)>1:
+					draw_colored_polygon(PackedVector2Array([wake,p+normal*5,p+direction*7,p-normal*5]),Color(tint,power*0.28))
+					draw_line(wake,p,Color(tint,0.75*power),1.8)
+				_diamond(p,10*power,Color(tint,0.28))
+				_diamond(p,5.3*power,CORE)
+				for j in 4:
+					var mote := p - direction * minf(length*u,9+j*12)
+					_diamond(mote+normal*sin(phase*6+j*4+i)*(4+j*2), (3.2-0.5*j)*power,Color(tint,power))
+			for j in 2:
+				var tip := anchor-direction*(5.0+j*17.0+4.0*cos(phase*TAU))
+				var base := tip-direction*9
+				var shape := PackedVector2Array([base+normal*10,tip,base-normal*10])
+				draw_polyline(shape,Color("#102027b8"),7.0)
+				draw_polyline(shape,tint if j else CORE,4.0)
 		var caption := String(path.get("caption", ""))
 		if bool(path.get("door", false)):
+			var key: StringName = {Vector2i.UP:&"move_up", Vector2i.LEFT:&"move_left", Vector2i.RIGHT:&"move_right", Vector2i.DOWN:&"move_down"}.get(path.get("direction"),&"")
+			if key != &"":
+				var binding := Hint.current_compact_display_label(key)
+				var across := anchor - foot
+				var vertical: bool = key in [&"move_up", &"move_down"]
+				var align_key: StringName = &""
+				if vertical and absf(across.x) > 60.0:
+					align_key = &"move_right" if across.x > 0 else &"move_left"
+				elif not vertical and absf(across.y) > 54.0:
+					align_key = &"move_down" if across.y > 0 else &"move_up"
+				if align_key != &"":
+					binding = Hint.current_compact_display_label(align_key) + " 再 " + binding
+				caption = binding + "  " + caption
 			_caption(anchor, caption, tint, 43.0 if bool(path.get("below", false)) else -54.0)
 			continue
 		var peak := anchor - Vector2(0.0, float(path.get("height", 25.0)))
