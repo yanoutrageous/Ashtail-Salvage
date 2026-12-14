@@ -94,7 +94,7 @@ func _ready() -> void:
 		button.pressed.connect(func() -> void: confirmed.emit())
 	var cancel := Button.new()
 	cancel.name = "CancelButton"
-	cancel.text = "取消 · Esc"
+	cancel.text = "取消" if SemanticActionHintScript.touch_active() else "取消 · Esc"
 	cancel.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	cancel.text_overrun_behavior = TextServer.OVERRUN_NO_TRIMMING
 	Art10UISkinKitScript.apply_button(cancel, &"secondary")
@@ -132,7 +132,47 @@ func nudge_confirmation() -> void:
 	_confirm_nudge.tween_property(button, "self_modulate", Color.WHITE, 0.24)
 
 
+# Resolve the lesson at display time. A run resumed on another device
+# still holds the original wording and descriptors in its save.
+func _touch_message(original: String) -> String:
+	var lesson := StringName(popup.get("id", &""))
+	if bool(popup.get("compact", false)):
+		match lesson:
+			&"spawn_intro":
+				if original.contains("教学天赋点"):
+					return original + "\n拖动左下摇杆移动，推满冲刺。"
+				return "带一件物资到撤离信标。黄旗标记危险房间。\n拖动左下摇杆移动，推满冲刺。"
+			&"number_rule": return "数字是周围八格的雷房数，斜角也算。\n黄旗在左下，右门和下门都能走。"
+			&"drill_walk": return "左下摇杆向右推，\n跟着光点穿过门。"
+			&"drill_route": return "右门开箱，下门战斗。\n选一路，拿一件物资。"
+			&"chest_rule": return "雷数为零，周围安全。\n靠近红箱点「开箱」。"
+			&"monster_rule": return "绕过石台，避开亮区。\n点攻击自动选近敌，\n拖动攻击键瞄准。"
+			&"drill_pickup": return "靠近发光的物资，\n点「拾取」装包。"
+			&"drill_loot_exit": return "靠近掉落物点「拾取」，\n再走右门去撤离点。"
+			&"drill_recover_loot": return "上门回物资房，\n左门回战斗房。\n拿一件物资再来。"
+			&"exit_goal": return "靠近信标点「撤离」，\n核对清单后确认。"
+		return original
+	match lesson:
+		&"spawn_intro":
+			if original.contains("教学天赋点"):
+				return original
+			return "拖动左下摇杆移动，推满冲刺。\n看地图避开雷房，拾取物资后从信标撤离。\n\n调度台 A-7：公司建议你带回物资。更建议你带回自己。"
+		&"number_rule": return "数字表示周围八格的雷房数，斜角也算。怪物和物资不计入。"
+		&"mine_rule": return "踩雷扣血，封锁压力升高。同一雷房只触发一次。"
+		&"event_rule": return "靠近旅商点「交互」，可治疗、买情报或卖物资。练习黑币带不出教学。"
+		&"dice_rule": return "点「交互」下注，每次 20 黑币，输了全扣。也可直接离开。"
+		&"altar_rule": return "点「交互」献祭，用生命换黑币和物资。每次消耗递增，可以随时离开。"
+		&"trap_rule": return "靠近后点「交互」查看战力要求。战力不足可离开，强拆扣血并升压。"
+		&"monster_rule": return "点攻击自动选近敌，拖动可瞄准。击败敌人能拿奖励，也会升压。"
+		&"chest_rule": return "靠近物资箱点「开箱」，再点「拾取」。成功撤离后才能结算。"
+		&"map_rule": return "点地图，再点未知格插旗或收旗。点可回传的安全格返回。"
+		&"route_rule", &"mine_review": return "先看雷数。路线太险时，点地图选可回传的安全格返回。"
+		&"exit_goal": return "靠近信标，点「撤离」核对清单，再确认撤离。\n\n教程只记录完成状态，不结算收益或回收物。撤离协议数字越低，继续深入的风险越大。"
+	return original
+
+
 func _refresh(reset_scroll: bool = false) -> void:
+	var touch := SemanticActionHintScript.touch_active()
 	var blocking := bool(popup.get("blocking", false))
 	visible = not popup.is_empty() and (blocking or not _presentation_occluded)
 	if not visible or not is_inside_tree():
@@ -168,6 +208,8 @@ func _refresh(reset_scroll: bool = false) -> void:
 				segment.color = Color("#ffca76") if blocking and i == step - 1 else Color("#82dbba")
 			_set_rect(segment, Rect2(20 + i * (unit_width + 4.0), 13, unit_width, 3))
 		var content_inset := 20.0 + 4.0 * ((ui_scale_factor - 1.0) / 0.5)
+		if touch and not blocking:
+			content_inset = 20.0
 		_set_rect(
 			content,
 			Rect2(
@@ -200,11 +242,14 @@ func _refresh(reset_scroll: bool = false) -> void:
 			message.add_theme_font_override("bold_font", body_font as Font)
 		message.add_theme_font_override("italics_font", body_font as Font)
 		var body_size := maxi(17, Art10UISkinKitScript.scaled_font_size(Art10UISkinKitScript.font_size(&"body"), ui_scale_factor))
+		if touch:
+			body_size = 24 if blocking else 21
 		message.add_theme_font_size_override("normal_font_size", body_size)
 		message.add_theme_font_size_override("bold_font_size", body_size)
 		message.add_theme_font_size_override("italics_font_size", body_size)
 		message.add_theme_constant_override("line_separation", maxi(2, int(round(3.0 * ui_scale_factor))))
-		message.text = String(popup.get("message", ""))
+		var original := String(popup.get("message", ""))
+		message.text = _touch_message(original) if touch else original
 		message.scroll_active = true
 		message.scroll_following = false
 		if reset_scroll:
@@ -239,6 +284,10 @@ func _refresh(reset_scroll: bool = false) -> void:
 		else:
 			button.text = "点击关闭"
 			button.tooltip_text = "关闭当前教程提示"
+		if touch:
+			button.text = str(popup.get("confirm_text", "继续")) if blocking else "关闭"
+			button.tooltip_text = ""
+			button.add_theme_font_size_override("font_size", 26)
 		if blocking and reset_scroll:
 			call_deferred("_grab_confirm_focus_if_valid", _last_popup_id)
 	_layout_content()
@@ -256,6 +305,9 @@ func _layout_content() -> void:
 	var button := get_node_or_null("Panel/Content/ConfirmButton") as Button
 	if content != null:
 		var gap := 8.0 + 4.0 * ((ui_scale_factor - 1.0) / 0.5)
+		var touch_card := SemanticActionHintScript.touch_active() and not bool(popup.get("blocking", false))
+		if touch_card:
+			gap = 8.0
 		# Measure using the new width: Label's old wrapped minimum can otherwise
 		# survive a resize until the next frame and overlap the message.
 		var title_height := 30.0
@@ -264,6 +316,8 @@ func _layout_content() -> void:
 			var font := title.get_theme_font(&"font")
 			var base_size := 24 if bool(popup.get("compact", false)) else 30
 			var title_size := mini(38, Art10UISkinKitScript.scaled_font_size(base_size, ui_scale_factor))
+			if touch_card:
+				title_size = mini(title_size, 28)
 			while title_size > 23 and font.get_string_size(title.text, HORIZONTAL_ALIGNMENT_LEFT, -1, title_size).x > content.size.x - 2.0:
 				title_size -= 1
 			title.add_theme_font_size_override(&"font_size", title_size)
@@ -340,7 +394,7 @@ func _layout_content() -> void:
 
 func _wrapped_button_height(button: Button, width: float) -> float:
 	button.size.x = width
-	return maxf(40.0 * minf(ui_scale_factor, 1.25), button.get_minimum_size().y)
+	return maxf(76.0 if SemanticActionHintScript.touch_active() else 40.0 * minf(ui_scale_factor, 1.25), button.get_minimum_size().y)
 
 
 func _single_line_button_width(button: Button) -> float:
@@ -379,6 +433,30 @@ func _tutorial_geometry(profile: Dictionary) -> Dictionary:
 	var bottom_limit := minf(weapon_top - 8.0, layout.viewport_size.y - 12.0)
 	panel_rect.size.y = minf(height, maxf(80.0, bottom_limit - top_limit))
 	panel_rect.position.y = clampf(panel_rect.position.y, top_limit, maxf(top_limit, bottom_limit - panel_rect.size.y))
+	if SemanticActionHintScript.touch_active():
+		var safe := get_viewport_rect()
+		var run := find_parent("RunScene")
+		if run != null and "run_surface" in run:
+			var surface: Node = run.get("run_surface")
+			if surface != null and "touch_safe_area" in surface:
+				var area: Rect2 = surface.get("touch_safe_area")
+				if area.has_area():
+					safe = area
+		safe = get_global_transform_with_canvas().affine_inverse() * safe
+		var compact := bool(popup.get("compact", false))
+		if bool(popup.get("blocking", false)):
+			# Leave space for the animated scan diagram above the action.
+			var card := Vector2(566, 278) if compact else Vector2(566, 392)
+			card = card.min(safe.size - Vector2(20, 20))
+			var lift := minf(64.0, (safe.size.y - card.y) / 2.0 - 8.0) if compact else 0.0
+			panel_rect = Rect2((safe.get_center() - card * 0.5 + Vector2(0, lift)).round(), card)
+			bottom_limit = safe.end.y - 8.0
+			layout.protocol_rect = Rect2(safe.position, Vector2.ZERO)
+		else:
+			# The touch HUD reserves this slot below health, above the stick.
+			panel_rect = Rect2(safe.position + Vector2(8, 148), Vector2(272, 178 if compact else 302))
+			layout.protocol_rect = Rect2(safe.position + Vector2(8, 8), Vector2(272, 132))
+			bottom_limit = panel_rect.end.y + 6.0
 	return {
 		"panel_rect": panel_rect,
 		"bottom_limit": bottom_limit,

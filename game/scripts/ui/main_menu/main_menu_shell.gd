@@ -580,7 +580,7 @@ func _build_notice_board() -> void:
 
 func _build_menu_signpost() -> void:
 	var action_root := _root(&"PrimaryActionRoot")
-	_band(action_root, "StationOptions", Rect2(1002, 19, 236, 58))
+	_band(action_root, "StationOptions", Rect2(911, 10, 272, 68))
 	_band(action_root, "DeparturePlaque", Rect2(932, 553, 306, 40))
 	for i in current_model.entries.size():
 		_build_entry(action_root, current_model.entries[i], i)
@@ -801,7 +801,7 @@ func _build_entry(parent: Control, entry: Dictionary, index: int) -> void:
 	button.tooltip_text = String(entry.get("description", ""))
 	button.focus_mode = Control.FOCUS_ALL
 	button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-	var rect: Rect2 = [Rect2(925, 600, 320, 80), Rect2(950, 196, 296, 108), Rect2(1025, 291, 201, 85), Rect2(1117, 24, 113, 48), Rect2(1010, 24, 96, 48)][index]
+	var rect: Rect2 = [Rect2(925, 600, 320, 80), Rect2(950, 196, 296, 108), Rect2(1025, 291, 201, 85), Rect2(1045, 13, 131, 62), Rect2(918, 13, 118, 62)][index]
 	if entry_id == &"briefing": button.text = "出发整备"
 	if entry_id == &"long_term": button.text = "回收员成长"
 	if entry_id == &"exit_game": button.text = "退出"

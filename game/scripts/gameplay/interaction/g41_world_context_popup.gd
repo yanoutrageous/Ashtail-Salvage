@@ -520,8 +520,9 @@ func _build_item_rows(items: Array[Dictionary], backpack_remaining: int) -> void
 		var key_target := key_available and action_allowed
 		if key_target:
 			key_available = false
-			action.text = SemanticActionHintScript.current_display_label(&"open_ground_loot") + " " + action.text
-		action.custom_minimum_size = Vector2(76, ROW_HEIGHT)
+			if not SemanticActionHintScript.touch_active():
+				action.text = SemanticActionHintScript.current_display_label(&"open_ground_loot") + " " + action.text
+		action.custom_minimum_size = Vector2(94, 58) if SemanticActionHintScript.touch_active() else Vector2(76, ROW_HEIGHT)
 		action.tooltip_text = _pickup_blocked_text(item) if not action_allowed else ("背包空间不足，选择一件背包物品进行替换。" if blocked else "拾取当前物品。")
 		action.disabled = not action_allowed
 		_style_button(action, &"warning" if blocked else &"primary", 14)

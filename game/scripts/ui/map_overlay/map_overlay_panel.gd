@@ -823,6 +823,10 @@ func _refresh_footer_text() -> void:
 		action = "%s%s %s" % ["" if gamepad else "左键 / ", confirm_hint, verb]
 	var back := "%s / %s %s关闭" % [map_hint, cancel_hint, "" if gamepad else "或点击外部"]
 	footer.text = "    ".join([move, action, back])
+	if OS.has_feature("mobile") or OS.get_cmdline_user_args().has("--touch-ui"):
+		footer.text = "点外侧返回背包" if _inventory_preview else "点暗格插旗，再点拔旗    点外侧关闭"
+		if not _inventory_preview and selected_marker.get("action_id") == &"fast_return":
+			footer.text = "点目标房间回传    点外侧关闭"
 
 
 func _focus_marker_position(pos: Vector2i) -> void:

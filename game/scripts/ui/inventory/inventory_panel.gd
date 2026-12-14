@@ -50,6 +50,8 @@ var opening_item_choice: OptionButton
 var _opening_pending := false
 
 
+var _phone_view := OS.has_feature("mobile") or OS.get_cmdline_user_args().has("--touch-ui")
+
 func _ready() -> void:
 	_ui_scale_factor = Art10UISkinKitScript.runtime_ui_scale_factor()
 	build()
@@ -114,7 +116,7 @@ func build() -> void:
 	close_button.name = "InventoryCloseButton"
 	close_button.focus_mode = Control.FOCUS_ALL
 	close_button.text = "关闭"
-	close_button.custom_minimum_size = Vector2(112, 34)
+	close_button.custom_minimum_size = Vector2(142, 56) if _phone_view else Vector2(112, 34)
 	_apply_art21r2_modal_button(close_button, &"art21r2.modal.button.secondary", &"secondary", 15)
 	Desk.button_face(close_button, false)
 	RunVectorSkin.set_icon(close_button, RunVectorSkin.CLOSE)
@@ -305,6 +307,7 @@ func apply_opening_state(state: Dictionary, items: Array, pending: bool = false)
 	title.text += " · 已拆解 %d / 3" % int(effect.get("uses", 0))
 	opening_item_choice = OptionButton.new()
 	opening_item_choice.name = "OpeningDismantleItem"
+	if _phone_view: opening_item_choice.custom_minimum_size.y = 48
 	opening_item_choice.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	opening_item_choice.fit_to_longest_item = false
 	_set_scaled_font(opening_item_choice, 14)
@@ -396,7 +399,7 @@ func _opening_button(parent: Control, node_name: String, text_value: String, com
 	_set_scaled_font(button, 14)
 	Desk.button_face(button, false, command == &"use_opening_tool")
 	button.add_theme_color_override("font_disabled_color", Color("#99978d"))
-	button.custom_minimum_size.y = 36
+	button.custom_minimum_size.y = 50 if _phone_view else 36
 	parent.add_child(button)
 	button.pressed.connect(func() -> void:
 		if button.disabled or _opening_pending:
@@ -517,6 +520,8 @@ func _refresh_input_hint(has_items: bool) -> void:
 		var action := "按 %s 拾取" % pickup if not pickup.is_empty() else "选择「拾取」"
 		tooltip_label.text = "关上背包，走近物品后%s。\n\n已穿戴装备与消耗品共用负重。\n战利品单独计重。" % action
 		return
+	if _phone_view:
+		return
 	var accept := Hints.current_binding_label(&"ui_accept")
 	_input_hint.text = "↑↓ 选物　←→ 操作　%s 确认" % accept
 	var width := summary_label.get_theme_font("font").get_string_size(summary_label.text, HORIZONTAL_ALIGNMENT_LEFT, -1, summary_label.get_theme_font_size("font_size")).x
@@ -596,7 +601,7 @@ func apply_layout_profile(profile: Dictionary) -> void:
 	offset_top = rect.position.y
 	offset_right = rect.position.x + rect.size.x
 	offset_bottom = rect.position.y + rect.size.y
-	item_button_minimum_size = Vector2(124, 54 if is_low else (68 if is_high else 60))
+	item_button_minimum_size = Vector2(142,76) if _phone_view else Vector2(124, 54 if is_low else (68 if is_high else 60))
 	item_scroll.custom_minimum_size = Vector2(0, 96)
 	detail_scroll.custom_minimum_size = Vector2(0, 56)
 	_refresh_preview_size()
@@ -614,6 +619,8 @@ func _main_game_modal_rect(profile: Dictionary, y_shift: float = 0.0) -> Rect2:
 	var viewport_size := UILayerContractScript.viewport_size_from_profile(profile)
 	var room := clampf(viewport_size.y / 720.0, 1.0, 1.25)
 	var desired := Vector2(944 * minf(1.2, _ui_scale_factor), 552 * minf(1.14, _ui_scale_factor)) * room
+	if _phone_view:
+		desired = desired.max(Vector2(1120,624))
 	var extent := desired.min(viewport_size - Vector2(36, 36)).round()
 	return Rect2(((viewport_size - extent) * 0.5 + Vector2(0, y_shift)).floor(), extent)
 
@@ -664,7 +671,7 @@ func _add_item_row(item: Dictionary, carried: bool, block_reason: String) -> voi
 	)
 	item_button.add_theme_constant_override("h_separation", 7)
 	item_button.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	item_button.add_theme_constant_override("icon_max_width", roundi(32 * minf(_ui_scale_factor, 1.25)))
+	item_button.add_theme_constant_override("icon_max_width", 44 if _phone_view else roundi(32 * minf(_ui_scale_factor, 1.25)))
 	item_button.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	_apply_rarity_row_style(item_button, item)
 	_register_item_focus_target(item_button, instance_id, instance_ids, stack_key, &"info")
@@ -688,7 +695,7 @@ func _add_item_row(item: Dictionary, carried: bool, block_reason: String) -> voi
 	drop_button.tooltip_text = block_reason if drop_button.disabled else "放下一件，留在当前房间，可重新拾取。"
 	for button: Button in [use_button, drop_button]:
 		var use := button == use_button
-		button.custom_minimum_size = Vector2(76 if size.x < 1000 else roundf(72 * minf(_ui_scale_factor, 1.25)), item_button_minimum_size.y)
+		button.custom_minimum_size = Vector2(92, 76) if _phone_view else Vector2(76 if size.x < 1000 else roundf(72 * minf(_ui_scale_factor, 1.25)), item_button_minimum_size.y)
 		_apply_art21r2_modal_button(button, &"art21r2.modal.button.primary" if use else &"art21r2.modal.button.danger", &"primary" if use else &"danger", 14)
 		if use:
 			Desk.button_face(button, false, true)
@@ -940,7 +947,7 @@ func _apply_art21r2_modal_button(button: Button, visual_key: StringName, tone: S
 	Art10UISkinKitScript.apply_button(
 		button,
 		tone,
-		Art10UISkinKitScript.scaled_font_size(font_size_value, _ui_scale_factor),
+		_inventory_font(font_size_value),
 		&"button",
 		font_role
 	)
@@ -959,11 +966,18 @@ func _apply_art21r2_modal_button(button: Button, visual_key: StringName, tone: S
 	button.add_theme_color_override("font_disabled_color", Color(0.48, 0.54, 0.51, 1.0))
 
 
+func _inventory_font(base_size: int) -> int:
+	var px := Art10UISkinKitScript.scaled_font_size(base_size, _ui_scale_factor)
+	if _phone_view:
+		return maxi(px, 24 if base_size >= 17 else (21 if base_size >= 15 else 19))
+	return px
+
+
 func _set_scaled_font(control: Control, base_size: int) -> void:
 	control.set_meta("ui_scale_base_font_size", base_size)
 	control.add_theme_font_size_override(
 		"font_size",
-		Art10UISkinKitScript.scaled_font_size(base_size, _ui_scale_factor)
+		_inventory_font(base_size)
 	)
 
 
@@ -988,7 +1002,7 @@ func _refresh_ui_scale_metrics(node: Node = self) -> void:
 			_set_scaled_font(title_label, 20)
 		if close_button != null:
 			_set_scaled_font(close_button, 15)
-			_set_scaled_minimum(close_button, Vector2(112, 34))
+			_set_scaled_minimum(close_button, Vector2(142, 56) if _phone_view else Vector2(112, 34))
 		if summary_label != null:
 			_set_scaled_font(summary_label, 15)
 		if tooltip_label != null:

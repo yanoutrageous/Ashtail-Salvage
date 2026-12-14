@@ -1116,7 +1116,10 @@ func _update_visual_depths(player_local_pos: Vector2) -> void:
 		attack_fx.z_index = PresentationDescriptor.ground_depth(player_local_pos.y) + 1
 	if not enemy_views.is_empty():
 		var foot := to_global(ActorViewScript.local_to_world(player_local_pos))
-		var reserved: Array[Rect2] = [Rect2(foot - Vector2(23, 52), Vector2(46, 60))]
+		var body := Rect2(foot - Vector2(23, 52), Vector2(46, 60))
+		if combat_art != null and combat_art.has_method("player_bar_keepout"):
+			body = combat_art.player_bar_keepout(foot, player, body)
+		var reserved: Array[Rect2] = [body]
 		for view: Node2D in enemy_views.values():
 			_apply_actor_depth(view, _actor_local_position(view))
 			reserved.append(view.status_keepout())

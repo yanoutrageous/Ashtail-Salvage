@@ -164,6 +164,12 @@ var command_feedback_time_remaining := 0.0
 var waiting_for_pickup_range := false
 var bag_shortcut: Button
 var built := false
+var _touch_hud := OS.has_feature("mobile") or OS.get_cmdline_user_args().has("--touch-ui")
+var touch_safe_area := Rect2(0, 0, 1280, 720)
+var _touch_weapon_card: PanelContainer
+var _touch_weapon_icon: TextureRect
+var _touch_weapon_name: Label
+var _touch_weapon_info: Label
 var current_layout_profile: Dictionary = {}
 var ui_scale_factor := 1.0
 var current_has_tutorial_popup := false
@@ -315,6 +321,11 @@ func build() -> void:
 	docket_panel.add_to_group(&"run_popup_exclusion")
 	docket_panel.add_theme_stylebox_override("panel", RunVectorSkin.frame(RunVectorSkin.PANEL, Vector4(12, 7, 10, 7)))
 	add_child(docket_panel)
+	# Autowrapped labels can report one line per glyph while their parent
+	# HBox still has zero width. Refit once the real column width settles.
+	if _touch_hud:
+		docket_panel.minimum_size_changed.connect(_fit_touch_docket, CONNECT_DEFERRED)
+		docket_panel.visibility_changed.connect(_fit_touch_docket, CONNECT_DEFERRED)
 	var docket_row := HBoxContainer.new()
 	docket_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	docket_row.add_theme_constant_override("separation", 10)
@@ -417,6 +428,7 @@ func build() -> void:
 	action_hint_label.visible = false
 
 	action_bar = HBoxContainer.new()
+	action_bar.visible = not _touch_hud
 	action_bar.name = "RunBottomActionButtons"
 	action_bar.add_theme_constant_override("separation", 5)
 	action_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -452,6 +464,11 @@ func build() -> void:
 	room_description_scroll = _wrap_text_scroll(room_body_label, "RunRoomBodyScroll")
 	command_feedback_scroll = _wrap_text_scroll(command_feedback_label, "RunCommandFeedbackScroll")
 	command_feedback_scroll.visible = false
+	if _touch_hud:
+		weapon_panel.hide()
+		_build_touch_weapon_card()
+		for hud_block: Control in [status_card_art, left_rail_art, command_feedback_scroll]:
+			hud_block.add_to_group(&"run_popup_exclusion")
 	_update_protocol_presentation(5, 0)
 
 
@@ -477,7 +494,7 @@ func apply_surface_model(model: Dictionary) -> void:
 	var pack := "战利品容量 %s / %s" % [model.get("backpack_used", 0), model.get("backpack_capacity", 100)]
 	_load_meter(scanner_detail_label, "共享负重", model.get("equipment_used", 0), model.get("equipment_capacity", 100))
 	_load_meter(backpack_capacity_label, "战利品", model.get("backpack_used", 0), model.get("backpack_capacity", 100))
-	minimap_panel.tooltip_text = "打开 %d×%d 扫描图 · %s" % [map_dimensions.x, map_dimensions.y, SemanticActionHintScript.current_binding_label(&"open_map")]
+	minimap_panel.tooltip_text = "" if _touch_hud else "打开 %d×%d 扫描图 · %s" % [map_dimensions.x, map_dimensions.y, SemanticActionHintScript.current_binding_label(&"open_map")]
 	var room_name := str(model.get("room_title", ""))
 	var commission := str(model.get("commission_text", "")).strip_edges()
 	var ready_to_deliver := bool(model.get("commission_ready", false))
@@ -485,7 +502,11 @@ func apply_surface_model(model: Dictionary) -> void:
 	var special_room := room_name.contains("封门") or StringName(model.get("room_type", &"Normal")) not in [&"Normal", &"Spawn", &"Unknown"]
 	room_action.text = str(model.get("room_action", ""))
 	room_action.visible = not room_action.text.is_empty()
-	docket_panel.visible = not first_recovery_drill and (special_room or not commission.is_empty() or room_action.visible)
+	current_has_tutorial_popup = bool(model.get("has_tutorial_popup", false))
+	var guide_uses_docket := first_recovery_drill or (_touch_hud and current_has_tutorial_popup)
+	docket_panel.visible = not guide_uses_docket and (special_room or not commission.is_empty() or room_action.visible)
+	if _touch_hud and guide_uses_docket:
+		gray_aside.hide()
 	if commission.is_empty():
 		room_title_label.text = room_name
 		docket_progress.text = goal if not room_action.visible else ""
@@ -515,7 +536,6 @@ func apply_surface_model(model: Dictionary) -> void:
 		if not text.is_empty() and not description_lines.has(text):
 			description_lines.append(text)
 	room_body_label.text = "\n\n".join(description_lines)
-	current_has_tutorial_popup = bool(model.get("has_tutorial_popup", false))
 	objective_label.text = ""
 	objective_label.visible = false
 	room_background_layer.visible = false
@@ -598,7 +618,8 @@ func apply_aside(key: StringName, age: float, duration: float) -> void:
 	var top := space.end.y + 7.0
 	if docket_panel.visible:
 		top = maxf(top, docket_panel.get_rect().end.y + 7.0)
-	gray_aside.say(key, age, duration, Rect2(space.position.x, top, space.size.x, weapon_panel.position.y-top-8.), ui_scale_factor)
+	var bottom := touch_safe_area.end.y - 295.0 if _touch_hud else weapon_panel.position.y
+	gray_aside.say(key, age, duration, Rect2(space.position.x, top, space.size.x, bottom-top-8.), ui_scale_factor)
 
 
 func apply_portrait(index: int) -> void:
@@ -607,9 +628,67 @@ func apply_portrait(index: int) -> void:
 		player_health_hud.queue_redraw()
 
 
+# Rectangles use the same logical canvas space as the room and its touch controls.
+func set_touch_safe_area(safe: Rect2) -> void:
+	if not _touch_hud or not safe.has_area() or touch_safe_area.is_equal_approx(safe):
+		return
+	touch_safe_area = safe
+	_last_layout_input.clear()
+	if built and not current_layout_profile.is_empty():
+		apply_layout_profile(current_layout_profile)
+
+
+func _build_touch_weapon_card() -> void:
+	_touch_weapon_card = PanelContainer.new()
+	_touch_weapon_card.name = "TouchWeaponStatus"
+	_touch_weapon_card.hide()
+	_touch_weapon_card.add_theme_stylebox_override("panel", RunVectorSkin.frame(RunVectorSkin.PANEL, Vector4(12, 6, 12, 6)))
+	_touch_weapon_card.add_to_group(&"run_popup_exclusion")
+	run_action_overlay_root.add_child(_touch_weapon_card)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 10)
+	_touch_weapon_card.add_child(row)
+	_touch_weapon_icon = TextureRect.new()
+	_touch_weapon_icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_touch_weapon_icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	_touch_weapon_icon.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+	_touch_weapon_icon.custom_minimum_size = Vector2(50, 38)
+	row.add_child(_touch_weapon_icon)
+	var lines := VBoxContainer.new()
+	lines.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	lines.alignment = BoxContainer.ALIGNMENT_CENTER
+	lines.add_theme_constant_override("separation", -5)
+	row.add_child(lines)
+	_touch_weapon_name = Label.new()
+	_touch_weapon_info = Label.new()
+	for label: Label in [_touch_weapon_name, _touch_weapon_info]:
+		Art10UISkinKitScript.apply_label(label, 18 if label == _touch_weapon_name else 16, Color.WHITE)
+		label.autowrap_mode = TextServer.AUTOWRAP_OFF
+		label.clip_text = true
+		label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		lines.add_child(label)
+	for block: Control in [_touch_weapon_card, row, _touch_weapon_icon, lines, _touch_weapon_name, _touch_weapon_info]:
+		block.mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+
+func _refresh_touch_weapon_card(loading: bool) -> void:
+	# Reuse the live panel projection so item-specific art, names and ammo match.
+	_touch_weapon_card.show()
+	_touch_weapon_name.text = weapon_panel.weapon_name.text
+	_touch_weapon_name.add_theme_color_override("font_color", weapon_panel.weapon_name.get_theme_color("font_color"))
+	_touch_weapon_icon.texture = weapon_panel.weapon_icon.texture
+	_touch_weapon_info.visible = weapon_panel.ammunition.get_parent().visible
+	if _touch_weapon_info.visible:
+		_touch_weapon_info.text = weapon_panel.reload_button.text if loading else weapon_panel.ammunition.text
+		_touch_weapon_info.add_theme_color_override("font_color", weapon_panel.ammunition.get_theme_color("font_color"))
+
+
 func apply_field_weapon_snapshot(snapshot: Dictionary) -> void:
 	if is_node_ready() and weapon_panel != null:
+		var previous := weapon_panel.last_projection
 		weapon_panel.apply_runtime_snapshot(snapshot)
+		if _touch_hud and not is_same(previous, weapon_panel.last_projection):
+			_refresh_touch_weapon_card(float(snapshot.field_weapons.get("reload", 0)) > 0.0)
 		var attack := action_buttons.get(&"combat") as Button
 		if attack and attack.icon != weapon_panel.weapon_icon.texture:
 			_apply_key_prompt_icon(attack, &"combat")
@@ -765,11 +844,17 @@ func apply_layout_profile(profile: Dictionary) -> void:
 	ui_scale_factor = scale_factor
 	var geometry := RunSurfaceModelScript.layout_geometry(current_layout_profile)
 	var protocol: Rect2 = geometry.protocol_rect
+	if _touch_hud:
+		protocol = Rect2(touch_safe_area.position + Vector2(8, 8), Vector2(272, 133))
+		_set_rect(_touch_weapon_card, Rect2(touch_safe_area.get_center().x - 140, touch_safe_area.end.y - 68, 280, 58))
 	var rail: Rect2 = geometry.scanner_rail_rect
 	var description: Rect2 = geometry.description_rect
 	var action: Rect2 = geometry.action_rect
 	var risk: Rect2 = geometry.mine_risk_rect
 	_apply_ue_readability_tokens(current_layout_profile)
+	if _touch_hud:
+		for label: Label in [room_title_label, docket_progress, room_action, right_title_label, right_body_label]:
+			label.add_theme_font_size_override("font_size", 18 if label == room_title_label else 16)
 	for label in [backpack_capacity_label, room_title_label, room_body_label, scanner_title_label, right_title_label, scanner_summary_label, command_feedback_label]:
 		label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		label.max_lines_visible = -1
@@ -850,6 +935,9 @@ func apply_layout_profile(profile: Dictionary) -> void:
 	_set_rect(action_hint_label, Rect2())
 	action_hint_label.visible = false
 	encounter_option_base_rect = Rect2(action.position.x + action.size.x * 0.35, risk.position.y - 85.0, action.size.x * 0.65, 72.0)
+	if _touch_hud:
+		var options_width := clampf(touch_safe_area.size.x - 680, 280, 550)
+		encounter_option_base_rect = Rect2(touch_safe_area.get_center().x - options_width * 0.5, touch_safe_area.end.y - 152, options_width, 72)
 	_fit_encounter_option_geometry()
 	for slot in [feedback_slot, overlay_slot, modal_slot]:
 		_set_rect(slot, Rect2(Vector2.ZERO, viewport))
@@ -920,6 +1008,13 @@ func _load_meter(counter: Label, caption: String, used: int, capacity: int) -> v
 func _layout_scan_readout() -> void:
 	if minimap_panel == null or current_layout_profile.is_empty():
 		return
+	if _touch_hud:
+		var touch_rail := Rect2(touch_safe_area.end.x - 280, touch_safe_area.position.y + 8, 192, 228)
+		for block: Control in [scanner_title_label, resource_backdrop, scanner_legend_label, scanner_detail_label, scanner_text_mask, backpack_capacity_label]:
+			block.hide()
+		_set_rect(minimap_panel, Rect2(touch_rail.position + Vector2(10, 9), Vector2(172, 172)))
+		_set_scan_frame(touch_rail, Rect2(touch_rail.position + Vector2(8, 185), Vector2(176, 34)), 20.0)
+		return
 	var geometry := RunSurfaceModelScript.layout_geometry(current_layout_profile)
 	var radar_frame: Rect2 = geometry.scanner_rail_rect
 	var inner := radar_frame.grow(-18.0)
@@ -957,6 +1052,10 @@ func _layout_scan_readout() -> void:
 		else:
 			_set_rect(label, Rect2(inner.position.x, cursor, inner.size.x, line))
 			cursor += line
+	_set_scan_frame(radar_frame, risk_strip, icon_size)
+
+
+func _set_scan_frame(radar_frame: Rect2, risk_strip: Rect2, icon_size: float) -> void:
 	_set_rect(left_rail_art, radar_frame)
 	_set_rect(mine_risk_tag_art, risk_strip)
 	_set_rect(mine_risk_icon, Rect2(risk_strip.position + Vector2(13, (risk_strip.size.y - icon_size) * 0.5), Vector2.ONE * icon_size))
@@ -974,6 +1073,9 @@ func _layout_command_feedback(action: Rect2) -> void:
 	var content_width := font.get_string_size(command_feedback_label.text, HORIZONTAL_ALIGNMENT_LEFT, -1, size_px).x
 	var center_x := (action.end.x + 12.0) * 0.5
 	var width := minf(2.0 * (center_x - action.position.x), maxf(144.0, ceilf(content_width + 54.0)))
+	if _touch_hud:
+		center_x = touch_safe_area.get_center().x
+		width = minf(clampf(touch_safe_area.size.x - 584.0, 140.0, 450.0), maxf(144.0, ceilf(content_width + 54.0)))
 	var lines := font.get_multiline_string_size(command_feedback_label.text, HORIZONTAL_ALIGNMENT_CENTER, maxf(1.0, width - 40.0), size_px)
 	var height := clampf(ceilf(lines.y) + 26.0, 48.0, 100.0)
 	command_feedback_label.custom_minimum_size = Vector2.ZERO
@@ -982,7 +1084,8 @@ func _layout_command_feedback(action: Rect2) -> void:
 	var fits := content_width <= width - 36.0 and not command_feedback_label.text.contains("\n")
 	command_feedback_label.autowrap_mode = TextServer.AUTOWRAP_OFF if fits else TextServer.AUTOWRAP_WORD_SMART
 	command_feedback_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED if fits else ScrollContainer.SCROLL_MODE_AUTO
-	_set_rect(command_feedback_scroll, Rect2(roundf(center_x - width * 0.5), action.position.y - height - 5, width, height))
+	var top := touch_safe_area.position.y + 12 if _touch_hud else action.position.y - height - 5
+	_set_rect(command_feedback_scroll, Rect2(roundf(center_x - width * 0.5), top, width, height))
 
 
 func clear_command_feedback() -> void:
@@ -1105,6 +1208,14 @@ func _refresh_backpack_strip(items_variant: Variant) -> void:
 		backpack_strip.add_child(slot)
 	if not first_item.is_empty():
 		_show_backpack_item_detail(first_item)
+
+
+func _fit_touch_docket() -> void:
+	if not is_instance_valid(docket_panel) or not docket_panel.is_visible_in_tree():
+		return
+	var needed := docket_panel.get_combined_minimum_size().y
+	if not is_equal_approx(docket_panel.size.y, needed):
+		docket_panel.size.y = needed
 
 
 func _reflow_backpack_content_layout() -> void:
@@ -1576,6 +1687,8 @@ func _action_button_text(action_id: StringName, fallback: String) -> String:
 
 
 func blocks_world_pointer(viewport_position: Vector2) -> bool:
+	if _touch_hud and left_rail_art != null and left_rail_art.is_visible_in_tree() and left_rail_art.get_global_rect().has_point(viewport_position):
+		return true
 	# These surfaces can overlap the room plate while remaining presentation
 	# overlays. Treat their visible pixels as UI so a click cannot attack an
 	# obscured target underneath.

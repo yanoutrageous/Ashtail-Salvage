@@ -36,6 +36,32 @@ var speaker: AudioStreamPlayer
 var voice_gain := 1.0
 
 
+const MusicSwitch := preload("res://scripts/presentation/music_switch.gd")
+var music_switch: MusicSwitch
+
+
+func mount_music_switch(host: Node) -> void:
+	if is_instance_valid(music_switch):
+		return
+	var controls := CanvasLayer.new()
+	controls.name = "MusicControls"
+	controls.layer = 95
+	controls.process_mode = Node.PROCESS_MODE_ALWAYS
+	host.add_child(controls)
+	music_switch = MusicSwitch.new()
+	music_switch.hide()
+	controls.add_child(music_switch)
+
+
+func set_switch_context(_in_match: bool, touch: bool, safe: Rect2, blocked: bool) -> void:
+	if is_instance_valid(music_switch):
+		music_switch.place(touch, safe, blocked)
+
+
+func music_switch_contains(pos: Vector2) -> bool:
+	return is_instance_valid(music_switch) and music_switch.is_visible_in_tree() and music_switch.get_global_rect().has_point(pos)
+
+
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	add_to_group(&"station_score")

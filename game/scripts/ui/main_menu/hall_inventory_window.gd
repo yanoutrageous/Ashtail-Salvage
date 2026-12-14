@@ -47,6 +47,8 @@ var stock_sort := 0
 var stock_body: Control
 const StockIcons := preload("res://scripts/presentation/art24/art24_item_visual_catalog.gd")
 
+var _phone_view := OS.has_feature("mobile") or OS.get_cmdline_user_args().has("--touch-ui")
+
 func _ready() -> void:
 	set_process(false)
 	borderless = true
@@ -242,12 +244,12 @@ func show_gear() -> void:
 		var caption: String = Arsenal.profile(id).name
 		var tag := preload("res://assets/ui/outfitter/brass_tag.webp") if chosen==id else preload("res://assets/ui/outfitter/bone_tag.webp")
 		var width := 115 if id!=&"axe" else 83
-		picture(page,tag,Rect2(153-width*0.5,tag_y,width,23),TextureRect.STRETCH_SCALE)
+		picture(page,tag,Rect2(153-width*0.5,tag_y-2,width,27) if _phone_view else Rect2(153-width*0.5,tag_y,width,23),TextureRect.STRETCH_SCALE)
 		var cell := studio_control(page,caption,Rect2(25,y-4,256,tag_y-y+27),_inspect_weapon.bind(id),true)
 		cell.name = String(id)
 		cell.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 		cell.tooltip_text = caption + ("  ·  已装备" if id==current else "")
-		cell.add_theme_font_size_override("font_size",13)
+		cell.add_theme_font_size_override("font_size",17 if _phone_view else 13)
 		for state in ["normal","hover","pressed","hover_pressed"]:
 			var dock := StyleBoxEmpty.new()
 			dock.content_margin_top = tag_y-y+4
@@ -269,13 +271,13 @@ func show_gear() -> void:
 		var actor := picture(page, fitting.get_texture(), Rect2(306,0,302,540),TextureRect.STRETCH_SCALE)
 		actor.name = "WeaponPose"
 		fitting.fit_character(actor, chosen, SkinKit.reduce_motion_enabled())
-		var hint := _stock_caption(page,"拖动转身",Rect2(358,503,198,23),13,MUTED,HORIZONTAL_ALIGNMENT_CENTER)
+		var hint := _stock_caption(page,"拖动转身",Rect2(358,503,198,23),17 if _phone_view else 13,MUTED,HORIZONTAL_ALIGNMENT_CENTER)
 		hint.add_theme_constant_override("outline_size", 3)
 		hint.add_theme_color_override("font_outline_color", Color("#111a21"))
 	else:
 		picture(page,load(STUDIO+String(Arsenal.visual_id(chosen))+"_pose.webp"),Rect2(309,117,295,347)).name = "WeaponPose"
 	if chosen != current:
-		var preview := _stock_caption(page,"试装预览  ·  当前持%s" % Arsenal.profile(current).name,Rect2(308,471,298,27),14,INK,HORIZONTAL_ALIGNMENT_CENTER)
+		var preview := _stock_caption(page,"试装预览  ·  当前持%s" % Arsenal.profile(current).name,Rect2(308,471,298,27),17 if _phone_view else 14,INK,HORIZONTAL_ALIGNMENT_CENTER)
 		preview.add_theme_constant_override("outline_size",4)
 		preview.add_theme_color_override("font_outline_color",Color("#202322"))
 	var profile := Arsenal.profile(chosen)
@@ -284,34 +286,51 @@ func show_gear() -> void:
 	else:
 		studio_label(page,profile.name,Rect2(647,88,276,41),30,INK_ON_PAPER)
 	picture(page,preload("res://assets/ui/outfitter/ink_rule.webp"),Rect2(643,129,283,6),TextureRect.STRETCH_SCALE)
-	picture(page,load(STUDIO+String(Arsenal.visual_id(chosen))+"_model.webp"),Rect2(643,140,285,73))
+	picture(page,load(STUDIO+String(Arsenal.visual_id(chosen))+"_model.webp"),Rect2(643,135,285,63) if _phone_view else Rect2(643,140,285,73))
+	var stat_y := 201 if _phone_view else 215
 	if profile.has("magazine"):
-		_paper_stat(page, Vector2(648,215), 86, "弹匣", "%d 发" % profile.magazine)
-		_paper_stat(page, Vector2(742,215), 86, "装填", "%.2f 秒" % profile.reload)
-		_paper_stat(page, Vector2(836,215), 90, "射击间隔", "%.2f 秒" % profile.cooldown)
+		_paper_stat(page, Vector2(648,stat_y), 86, "弹匣", "%d 发" % profile.magazine)
+		_paper_stat(page, Vector2(742,stat_y), 86, "装填", "%.2f 秒" % profile.reload)
+		_paper_stat(page, Vector2(836,stat_y), 90, "射击间隔", "%.2f 秒" % profile.cooldown)
 	else:
-		_paper_stat(page, Vector2(648,215), 135, "攻击方式", "近身横斩")
-		_paper_stat(page, Vector2(796,215), 125, "弹药", "无需弹药")
-	var y := 271
+		_paper_stat(page, Vector2(648,stat_y), 135, "攻击方式", "近身横斩")
+		_paper_stat(page, Vector2(796,stat_y), 125, "弹药", "无需弹药")
+	var y := 250 if _phone_view else 271
 	for ability_name in ["passive","skill"]:
 		var ability := Arsenal.passive(chosen) if ability_name == "passive" else Arsenal.skill(chosen)
 		if ability.is_empty(): continue
 		picture(page,preload("res://assets/ui/outfitter/ink_rule.webp"),Rect2(646,y,280,3),TextureRect.STRETCH_SCALE)
 		var prefix := "被动" if ability_name == "passive" else "技能"
-		studio_label(page,prefix+"  ·  "+str(ability.name),Rect2(648,y+6,277,22),16,INK_ON_PAPER)
+		var heading := prefix + ("·" if _phone_view else "  ·  ") + str(ability.name)
+		studio_label(page,heading,Rect2(648,y+3 if _phone_view else y+6,277,24 if _phone_view else 22),18 if _phone_view else 16,INK_ON_PAPER)
 		if ability_name == "skill":
-			var cost := "%d 发  /  %.1f 秒冷却" % [int(ability.get("ammo_cost",0)),float(ability.get("cooldown_seconds",0))]
-			_stock_caption(page,cost,Rect2(785,y+6,140,22),12,Color("#6c5941"),HORIZONTAL_ALIGNMENT_RIGHT)
-		studio_label(page,record_lines(str(ability.description),276,14),Rect2(648,y+30,278,45),14,INK_ON_PAPER)
-		y += 76
+			var cost := ("%d发 / 冷却%.1f秒" if _phone_view else "%d 发  /  %.1f 秒冷却") % [int(ability.get("ammo_cost",0)),float(ability.get("cooldown_seconds",0))]
+			_stock_caption(page,cost,Rect2(785,y+6,140,22),14 if _phone_view else 12,Color("#6c5941"),HORIZONTAL_ALIGNMENT_RIGHT)
+		var description := str(ability.description)
+		if _phone_view and ability.get("id") == &"piercing_shot" and int(ability.get("penetration",0)) == 3:
+			description = "直线穿透最多 3 名敌人，无法穿过掩体。"
+		var px := 17 if _phone_view else 14
+		if _phone_view:
+			var area := ScrollContainer.new()
+			area.position = Vector2(648,y+30)
+			area.size = Vector2(278,55)
+			area.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+			page.add_child(area)
+			var text := label(area,description,px,INK_ON_PAPER)
+			text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			text.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		else:
+			studio_label(page,record_lines(description,276,px),Rect2(648,y+30,278,45),px,INK_ON_PAPER)
+		y += 86 if _phone_view else 76
 	var active := bool(data.get("run_active",false))
 	var names := MainMenuModel.equipped_names(data)
 	if not names.is_empty():
-		var wearing := _stock_caption(page,"随身  ·  "+"、".join(names),Rect2(647,470,278,18),12,INK_ON_PAPER)
+		var wearing := _stock_caption(page,"随身  ·  "+"、".join(names),Rect2(647,472,278,20) if _phone_view else Rect2(647,470,278,18),15 if _phone_view else 12,INK_ON_PAPER)
 		wearing.tooltip_text = wearing.text
 		wearing.mouse_filter = Control.MOUSE_FILTER_PASS
-	picture(page,preload("res://assets/ui/outfitter/action_plate.webp"),Rect2(685,431,211,39),TextureRect.STRETCH_SCALE)
-	var action := studio_control(page,"探索中，配装已锁定" if active else ("已装备" if chosen==current else "装备此武器"),Rect2(685,431,211,39),func(): equip_requested.emit(chosen),true)
+	picture(page,preload("res://assets/ui/outfitter/action_plate.webp"),(Rect2(665,425,242,46) if _phone_view else Rect2(685,431,211,39)),TextureRect.STRETCH_SCALE)
+	var action := studio_control(page,"探索中，配装已锁定" if active else ("已装备" if chosen==current else "装备此武器"),(Rect2(665,425,242,46) if _phone_view else Rect2(685,431,211,39)),func(): equip_requested.emit(chosen),true)
 	action.add_theme_stylebox_override("disabled",StyleBoxEmpty.new())
 	action.add_theme_color_override("font_disabled_color",INK)
 	action.name = "Equip"
@@ -324,8 +343,8 @@ func show_gear() -> void:
 		action.focus_neighbor_left = action.get_path_to(focused)
 
 func _paper_stat(page: Control, at: Vector2, width: float, caption: String, value: String) -> void:
-	_stock_caption(page, caption, Rect2(at, Vector2(width, 17)), 12, Color("#68543e"))
-	_stock_caption(page, value, Rect2(at + Vector2(0, 16), Vector2(width, 26)), 18, INK_ON_PAPER)
+	_stock_caption(page, caption, Rect2(at, Vector2(width, 20 if _phone_view else 17)), 16 if _phone_view else 12, Color("#68543e"))
+	_stock_caption(page, value, Rect2(at + Vector2(0, 18 if _phone_view else 16), Vector2(width, 26)), 20 if _phone_view else 18, INK_ON_PAPER)
 
 
 func _stock_caption(parent: Control, caption: String, rect: Rect2, points: int, tint: Color, align := HORIZONTAL_ALIGNMENT_LEFT) -> Label:
@@ -430,10 +449,13 @@ func _index_stock() -> void:
 	if not selected_item.is_empty():
 		var position_in_stock := stock_keys.find(selected_item)
 		if position_in_stock < 0: selected_item = ""
-		else: stock_page = floori(float(position_in_stock) / STOCK_PAGE_SIZE)
+		else: stock_page = floori(float(position_in_stock) / _stock_page_size())
+
+func _stock_page_size() -> int:
+	return 6 * STOCK_ROWS if _phone_view else STOCK_PAGE_SIZE
 
 func _stock_pages() -> int:
-	return maxi(1,ceili(float(stock_matches.size())/STOCK_PAGE_SIZE))
+	return maxi(1,ceili(float(stock_matches.size())/_stock_page_size()))
 
 func _stock_entries() -> Dictionary:
 	return stock_matches
@@ -479,7 +501,8 @@ func _stock_background_input(event: InputEvent) -> void:
 func _stock_tile(page: Control, pos: Vector2, entry: Dictionary, id: String, is_first: bool) -> void:
 	var name_text := str(entry.item.get("display_name",entry.item.get("item_id","物资")))
 	var chosen_item := selected_item == id
-	var tile := _stock_button(page,"",Rect2(pos,Vector2(66,83)),_stock_select.bind(id),15,INK)
+	var tw := 86 if _phone_view else 66
+	var tile := _stock_button(page,"",Rect2(pos,Vector2(tw,85 if _phone_view else 83)),_stock_select.bind(id),15,INK)
 	tile.tooltip_text = "%s  ×%d" % [name_text,entry.count]
 	if not str(entry.variant_label).is_empty(): tile.tooltip_text += "\n" + str(entry.variant_label)
 	tile.set_meta("stock_key","item/"+id)
@@ -490,20 +513,20 @@ func _stock_tile(page: Control, pos: Vector2, entry: Dictionary, id: String, is_
 	tile.add_theme_stylebox_override("hover",hover)
 	var image := _stock_texture(entry.item)
 	if image:
-		var icon := picture(tile,image,Rect2(6,13,49,49))
+		var icon := picture(tile,image,Rect2(15,9,55,55) if _phone_view else Rect2(6,13,49,49))
 		icon.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	var badge := str(entry.get("variant_badge",""))
 	if not badge.is_empty():
-		_stock_caption(tile,badge,Rect2(0,0,66,14),11,Color("#cebd99"),HORIZONTAL_ALIGNMENT_CENTER)
+		_stock_caption(tile,badge,Rect2(0,0,tw,16 if _phone_view else 14),13 if _phone_view else 11,Color("#cebd99"),HORIZONTAL_ALIGNMENT_CENTER)
 	if chosen_item:
-		picture(tile,preload("res://assets/ui/outfitter/brass_tag.webp"),Rect2(1,62,64,20),TextureRect.STRETCH_SCALE)
-	_stock_caption(tile,name_text,Rect2(1,62,64,20),12,INK_ON_PAPER if chosen_item else INK,HORIZONTAL_ALIGNMENT_CENTER)
+		picture(tile,preload("res://assets/ui/outfitter/brass_tag.webp"),Rect2(1,62,tw-2,23 if _phone_view else 20),TextureRect.STRETCH_SCALE)
+	_stock_caption(tile,name_text,Rect2(1,62,tw-2,23 if _phone_view else 20),16 if _phone_view else 12,INK_ON_PAPER if chosen_item else INK,HORIZONTAL_ALIGNMENT_CENTER)
 	if entry.count > 1:
 		var badge_text := "×%d" % entry.count
 		if entry.count >= 1000000:
 			badge_text = "×%d万" % floori(float(entry.count) / 10000)
 			if int(entry.count) % 10000 != 0: badge_text += "+"
-		var count := _stock_caption(tile,badge_text,Rect2(0,42,64,20),13,Color("#fff2ce"),HORIZONTAL_ALIGNMENT_RIGHT)
+		var count := _stock_caption(tile,badge_text,Rect2(0,40,tw-2,22) if _phone_view else Rect2(0,42,64,20),17 if _phone_view else 13,Color("#fff2ce"),HORIZONTAL_ALIGNMENT_RIGHT)
 		count.add_theme_constant_override("outline_size",4)
 		count.add_theme_color_override("font_outline_color",Color("#1c211df5"))
 
@@ -529,7 +552,7 @@ func _stock_ledger(page: Control, entry: Dictionary) -> void:
 	paper.add_child(folio)
 	var left := 649
 	var width := 245
-	_stock_caption(page,str(CATEGORIES[entry.kind]),Rect2(left,128,width,20),12,Color("#765b37"))
+	_stock_caption(page,str(CATEGORIES[entry.kind]),Rect2(left,128,width,22 if _phone_view else 20),16 if _phone_view else 12,Color("#765b37"))
 	picture(page,preload("res://assets/ui/outfitter/ink_rule.webp"),Rect2(left,154,width,3),TextureRect.STRETCH_SCALE)
 	var item: Dictionary = entry.item
 	picture(page,_stock_texture(item),Rect2(left+73,161,96,88))
@@ -553,7 +576,7 @@ func _stock_ledger(page: Control, entry: Dictionary) -> void:
 	var flavor := str(item.get("flavor","")).strip_edges()
 	for line in [str(entry.variant_label), desc, flavor if flavor != desc else ""]:
 		if line.is_empty(): continue
-		var copy := label(body,line,14 if line==desc else 13,INK_ON_PAPER if line==desc else Color("#6c5941"))
+		var copy := label(body,line,(18 if line==desc else 16) if _phone_view else (14 if line==desc else 13),INK_ON_PAPER if line==desc else Color("#6c5941"))
 		copy.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		copy.mouse_filter = Control.MOUSE_FILTER_IGNORE
 
@@ -586,7 +609,7 @@ func show_stock() -> void:
 	search.placeholder_text = "搜索物品名称"
 	search.clear_button_enabled = true
 	search.text = stock_query
-	_stock_field(page,search,Rect2(233,13,208,32))
+	_stock_field(page,search,Rect2(212,6,222,46) if _phone_view else Rect2(233,13,208,32))
 	search.text_changed.connect(func(value: String):
 		stock_query = value
 		_stock_restart())
@@ -596,7 +619,7 @@ func show_stock() -> void:
 	sorting.add_item("按数量",1)
 	sorting.select(stock_sort)
 	sorting.tooltip_text = "更改物品排列顺序"
-	_stock_field(page,sorting,Rect2(451,13,116,32))
+	_stock_field(page,sorting,Rect2(445,6,138,46) if _phone_view else Rect2(451,13,116,32))
 	sorting.item_selected.connect(func(index: int):
 		stock_sort = index
 		_stock_restart())
@@ -611,7 +634,7 @@ func _stock_field(parent: Control, field: Control, bounds: Rect2) -> void:
 	field.position = bounds.position
 	field.size = bounds.size
 	field.add_theme_font_override("font",StationStyle.FONT)
-	field.add_theme_font_size_override("font_size",14)
+	field.add_theme_font_size_override("font_size",18 if _phone_view else 14)
 	field.add_theme_color_override("font_color",INK)
 	field.add_theme_color_override("font_placeholder_color",Color("#baa88e"))
 	for state in ["normal","hover","pressed","focus"]:
@@ -641,27 +664,30 @@ func _draw_stock_body() -> void:
 	for key: String in CATEGORIES:
 		if stock_categories.size() < 2 or (key != "all" and not stock_categories.has(key)): continue
 		var w := 80 if key in ["repair","special"] else 68
+		if _phone_view: w = 96 if key in ["repair","special"] else 78
 		var tag := preload("res://assets/ui/outfitter/brass_tag.webp") if category==key else preload("res://assets/ui/outfitter/action_plate.webp")
-		picture(page,tag,Rect2(x,64,w,29),TextureRect.STRETCH_SCALE)
-		var filter := _stock_button(page,CATEGORIES[key],Rect2(x,61,w,35),_stock_filter.bind(key),14,INK_ON_PAPER if category==key else INK)
+		picture(page,tag,Rect2(x,60,w,42) if _phone_view else Rect2(x,64,w,29),TextureRect.STRETCH_SCALE)
+		var filter := _stock_button(page,CATEGORIES[key],Rect2(x,58,w,46) if _phone_view else Rect2(x,61,w,35),_stock_filter.bind(key),17 if _phone_view else 14,INK_ON_PAPER if category==key else INK)
 		filter.set_meta("stock_key","filter/"+key)
 		x+=w+7
 	if stock_ready_revision != stock_revision:
 		var loading := _stock_caption(page,"正在清点库存…",Rect2(52,136,532,38),16,INK,HORIZONTAL_ALIGNMENT_CENTER)
 		loading.name = "StockLoading"
 		return
-	var first := stock_page * STOCK_PAGE_SIZE
-	var end := mini(first + STOCK_PAGE_SIZE,stock_keys.size())
+	var first := stock_page * _stock_page_size()
+	var end := mini(first + _stock_page_size(),stock_keys.size())
 	for index in range(first,end):
 		var i := index - first
 		var pos := Vector2(49 + (i % STOCK_COLUMNS) * 68,119 + floori(float(i) / STOCK_COLUMNS) * 95)
+		if _phone_view:
+			pos = Vector2(49 + (i % 6) * 90,118 + floori(float(i) / 6) * 95)
 		var id := stock_keys[index]
 		_stock_tile(page,pos,stock_matches[id],id,i == 0)
 	if _stock_pages() > 1:
 		_stock_pager(page)
 	if not stock_keys.is_empty():
 		var count_text := "%d 件" % stock_total if stock_total == stock_keys.size() else "%d 组  ·  %d 件" % [stock_keys.size(),stock_total]
-		_stock_caption(page,count_text,Rect2(603,13,195,32),14,INK)
+		_stock_caption(page,count_text,Rect2(603,13,195,32),16 if _phone_view else 14,INK)
 	if stock_matches.has(selected_item):
 		_stock_ledger(page,stock_matches[selected_item])
 	elif stock_keys.is_empty():
@@ -684,7 +710,7 @@ func _manage_link(page: Control) -> void:
 		return
 	var claim := bool(Prep.initial_supply_claim_state({"meta_progress_summary": meta}).enabled)
 	var tab := &"claim" if claim else &"warehouse"
-	var go := studio_control(page,"领取首次补给" if claim else "前往出发整备",Rect2(668,438,217,43),func():
+	var go := studio_control(page,"领取首次补给" if claim else "前往出发整备",Rect2(649,438,245,54) if _phone_view else Rect2(668,438,217,43),func():
 		hide()
 		manage_requested.emit(tab))
 	go.name = "Manage"
@@ -694,9 +720,9 @@ func _manage_link(page: Control) -> void:
 
 
 func _stock_pager(page: Control) -> void:
-	picture(page,preload("res://assets/ui/outfitter/action_plate.webp"),Rect2(146,439,363,41),TextureRect.STRETCH_SCALE)
-	var prev := _stock_button(page,"上一页",Rect2(153,441,86,37),_stock_jump.bind(stock_page-1),14,INK)
-	var next := _stock_button(page,"下一页",Rect2(412,441,86,37),_stock_jump.bind(stock_page+1),14,INK)
+	picture(page,preload("res://assets/ui/outfitter/action_plate.webp"),Rect2(115,432,425,54) if _phone_view else Rect2(146,439,363,41),TextureRect.STRETCH_SCALE)
+	var prev := _stock_button(page,"上一页",Rect2(120,433,112,52) if _phone_view else Rect2(153,441,86,37),_stock_jump.bind(stock_page-1),18 if _phone_view else 14,INK)
+	var next := _stock_button(page,"下一页",Rect2(424,433,112,52) if _phone_view else Rect2(412,441,86,37),_stock_jump.bind(stock_page+1),18 if _phone_view else 14,INK)
 	prev.name = "StockPrev"
 	next.name = "StockNext"
 	prev.disabled = stock_page == 0
@@ -710,8 +736,11 @@ func _stock_pager(page: Control) -> void:
 	jump.select_all_on_focus = true
 	jump.alignment = HORIZONTAL_ALIGNMENT_CENTER
 	jump.tooltip_text = "输入页码后按回车跳转"
-	_stock_field(page,jump,Rect2(247,446,62,26))
-	_stock_caption(page,"/ %d 页" % _stock_pages(),Rect2(317,443,86,32),14,INK)
+	if _phone_view:
+		jump.virtual_keyboard_type = LineEdit.KEYBOARD_TYPE_NUMBER
+		jump.tooltip_text = "输入页码"
+	_stock_field(page,jump,Rect2(240,437,72,44) if _phone_view else Rect2(247,446,62,26))
+	_stock_caption(page,"/ %d 页" % _stock_pages(),Rect2(317,443,86,32),17 if _phone_view else 14,INK)
 	jump.text_submitted.connect(func(value: String):
 		if value.strip_edges().is_valid_int():
 			_stock_jump(value.strip_edges().to_int()-1)

@@ -112,6 +112,19 @@ func _draw() -> void:
 			return
 		_tap(b, GOLD)
 		if stage in [&"spawn_intro", &"number_rule"]:
+			if Keys.touch_active():
+				# The real confirm button is the only touch target.
+				shortcut.hide()
+				var card := _rect(get_parent().get_node_or_null("Panel") as Control)
+				var origin := Vector2(card.get_center().x, card.position.y - 72.0)
+				draw_set_transform_matrix(get_global_transform_with_canvas().affine_inverse() * Transform2D(0.0, origin))
+				if stage == &"spawn_intro":
+					_intro()
+				else:
+					_scan()
+					draw_set_transform_matrix(get_global_transform_with_canvas().affine_inverse())
+					_map_ping()
+				return
 			var scale_factor := clampf((size.x - 560.0) / 410.0, 0.72, 1.0)
 			if size.x < 820.0:
 				shortcut.hide()
@@ -133,6 +146,9 @@ func _draw() -> void:
 		return
 	if host._gameplay_input_blocked():
 		return
+	if Keys.touch_active():
+		_touch_prompt(c)
+		return
 	match stage:
 		&"drill_walk":
 			if time < 2.2:
@@ -146,6 +162,59 @@ func _draw() -> void:
 					_catch(dest, c)
 		&"drill_pickup", &"chest_rule", &"exit_goal":
 			_context()
+
+func _touch_target(key: String, verb := "") -> Rect2:
+	var pad := get_tree().get_first_node_in_group("gray_touch_pad") as Control
+	if not is_instance_valid(pad) or not pad.is_visible_in_tree() or not pad.has_method("rect_for"):
+		return Rect2()
+	if key == "move" and Vector2(pad.get("move")).length_squared() > 0.04:
+		return Rect2()
+	# The same thumb button also offers generic search away from an object.
+	# Only highlight it when it would actually advance the current lesson.
+	if not verb.is_empty() and pad.get("verb") != verb:
+		return Rect2()
+	return pad.call("rect_for", key)
+
+
+func _touch_prompt(c: Vector2) -> void:
+	match stage:
+		&"drill_walk":
+			if time < 2.2:
+				_map_ping()
+			var stick := _touch_target("move")
+			if not stick.has_area():
+				return
+			# Demonstrate a rightward drag. Keep the real stick unobstructed.
+			var u := 1.0 if still else smoothstep(0.25, 1.12, fmod(time, 1.8))
+			var start := Vector2(stick.get_center().x - 42.0, stick.position.y - 19.0)
+			var tip := start + Vector2(84.0 * u, 0)
+			draw_line(start, start + Vector2(84,0), INK, 7)
+			draw_line(start, tip, GOLD, 4)
+			_arrow(start + Vector2(96,0), 0.0, LIGHT, 1.4)
+			draw_circle(tip, 12, INK)
+			draw_circle(tip, 9, GOLD)
+			draw_circle(tip, 5, LIGHT)
+		&"monster_rule":
+			var card := _rect(get_parent().get_node_or_null("Panel") as Control)
+			_fight(Vector2(card.get_center().x, card.end.y + 54))
+			var attack := _touch_target("attack")
+			if attack.has_area() and time < 5.4:
+				_tap(attack, GOLD)
+		&"drill_carry":
+			if fly and time < 1.1:
+				var bag := _touch_target("bag")
+				if bag.has_area():
+					_catch(bag, c)
+		&"drill_pickup", &"chest_rule", &"exit_goal":
+			var verb := "拾取" if stage == &"drill_pickup" else ("开箱" if stage == &"chest_rule" else "撤离")
+			var use := _touch_target("use", verb)
+			if use.has_area():
+				_tap(use, MINT if stage == &"exit_goal" else GOLD)
+				if stage == &"drill_pickup":
+					pickup_at = use.get_center()
+			else:
+				_context()
+
 
 func _plate(box: Rect2) -> void:
 	var a := box.position
@@ -299,7 +368,7 @@ func _catch(dest: Rect2, c: Vector2) -> void:
 		_sprite(loot if loot != null else BAG,pos,38+14*sin(PI*u))
 	else:
 		_frame(dest.grow(3),MINT)
-		_label(end+Vector2(0,-48),"已装包",MINT)
+		_label(end+Vector2(0, 56 if end.y < 66 else -48),"已装包",MINT)
 		if not still:
 			for j in 5:
 				_star(end+Vector2.RIGHT.rotated(-0.48-j*0.55)*(24+100*(time-0.7)),5,GOLD)
@@ -316,7 +385,7 @@ func _fight(c: Vector2) -> void:
 			dodge = true
 	c.y -= 16
 	var key := Keys.current_compact_display_label(&"attack")
-	var caption := "避开亮区" if dodge else key+"  攻击"
+	var caption := "避开亮区" if dodge else ("点按攻击" if Keys.touch_active() else key+"  攻击")
 	var w := maxf(110,FONT.get_string_size(caption,HORIZONTAL_ALIGNMENT_LEFT,-1,19).x*0.5+48)
 	_plate(Rect2(c-Vector2(w,28),Vector2(w*2,56)))
 	var p := c-Vector2(w-42,0)

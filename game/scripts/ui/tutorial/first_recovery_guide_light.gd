@@ -60,7 +60,7 @@ func _draw() -> void:
 		var caption := String(path.get("caption", ""))
 		if bool(path.get("door", false)):
 			var key: StringName = {Vector2i.UP:&"move_up", Vector2i.LEFT:&"move_left", Vector2i.RIGHT:&"move_right", Vector2i.DOWN:&"move_down"}.get(path.get("direction"),&"")
-			if key != &"":
+			if key != &"" and not Hint.touch_active():
 				var binding := Hint.current_compact_display_label(key)
 				var across := anchor - foot
 				var vertical: bool = key in [&"move_up", &"move_down"]
@@ -94,14 +94,15 @@ func _caption(anchor: Vector2, text: String, tint: Color, lift: float) -> void:
 	var screen := (transform * anchor + Vector2(0, lift)).round()
 	var scale_xy := transform.get_scale().abs().max(Vector2.ONE * 0.01)
 	draw_set_transform(transform.affine_inverse() * screen, 0, Vector2.ONE / scale_xy)
-	var width := ceilf(FONT.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, 16).x * 0.5)
-	var box := Rect2(-width - 12, -14, width * 2 + 24, 28)
+	var px := 20 if Hint.touch_active() else 16
+	var width := ceilf(FONT.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, px).x * 0.5)
+	var box := Rect2(-width - 12, -px * 0.5 - 6, width * 2 + 24, px + 12)
 	draw_rect(box.grow(2), Color("#091313df"))
 	draw_rect(box, Color("#142226fa"))
 	draw_rect(box, Color(tint, 0.76), false, 1.0)
 	_diamond(Vector2(box.position.x, 0), 3, tint)
 	_diamond(Vector2(box.end.x, 0), 3, tint)
-	draw_string(FONT, Vector2(-width, 6), text, HORIZONTAL_ALIGNMENT_LEFT, -1, 16, tint)
+	draw_string(FONT, Vector2(-width, roundf(px * 0.375)), text, HORIZONTAL_ALIGNMENT_LEFT, -1, px, tint)
 	draw_set_transform(Vector2.ZERO)
 
 

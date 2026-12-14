@@ -213,6 +213,73 @@ var pending_exit_interaction_position := Vector2.ZERO
 var pending_exit_interaction_authorized := false
 var player_feedback_service
 var score: StationScore
+const TouchPad := preload("res://scripts/ui/run_surface/field_touch_pad.gd")
+var handheld := OS.has_feature("mobile") or OS.get_cmdline_user_args().has("--touch-ui")
+var field_pad
+var _buzz_enabled := true
+var _last_buzz := -200
+var _buzz_button: Button
+const BUZZ_CONFIG := "user://mobile_feedback.cfg"
+
+func _phone_buzz(ms: int, amplitude: float) -> void:
+	if not handheld or not _buzz_enabled or OS.get_name() != "Android":
+		return
+	var now := Time.get_ticks_msec()
+	if ms < 30 and now - _last_buzz < 100:
+		return
+	_last_buzz = now
+	Input.vibrate_handheld(ms, amplitude)
+
+func _touch_options(content: Control) -> void:
+	var config := ConfigFile.new()
+	if config.load(BUZZ_CONFIG) == OK:
+		_buzz_enabled = bool(config.get_value("phone","haptic",true))
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 10)
+	content.add_child(row)
+	var edit := _add_menu_button(row,"按键布局",func() -> void:
+		if field_pad != null and _runtime_modal_is_top(&"pause"):
+			field_pad.open_editor()
+	)
+	edit.name = "PhoneConfigure"
+	_buzz_button = _add_menu_button(row, "震动  开" if _buzz_enabled else "震动  关", func() -> void:
+		config.set_value("phone","haptic",not _buzz_enabled)
+		if config.save(BUZZ_CONFIG) != OK:
+			pause_status_label.text = "震动偏好保存失败，请检查空间"
+			return
+		_buzz_enabled = not _buzz_enabled
+		_buzz_button.text = "震动  开" if _buzz_enabled else "震动  关"
+		_phone_buzz(24,0.45)
+	)
+	_buzz_button.name = "PhoneHaptics"
+	for b: Button in [edit,_buzz_button]:
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		b.custom_minimum_size = Vector2(142,56)
+		Desk.button_face(b,false)
+		b.add_theme_font_size_override("font_size",22)
+
+var _touch_safe := Rect2()
+var _screen_size := Vector2i.ZERO
+
+func _sync_controls() -> void:
+	var win := get_window()
+	if win == null:
+		return
+	if win.size != _screen_size or _touch_safe.size.x <= 0:
+		_screen_size = win.size
+		_touch_safe = get_viewport().get_visible_rect()
+		if OS.has_feature("mobile"):
+			var bounds := get_viewport().get_screen_transform().affine_inverse() * Rect2(DisplayServer.get_display_safe_area())
+			var area := bounds.intersection(_touch_safe)
+			if area.size.x > 640 and area.size.y > 360:
+				_touch_safe = area
+		if field_pad != null:
+			field_pad.set_safe(_touch_safe)
+			run_surface.set_touch_safe_area(_touch_safe)
+	if score != null:
+		var blocked: bool = departure != null or (screen_state != SCREEN_MAIN_MENU and (screen_state != SCREEN_RUN or _gameplay_input_blocked())) or persistence_controller.is_blocked()
+		score.set_switch_context(screen_state == SCREEN_RUN,handheld,_touch_safe,blocked)
+
 var _processed_combat_feedback_events: Dictionary = {}
 var _ui_scale_factor := 1.0
 var _transition_rejection_direction := Vector2i.ZERO
@@ -295,12 +362,23 @@ func _ready() -> void:
 		score = StationScore.new()
 		score.name = "StationScore"
 		add_child(score)
+		score.mount_music_switch(self)
 		player_feedback_service.cue_emitted.connect(func(cue: Dictionary) -> void:
+			if handheld:
+				match cue.cue_id:
+					PlayerFeedbackServiceScript.CUE_HIT: _phone_buzz(18,0.36)
+					PlayerFeedbackServiceScript.CUE_PLAYER_HURT, PlayerFeedbackServiceScript.CUE_MINE_EXPLOSION: _phone_buzz(46,0.75)
 			if cue.cue_id == PlayerFeedbackServiceScript.CUE_CHEST_OPEN and cue.audio_played:
 				score.open_latch()
 		)
 		room_runtime_view.warm_landing()
 		_warm_textures = _combat_texture_paths()
+	if handheld:
+		if OS.get_name() == "Android":
+			get_tree().quit_on_go_back = false
+		field_pad = TouchPad.new()
+		field_pad.mount(self)
+	_sync_controls()
 	if not run_context.run_active and not run_context.result_snapshot.is_empty():
 		call_deferred("_on_result_available", run_context.result_snapshot)
 	persistence_controller.present_error()
@@ -319,6 +397,17 @@ func _exit_tree() -> void:
 
 
 func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_GO_BACK_REQUEST and handheld and is_node_ready():
+		if field_pad != null and field_pad.editing:
+			field_pad.close_editor()
+		elif screen_state == SCREEN_RUN and not _close_top_runtime_modal() and not _gameplay_input_blocked():
+			_show_pause_panel()
+		elif screen_state != SCREEN_RUN:
+			var back := InputEventKey.new()
+			back.keycode = KEY_ESCAPE
+			back.physical_keycode = KEY_ESCAPE
+			back.pressed = true
+			_handle_cancel_input(back)
 	if what == NOTIFICATION_APPLICATION_FOCUS_OUT or what == NOTIFICATION_WM_WINDOW_FOCUS_OUT:
 		_combat_press = {}
 	if what == NOTIFICATION_WM_CLOSE_REQUEST and persistence_controller != null:
@@ -371,6 +460,7 @@ func _project_soundscape() -> void:
 
 
 func _process(delta: float) -> void:
+	_sync_controls()
 	if score != null:
 		_project_soundscape()
 	if owns_menu_pause or departure != null:
@@ -442,6 +532,8 @@ func _process(delta: float) -> void:
 	if _advance_boss_arrival(delta, input_blocked):
 		return
 	var move_vector := Vector2.ZERO if input_blocked else player_controller.get_move_vector()
+	if not input_blocked and field_pad != null and field_pad.move != Vector2.ZERO:
+		move_vector = field_pad.move
 	if room_runtime_view != null and runtime_controller.background_room_checkpoints and not input_blocked and not in_run_runtime.has_active_combat():
 		# The room cue already identifies a valid nearby doorway. Prepare its
 		# art while the player is at the threshold, even before a direction is held.
@@ -453,10 +545,12 @@ func _process(delta: float) -> void:
 		elif crossing_left <= 0.0:
 			room_runtime_view.prefetch_neighbor_faces(run_context)
 	var previous_pos := player_controller.get_local_position()
-	player_controller.advance_locomotion(delta, move_vector)
+	player_controller.advance_locomotion(delta, move_vector, field_pad != null and field_pad.move.length() > 0.87)
 	_advance_transition_rejection_debounce(delta, move_vector)
 	if in_run_runtime != null and in_run_runtime.has_active_combat():
 		var combat_aim := move_vector if move_vector.length_squared() > 0.0001 else player_controller.get_facing_vector()
+		if field_pad != null and field_pad.aiming != Vector2.ZERO:
+			combat_aim = field_pad.aiming
 		var combat_snapshot: Dictionary = in_run_runtime.advance_frame(delta, move_vector, combat_aim, player_controller.move_speed_multiplier())
 		if runtime_controller.has_pending_combat_save():
 			_update_combat_art(delta, combat_snapshot)
@@ -647,6 +741,9 @@ func _apply_combat_press() -> void:
 
 
 func _input(event: InputEvent) -> void:
+	if field_pad != null and field_pad.route(event):
+		get_viewport().set_input_as_handled()
+		return
 	if _confirming_extraction:
 		get_viewport().set_input_as_handled()
 		return
@@ -815,19 +912,7 @@ func _handle_field_weapon_input(event: InputEvent) -> bool:
 		if event is InputEventMouseButton and not _pointer_targets_playfield(event as InputEventMouseButton):
 			return false
 		var aim := _pointer_attack_aim(event as InputEventMouseButton) if event is InputEventMouseButton else player_controller.get_facing_vector()
-		var result: Dictionary
-		if in_run_runtime.has_active_combat():
-			result = in_run_runtime.request_weapon_skill(aim)
-		elif combat_art != null:
-			result = in_run_runtime.request_field_attack(player_controller.get_local_position(), aim, room_runtime_view.get_logical_obstacles(), true)
-			if bool(result.get("ok", false)):
-				combat_art.call("present_field_shot", result["field_attack"])
-		else:
-			return false
-		if bool(result.get("ok", false)):
-			player_controller.set_facing_vector(aim)
-		_show_command_feedback(result)
-		return true
+		return _use_weapon_skill(aim)
 	if not event is InputEventKey or not event.pressed or event.echo or event.ctrl_pressed or event.alt_pressed or event.meta_pressed:
 		return false
 	var physical_key: int = event.physical_keycode if event.physical_keycode != 0 else event.keycode
@@ -851,6 +936,24 @@ func _handle_field_weapon_input(event: InputEvent) -> bool:
 	return true
 
 
+func _use_weapon_skill(aim: Vector2) -> bool:
+	if _gameplay_input_blocked() or run_context.mode == &"tutorial":
+		return false
+	var result: Dictionary
+	if in_run_runtime.has_active_combat():
+		result = in_run_runtime.request_weapon_skill(aim)
+	elif combat_art != null:
+		result = in_run_runtime.request_field_attack(player_controller.get_local_position(), aim, room_runtime_view.get_logical_obstacles(), true)
+		if bool(result.get("ok", false)):
+			combat_art.call("present_field_shot", result["field_attack"])
+	else:
+		return false
+	if bool(result.get("ok", false)):
+		player_controller.set_facing_vector(aim)
+	_show_command_feedback(result)
+	return true
+
+
 func _request_field_weapon(weapon: StringName) -> void:
 	if in_run_runtime != null and not _gameplay_input_blocked():
 		var previous: StringName = in_run_runtime.field_weapons.selected
@@ -871,6 +974,8 @@ func _request_field_reload() -> void:
 
 
 func _is_primary_pointer_attack(event: InputEvent) -> bool:
+	if handheld:
+		return false
 	return (
 		event is InputEventMouseButton
 		and RuntimeInputProfileScript.event_pressed(event, RuntimeInputProfileScript.ACTION_ATTACK)
@@ -890,6 +995,8 @@ func _pointer_targets_playfield(event: InputEventMouseButton, during_save := fal
 
 
 func _pointer_clear_of_ui(at: Vector2, during_save := false) -> bool:
+	if handheld or (score != null and score.music_switch_contains(at)):
+		return false
 	if room_runtime_view == null or in_run_runtime == null or _gameplay_input_blocked() or (not during_save and runtime_controller.has_pending_combat_save()):
 		return false
 	if run_context.mode == &"tutorial" and not in_run_runtime.has_active_combat():
@@ -1240,6 +1347,8 @@ func _build_runtime_modals() -> void:
 		diagnostics_button = _add_menu_button(pause_content, "诊断面板", func() -> void: debug_panel_controller.open_from_pause())
 	pause_continue_button = _add_menu_button(pause_content, "继续探索", func() -> void: _continue_from_pause())
 	pause_settings_button = _add_menu_button(pause_content, "设置", func() -> void: _open_settings_from_pause())
+	if handheld:
+		_touch_options(pause_content)
 	var deploy_button := _add_menu_button(pause_content, "查看出发整备", func() -> void: _return_from_pause_to_deploy())
 	var main_button := _add_menu_button(pause_content, "保存并回大厅", func() -> void: _return_from_pause_to_main())
 	pause_abandon_button = _add_menu_button(pause_content, "放弃本次探索", func() -> void: _request_abandon_from_pause())
@@ -1248,7 +1357,7 @@ func _build_runtime_modals() -> void:
 	Desk.placard(pause_title)
 	pause_title.add_theme_font_size_override("font_size", 25)
 	pause_status_label.add_theme_color_override("font_color", Color("#b1e1cf"))
-	for button in [diagnostics_button, pause_continue_button, pause_settings_button, deploy_button, main_button]:
+	for button in [diagnostics_button, pause_continue_button, pause_settings_button, deploy_button, main_button, _buzz_button, pause_panel.find_child("PhoneConfigure", true, false)]:
 		if button != null:
 			pause_buttons.append(button)
 			Desk.button_face(button, false, button == pause_continue_button)
@@ -1382,6 +1491,12 @@ func _apply_runtime_modal_layout(profile: Dictionary) -> void:
 			label.add_theme_font_size_override("font_size", mini(21, roundi(17 * scale_factor)))
 		if m1_debug_panel_enabled:
 			pause_rect = pause_rect.grow_individual(0, 30, 0, 30)
+	if handheld:
+		pause_rect = Rect2(403, (720-544)*0.5, 474,544)
+		for b in pause_buttons:
+			if pause_panel.is_ancestor_of(b):
+				b.custom_minimum_size.y = 54
+				b.add_theme_font_size_override("font_size",22)
 	_set_control_rect(pause_panel, pause_rect)
 	_set_control_rect(runtime_settings_panel, layout.get("settings", Rect2()) as Rect2)
 	_set_control_rect(abandon_confirm_panel, layout.get("abandon", Rect2()) as Rect2)
@@ -1718,6 +1833,9 @@ func _clear_runtime_modal_stack(restore_focus: bool = true) -> void:
 
 
 func _cancel_pause_modal(_reason: StringName = &"cancel") -> void:
+	if field_pad != null and field_pad.editing:
+		field_pad.close_editor()
+		return
 	pause_exit_confirm_pending = false
 	_pop_runtime_modal(&"pause")
 
@@ -2069,6 +2187,8 @@ func _pack_receipt(result: Dictionary, previous: int) -> void:
 	var item: Dictionary = action.get("item", {})
 	if item.is_empty():
 		return
+	if handheld and StringName(item.get("rarity", &"tier_1")) in [&"tier_3", &"tier_4", &"tier_5", &"tier_6", &"unique"]:
+		_phone_buzz(30,0.52)
 	var title := "%s ×%d" % [RunUIViewModel.item_display_name(item), RunUIViewModel.item_quantity(item)]
 	var after := _supply_count()
 	if previous >= 0 and after >= 0 and mini(after, 2) != mini(previous, 2):
@@ -2850,6 +2970,7 @@ func _sync_runtime_modal_state() -> void:
 		owns_menu_pause = true
 		if room_ambience != null:
 			room_ambience.silence()
+		_sync_controls()
 		get_tree().paused = true
 	elif not needs_pause and owns_menu_pause:
 		_release_menu_pause()
@@ -2867,6 +2988,9 @@ func _sync_player_input_enabled() -> void:
 
 
 func _close_top_runtime_modal() -> bool:
+	if field_pad != null and field_pad.editing:
+		field_pad.close_editor()
+		return true
 	if modal_controller != null and modal_controller.depth() > 0:
 		return bool(modal_controller.request_cancel_top(&"input_cancel"))
 	if debug_panel != null and debug_panel.visible:
@@ -3256,7 +3380,7 @@ func _apply_game_stage_layout(layout_profile: Dictionary) -> void:
 	)
 	# Keep the existing uniform mapping for room art, player and logical bodies.
 	follow_enabled = b_aspect > 1.0
-	scale_value = clampf(scale_value, 0.32, 1.82) * (ACTIVE_ROOM_ZOOM if follow_enabled else 1.0)
+	scale_value = clampf(scale_value, 0.32, 1.82) * ((1.13 if handheld else ACTIVE_ROOM_ZOOM) if follow_enabled else 1.0)
 	var gameplay_center := stage_rect.get_center()
 	var b_scale := Vector2(scale_value * b_aspect, scale_value)
 	stage_origin = gameplay_center - room_visual_center * b_scale

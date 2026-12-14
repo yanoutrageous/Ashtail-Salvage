@@ -33,6 +33,11 @@ const EFFECT_VIEW_SIZE := Vector2i(760, 756)
 const MODEL_VIEW_SIZE := Vector2i(216, 200)
 const BOSS_VIEW_SIZE := Vector2i(400, 336)
 const PLAYER_MODEL_SCALE := 0.82
+# Size the whole rig about the contact plane, including its hand sockets.
+# Collision, reach and layer ordering still use the original world positions.
+const HANDHELD_MODEL_SCALE := 0.95
+var _model_scale := PLAYER_MODEL_SCALE
+var _footprint_ratio := 1.0
 const SWING_START := 0.30
 const SWING_END := 0.77
 const FIELD_SWING_SECONDS := 0.42
@@ -170,7 +175,10 @@ func _ready() -> void:
 	actor = Rig.new()
 	stage.add_child(actor)
 	actor.build(true)
-	actor.scale = Vector3.ONE * PLAYER_MODEL_SCALE
+	if OS.has_feature("mobile") or OS.get_cmdline_user_args().has("--touch-ui"):
+		_model_scale = HANDHELD_MODEL_SCALE
+		_footprint_ratio = _model_scale / PLAYER_MODEL_SCALE
+	actor.scale = Vector3.ONE * _model_scale
 	player_canvas = _add_model_view(actor)
 	player_canvas.ink.set_shader_parameter("light_gain", 1.21)
 	# Each model camera culls other render layers, including light nodes.
@@ -427,6 +435,19 @@ const TAG_ENVELOPES := {
 }
 
 
+func player_bar_keepout(foot: Vector2, player: CanvasItem, fallback: Rect2) -> Rect2:
+	if _model_scale == PLAYER_MODEL_SCALE:
+		return fallback
+	# Sampled head/coat bounds for all headings. The rig cancels X stretch,
+	# so convert both projected axes using the room vertical scale.
+	var px := get_global_transform().y.length()
+	var rise := 0.0
+	if player is PlayerController:
+		var motion := (player as PlayerController).locomotion_snapshot()
+		rise = float(motion.visual_lift) * G41RuntimeLayout.ROOM_RECT.size.y * cos(ELEVATION)
+	return Rect2(foot - Vector2(48.0, 90.0 + rise) * px, Vector2(96, 108) * px)
+
+
 func model_status_bounds(data: Dictionary) -> Vector3:
 	return TAG_ENVELOPES.get(visual_type(data), Vector3.ZERO)
 
@@ -583,7 +604,7 @@ func advance(delta: float, position_local: Vector2, facing: Vector2, snapshot: D
 	var attacking := field_swing or strike >= 0.0
 	var rate := 27.0 if attacking else 15.0
 	display_yaw = goal if changed else rotate_toward(display_yaw, goal, rate * visual_delta)
-	actor.basis = Basis(Vector3.UP, display_yaw).scaled(Vector3(x_fix, 1, 1) * PLAYER_MODEL_SCALE)
+	actor.basis = Basis(Vector3.UP, display_yaw).scaled(Vector3(x_fix, 1, 1) * _model_scale)
 	var selected := StringName(loadout.get("selected", Weapons.AXE))
 	var weapon := StringName(attack.get("weapon", selected))
 	var variant := int(String(attack.get("attack_id", "0")).get_slice("_", 2)) % 3
@@ -720,7 +741,7 @@ func _update_footing(depth: float, lift: float) -> Vector3:
 		var shadow := feet_shadows[i]
 		shadow.position = picture_position(floor_point) + player_draw_offset
 		var softness := clampf(gap * 1.8, 0.0, 1.0)
-		shadow.scale = Vector2(0.36, 0.19) * lerpf(1.0, 1.42, softness)
+		shadow.scale = Vector2(0.36, 0.19) * _footprint_ratio * lerpf(1.0, 1.42, softness)
 		shadow.modulate.a = lerpf(0.87, 0.22, softness)
 		shadow.z_index = Depth.ground_depth(depth) - 1
 	# The lowest boot owns the dust contact. On a two-foot landing, use its center.
@@ -731,10 +752,10 @@ func _update_footing(depth: float, lift: float) -> Vector3:
 
 func _set_cast_shadow(local_pos: Vector2, lift: float, away: Vector2) -> void:
 	var floor_center := picture_position(_world(local_pos, FLOOR))
-	var offset := away.limit_length(1.0) * 10.0
+	var offset := away.limit_length(1.0) * 10.0 * _footprint_ratio
 	cast_shadow.position = floor_center + offset * 0.54 + player_draw_offset
 	cast_shadow.rotation = offset.angle()
-	cast_shadow.scale = Vector2(0.47 + offset.length() * 0.026, 0.24) * (1.0 + minf(lift * 2.0, 0.18))
+	cast_shadow.scale = Vector2(0.47 * _footprint_ratio + offset.length() * 0.026, 0.24 * _footprint_ratio) * (1.0 + minf(lift * 2.0, 0.18))
 	cast_shadow.modulate.a = 0.49 - minf(lift * 2.3, 0.24)
 	cast_shadow.z_index = Depth.ground_depth(local_pos.y) - 2
 

@@ -72,19 +72,48 @@ static func compact_display_label(action_id: StringName, preferred_device: Strin
 	return compact_label_from_descriptor(descriptor(action_id, preferred_device), preferred_device)
 
 
+# Only the live prompt changes. Saved action descriptors and key bindings
+# stay portable between touch devices and desktop.
+static var _use_touch := OS.has_feature("mobile") or OS.get_cmdline_user_args().has("--touch-ui")
+
+
+static func touch_active() -> bool:
+	return _use_touch
+
+
+static func _touch_label(action_id: StringName) -> String:
+	match action_id:
+		&"move_up": return "上推"
+		&"move_down": return "下拉"
+		&"move_left": return "左推"
+		&"move_right": return "右推"
+		&"sprint": return "摇杆推满"
+		&"weapon_skill": return "技能"
+		&"pause": return "暂停"
+	return str(FALLBACK_LABELS.get(action_id, String(action_id)))
+
+
 static func current_device() -> StringName:
 	return RuntimeInputProfileScript.current_input_device()
 
 
 static func current_display_label(action_id: StringName) -> String:
+	if touch_active():
+		if action_id in [&"open_ground_loot", &"interact"]:
+			return "点按"
+		return _touch_label(action_id)
 	return display_label(action_id, current_device())
 
 
 static func current_compact_display_label(action_id: StringName) -> String:
+	if touch_active():
+		return _touch_label(action_id)
 	return compact_display_label(action_id, current_device())
 
 
 static func current_binding_label(action_id: StringName) -> String:
+	if touch_active():
+		return ""
 	var descriptor_data := descriptor(action_id, current_device())
 	var joined_labels := str(
 		descriptor_data.get(

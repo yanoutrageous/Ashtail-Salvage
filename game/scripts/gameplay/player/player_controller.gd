@@ -108,11 +108,11 @@ func start_jump() -> bool:
 	return true
 
 
-func advance_locomotion(delta: float, move_vector: Vector2) -> void:
+func advance_locomotion(delta: float, move_vector: Vector2, stick_sprint := false) -> void:
 	sprinting = (
 		input_enabled
 		and move_vector.length_squared() > 0.0001
-		and Input.is_action_pressed(RuntimeInputProfileScript.ACTION_SPRINT)
+		and (stick_sprint or Input.is_action_pressed(RuntimeInputProfileScript.ACTION_SPRINT))
 	)
 	jump_elapsed = minf(JUMP_DURATION, jump_elapsed + maxf(0.0, delta))
 	if jump_queued and not _is_airborne():

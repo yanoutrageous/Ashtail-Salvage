@@ -62,7 +62,7 @@ func _ready() -> void:
 	_place(0.0, 0.0)
 	var skip := Label.new()
 	var cancel := preload("res://scripts/core/input/semantic_action_hint.gd").current_binding_label(&"cancel")
-	skip.text = "跳过   %s" % (cancel if not cancel.is_empty() else "Esc")
+	skip.text = "点按跳过" if OS.has_feature("mobile") or OS.get_cmdline_user_args().has("--touch-ui") else "跳过   %s" % (cancel if not cancel.is_empty() else "Esc")
 	skip.add_theme_font_override("font", FONT)
 	skip.add_theme_font_size_override("font_size", 16)
 	skip.add_theme_constant_override("outline_size", 5)
@@ -206,7 +206,7 @@ func _input(event: InputEvent) -> void:
 	if ended:
 		return
 	get_viewport().set_input_as_handled()
-	if event.is_action_pressed("ui_accept") or event.is_action_pressed("cancel") or (
+	if (event is InputEventScreenTouch and event.pressed) or event.is_action_pressed("ui_accept") or event.is_action_pressed("cancel") or (
 		event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT
 	):
 		finish()

@@ -89,6 +89,10 @@ class RuntimeDisplayAdapter:
 			"adaptive":
 				vsync_mode = DisplayServer.VSYNC_ADAPTIVE
 		DisplayServer.window_set_vsync_mode(vsync_mode)
+		# The desktop window preference would restore both Android system bars after boot.
+		if OS.has_feature("android"):
+			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
+			return {"ok": true}
 		var mode := String(settings.get(KEY_WINDOW_MODE, "windowed"))
 		var resolution := String(settings.get(KEY_RESOLUTION_ID, "auto"))
 		# Audio or accessibility edits must preserve the current window size and position.

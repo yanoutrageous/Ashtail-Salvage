@@ -64,6 +64,8 @@ var ui_scale_factor := 1.0
 var return_scene: ReturnScene
 
 
+var _phone_view := OS.has_feature("mobile") or OS.get_cmdline_user_args().has("--touch-ui")
+
 func _ready() -> void:
 	UILayerContractScript.apply_layer(self, &"modal")
 	Art10UISkinKitScript.apply_player_ui_theme(self)
@@ -1099,6 +1101,10 @@ func _main_game_modal_rect(profile: Dictionary, salvage_state: bool = false) -> 
 	var width: float = maxf(1.0, viewport_size.x)
 	var height: float = maxf(1.0, viewport_size.y)
 	var is_high := bool(profile.get("is_high_resolution", false))
+	if _phone_view:
+		var wide := minf(width-48.0, width * 0.66 + 80.0 * (ui_scale_factor - 1.0))
+		var tall := minf(height - 48.0, (615.0 if salvage_state or result_has_visible_items else 446.0) * maxf(1.0, ui_scale_factor))
+		return Rect2(width - wide - 28.0, (height-tall)*0.5, wide, tall)
 	var modal_width := 620.0 if salvage_state else 680.0
 	var modal_height := 0.0
 	if salvage_state:
@@ -1127,16 +1133,30 @@ func _scaled_metric(base_value: float) -> float:
 	return roundf(base_value * ui_scale_factor)
 
 
+func _receipt_font(base_size: int) -> int:
+	var px := Art10UISkinKitScript.scaled_font_size(base_size,ui_scale_factor)
+	if _phone_view:
+		return maxi(px, 23 if base_size >= 17 else (20 if base_size >= 14 else 18))
+	return px
+
+
 func _set_scaled_font_size(control: Control, base_size: int) -> void:
 	if control == null:
 		return
 	control.set_meta(&"result_ui_scale_base_font_size", base_size)
-	control.add_theme_font_size_override("font_size", Art10UISkinKitScript.scaled_font_size(base_size, ui_scale_factor))
+	control.add_theme_font_size_override("font_size", _receipt_font(base_size))
 
 
 func _set_scaled_minimum_size(control: Control, base_size: Vector2) -> void:
 	if control == null:
 		return
+	if _phone_view:
+		if control is Button:
+			base_size.y = maxf(base_size.y, 60.0)
+		elif control is TextureRect:
+			base_size = base_size.max(Vector2(34,34))
+		elif control is PanelContainer:
+			base_size.y = maxf(base_size.y, 48.0)
 	control.set_meta(&"result_ui_scale_base_minimum_size", base_size)
 	control.custom_minimum_size = Art10UISkinKitScript.scaled_control_minimum(base_size, ui_scale_factor)
 
@@ -1155,7 +1175,7 @@ func _refresh_ui_scale_metrics(node: Node = self) -> void:
 		var control := node as Control
 		if control.has_meta(&"result_ui_scale_base_font_size"):
 			var base_font_size := int(control.get_meta(&"result_ui_scale_base_font_size", 13))
-			control.add_theme_font_size_override("font_size", Art10UISkinKitScript.scaled_font_size(base_font_size, ui_scale_factor))
+			control.add_theme_font_size_override("font_size", _receipt_font(base_font_size))
 		if control.has_meta(&"result_ui_scale_base_minimum_size"):
 			var base_minimum: Vector2 = control.get_meta(&"result_ui_scale_base_minimum_size", Vector2.ZERO)
 			control.custom_minimum_size = Art10UISkinKitScript.scaled_control_minimum(base_minimum, ui_scale_factor)

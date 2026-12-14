@@ -18,6 +18,7 @@ var marker_font_size: int = 13
 var visible_map_rect: Rect2i = Rect2i()
 var _last_scan_position := Vector2i(-1, -1)
 var _layout_size := Vector2.ZERO
+var _touch_hud := OS.has_feature("mobile") or OS.get_cmdline_user_args().has("--touch-ui")
 const LEGACY_MINIMAP_VALIDATION_MARKER := "MiniMap: icons fallback to text"
 const G10_MINIMAP_CLICK_VALIDATION_MARKER := "MiniMapPanel click opens MapOverlay"
 const UNKNOWN_CELL_ASSET_ID := &"ui.art21.map.cell.unknown"
@@ -81,6 +82,9 @@ func _on_panel_resized() -> void:
 
 
 func refresh_input_hints() -> void:
+	if _touch_hud:
+		tooltip_text = ""
+		return
 	var map_hint := SemanticActionHintScript.current_binding_label(&"open_map")
 	tooltip_text = (
 		"区域地图 · %s / 点击展开" % map_hint
@@ -432,6 +436,15 @@ func _pos_key(pos: Vector2i) -> String:
 
 
 func _emit_open_map_from_mouse_event(event: InputEvent) -> void:
+	# A second finger on the map has no mouse counterpart while moving.
+	# Ignore only synthesized mouse clicks so a single tap cannot toggle twice.
+	if _touch_hud and event is InputEventScreenTouch:
+		if event.pressed and not event.canceled:
+			open_map_requested.emit()
+			accept_event()
+		return
+	if _touch_hud and event is InputEventMouseButton and event.device == InputEvent.DEVICE_ID_EMULATION:
+		return
 	if event is InputEventMouseButton:
 		var mouse_button: InputEventMouseButton = event
 		if mouse_button.button_index == MOUSE_BUTTON_LEFT and mouse_button.pressed:
